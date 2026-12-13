@@ -17,8 +17,9 @@ const cors = require("cors")({ origin: allowedOrigins });
 // Initialize Firebase Admin
 initializeApp();
 const db = getFirestore();
-const { computeBalance } = require("./lib/money");
+const { computeBalance, roundToCents } = require("./lib/money");
 const { runInterest } = require("./lib/interest");
+const { sendStatementsForMonth, previousMonth } = require("./lib/statements");
 
 // Set global options
 setGlobalOptions({
@@ -74,7 +75,7 @@ const fetchTransactionsForAccount = async (userId, year, month) => {
     return transactions;
   } catch (error) {
     console.error(`Error fetching transactions for ${userId}:`, error);
-    return [];
+    throw error;
   }
 };
 
@@ -302,95 +303,6 @@ const fetchEmailTemplate = async () => {
   }
 };
 
-// Apply template substitutions
-const applyTemplateSubstitutions = (template, substitutions) => {
-  let processedTemplate = template;
-  
-  Object.entries(substitutions).forEach(([key, value]) => {
-    const placeholder = new RegExp(`{{${key}}}`, 'g');
-    processedTemplate = processedTemplate.replace(placeholder, String(value || ''));
-  });
-  
-  // Clean up any remaining placeholders
-  processedTemplate = processedTemplate.replace(/{{.*?}}/g, '');
-  
-  return processedTemplate;
-};
-
-// Create monthly statement using the proper template
-const createMonthlyStatement = async (account, transactions, year, month) => {
-  try {
-    // Calculate totals
-    const balance = await computeBalance(db, account.user_id);
-    let totalDeposits = 0;
-    let totalWithdrawals = 0;
-    let interestEarned = 0;
-
-    // Calculate totals from transactions
-    transactions.forEach(transaction => {
-      const amount = transaction.amount || 0;
-      const type = transaction.transaction_type;
-      
-      if (['deposit', 'interest'].includes(type)) {
-        totalDeposits += amount;
-        if (type === 'interest') {
-          interestEarned += amount;
-        }
-      } else if (['withdrawal', 'service_charge', 'bankfee'].includes(type)) {
-        totalWithdrawals += amount;
-      }
-    });
-
-    // Generate transaction rows HTML
-    const transactionRows = transactions.map(transaction => {
-      const amount = transaction.amount || 0;
-      const isDeposit = ['deposit', 'interest'].includes(transaction.transaction_type);
-      const typeDisplay = transaction.transaction_type.charAt(0).toUpperCase() + 
-                         transaction.transaction_type.slice(1).replace('_', ' ');
-      const comment = transaction.comment || transaction.description || '';
-      
-      return `
-        <tr>
-          <td>${transaction.timestamp}</td>
-          <td><span class="type-pill ${isDeposit ? 'type-deposit' : 'type-withdrawal'}">${typeDisplay}</span></td>
-          <td class="${isDeposit ? 'amount-positive' : 'amount-negative'}">$${amount.toFixed(2)}</td>
-          <td>${comment}</td>
-        </tr>
-      `;
-    }).join('');
-
-    // Fetch the email template
-    const template = await fetchEmailTemplate();
-    
-    // Calculate statement period
-    const startOfMonth = new Date(year, month - 1, 1);
-    const endOfMonth = new Date(year, month, 0);
-    const statementPeriod = `${startOfMonth.toLocaleDateString()} - ${endOfMonth.toLocaleDateString()}`;
-    
-    // Prepare substitutions
-    const currentDate = new Date();
-    const substitutions = {
-      name: account.displayName || account.name || 'Account Holder',
-      accountNumber: account.user_id || '****1234',
-      accountType: 'Premium Savings',
-      date: currentDate.toLocaleDateString(),
-      statementPeriod: statementPeriod,
-      balance: `$${balance.toFixed(2)}`,
-      totalDeposits: `$${totalDeposits.toFixed(2)}`,
-      totalWithdrawals: `$${totalWithdrawals.toFixed(2)}`,
-      interest: `$${interestEarned.toFixed(2)}`,
-      pendingWithdrawals: '$0.00', // TODO: Calculate from withdrawal_tasks if needed
-      transactionRows: transactionRows
-    };
-
-    // Apply substitutions to template
-    return applyTemplateSubstitutions(template, substitutions);
-  } catch (error) {
-    console.error('Error creating monthly statement:', error);
-    return 'Error generating statement';
-  }
-};
-
 // Send email using SendGrid
 const sendStatementEmail = async (email, subject, htmlContent) => {
   try {
@@ -411,6 +323,43 @@ const sendStatementEmail = async (email, subject, htmlContent) => {
     console.error(`Error sending email to ${email}:`, error);
     return { success: false, error: error.message };
   }
+};
+
+// Statement dependencies (see lib/statements.js)
+const listAccounts = async (customerEmail) => {
+  const accountsRef = db.collection('accounts');
+  let docs;
+  if (customerEmail) {
+    // Find customer by email field
+    const emailQuery = await accountsRef.where('email', '==', customerEmail).limit(1).get();
+    if (emailQuery.empty) {
+      throw new Error(`Customer not found: ${customerEmail}`);
+    }
+    docs = emailQuery.docs;
+  } else {
+    docs = (await accountsRef.get()).docs;
+  }
+  return docs.map((d) => {
+    const data = d.data();
+    return { ...data, user_id: data.user_id || d.id };
+  });
+};
+
+const getPendingWithdrawals = async (userId) => {
+  const snap = await db.collection('withdrawal_tasks')
+    .where('user_id', '==', userId)
+    .where('status', '==', 'pending')
+    .get();
+  return roundToCents(snap.docs.reduce((sum, d) => sum + (d.data().amount || 0), 0));
+};
+
+const statementDeps = {
+  listAccounts,
+  fetchTransactions: fetchTransactionsForAccount,
+  getBalance: (userId) => computeBalance(db, userId),
+  getPendingWithdrawals,
+  fetchTemplate: fetchEmailTemplate,
+  sendEmail: sendStatementEmail,
 };
 
 // Log job execution
@@ -531,13 +480,6 @@ exports.sendStatements = onCall(
         throw new Error('permission-denied: Only admins can trigger this function.');
       }
         console.log('Starting monthly statements job...');
-        
-        const results = {
-          totalProcessed: 0,
-          emailsSent: 0,
-          emailErrors: 0,
-          errors: []
-        };
 
         // Get current month/year or from request data
         const now = new Date();
@@ -547,66 +489,12 @@ exports.sendStatements = onCall(
 
         console.log(`Generating statements for ${targetMonth}/${targetYear}${targetCustomerEmail ? ` for customer: ${targetCustomerEmail}` : ' for all customers'}`);
 
-        // Get accounts - filter by specific customer if provided
-        const accountsRef = db.collection('accounts');
-        let accountsSnapshot;
-
-        if (targetCustomerEmail) {
-          // Find customer by email field (works for both UID-keyed and email-keyed docs)
-          const emailQuery = await accountsRef.where('email', '==', targetCustomerEmail).limit(1).get();
-          if (!emailQuery.empty) {
-            accountsSnapshot = { docs: emailQuery.docs };
-            console.log(`Found specific customer account: ${targetCustomerEmail}`);
-          } else {
-            throw new Error(`Customer not found: ${targetCustomerEmail}`);
-          }
-        } else {
-          // Get all accounts (existing behavior)
-          accountsSnapshot = await accountsRef.get();
-        }
-
-        for (const accountDoc of accountsSnapshot.docs) {
-          try {
-            const account = accountDoc.data();
-            const userId = account.user_id;
-            const email = account.email || accountDoc.id;
-            const name = account.displayName || account.name || 'Account Holder';
-            account.email = email;
-
-            console.log(`Processing statement for ${email}`);
-
-            // Fetch transactions for the specified month
-            const transactions = await fetchTransactionsForAccount(userId, targetYear, targetMonth);
-
-            // Create the statement text
-            const statementText = await createMonthlyStatement(account, transactions, targetYear, targetMonth);
-
-            results.totalProcessed++;
-
-            // Send statement email
-            if (process.env.SENDGRID_API_KEY && email) {
-              const emailResult = await sendStatementEmail(
-                email,
-                `McDuck Bank: Monthly Statement for ${targetMonth}/${targetYear}`,
-                statementText
-              );
-
-              if (emailResult.success) {
-                results.emailsSent++;
-                console.log(`Statement sent to ${email}`);
-              } else {
-                results.emailErrors++;
-                results.errors.push(`Email failed for ${email}: ${emailResult.error}`);
-              }
-            } else {
-              console.log(`Skipping email for ${email} - no SendGrid key or invalid email`);
-            }
-
-          } catch (error) {
-            console.error(`Error processing account ${accountDoc.id}:`, error);
-            results.errors.push(`${accountDoc.id}: ${error.message}`);
-          }
-        }
+        const results = await sendStatementsForMonth(statementDeps, {
+          year: targetYear,
+          month: targetMonth,
+          customerEmail: targetCustomerEmail,
+          skipEmpty: false
+        });
 
         // Log the job execution
         await logJobExecution('send_monthly_statements', results);
@@ -665,63 +553,15 @@ exports.scheduledSendStatements = onSchedule({
   region: "us-central1"
 }, async (context) => {
   console.log('📧 Scheduled Statement Generation started at:', new Date().toISOString());
-  
-  try {
-    // Get all accounts
-    const accountsSnapshot = await db.collection('accounts').get();
-    const statementResults = [];
-    
-    for (const accountDoc of accountsSnapshot.docs) {
-      const accountData = accountDoc.data();
-      const userId = accountData.user_id || accountDoc.id;
-      const userEmail = accountData.email;
-      
-      if (!userEmail) {
-        console.warn(`⚠️ No email found for user: ${userId}`);
-        continue;
-      }
-      
-      try {
-        // Generate and send statement
-        const result = await createAndSendStatement(userId, userEmail);
-        
-        statementResults.push({
-          userId,
-          email: userEmail,
-          success: result.success,
-          statementId: result.statementId
-        });
-        
-        console.log(`📋 Statement sent to ${userEmail} (user: ${userId})`);
-        
-        // Add small delay to avoid rate limiting
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        
-      } catch (error) {
-        console.error(`❌ Error sending statement to user ${userId}:`, error);
-        statementResults.push({
-          userId,
-          email: userEmail,
-          success: false,
-          error: error.message
-        });
-      }
-    }
-    
-    const successCount = statementResults.filter(r => r.success).length;
-    console.log(`✅ Scheduled Statement Generation completed. Sent ${successCount}/${statementResults.length} statements`);
-    
-    return {
-      success: true,
-      statementsGenerated: statementResults.length,
-      successfulSends: successCount,
-      results: statementResults,
-      timestamp: new Date().toISOString()
-    };
-    
-  } catch (error) {
-    console.error('❌ Scheduled Statement Generation failed:', error);
-    throw error;
+
+  const { year, month } = previousMonth(new Date());
+  const results = await sendStatementsForMonth(statementDeps, { year, month, skipEmpty: true });
+  console.log(`✅ Scheduled Statement Generation ${month}/${year}: ${results.emailsSent} sent, ${results.skipped} skipped, ${results.emailErrors} send errors, ${results.errors.length} errors`);
+
+  await logJobExecution('scheduled_send_statements', results);
+
+  if (results.errors.length) {
+    throw new Error(`Statements failed for ${results.errors.length} account(s): ${results.errors.join('; ')}`);
   }
 });
 
@@ -1118,28 +958,3 @@ exports.mergeAccount = onCall(
     };
   }
 );
-
-// Helper function to create and send individual statement
-const createAndSendStatement = async (userId, userEmail) => {
-  // Get previous month's date range
-  const now = new Date();
-  const startOfMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const endOfMonth = new Date(now.getFullYear(), now.getMonth(), 0);
-  
-  // Generate statement
-  const statement = await createMonthlyStatement(userId, startOfMonth, endOfMonth);
-  
-  if (statement.transactions.length === 0) {
-    console.log(`📭 No transactions for ${userEmail}, skipping statement`);
-    return { success: true, statementId: null, skipped: true };
-  }
-  
-  // Send statement email
-  await sendStatementEmail(userEmail, statement);
-  
-  return {
-    success: true,
-    statementId: statement.id,
-    transactionCount: statement.transactions.length
-  };
-};
