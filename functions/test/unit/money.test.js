@@ -36,3 +36,26 @@ test('sumBalance refuses a missing amount', () => {
   expect(() => sumBalance([{ transaction_type: 'deposit' }])).toThrow('Invalid amount');
 });
 test('sumBalance of nothing is 0', () => { expect(sumBalance([])).toBe(0); });
+
+test('roundToCents is half up for values of 2 and above', () => {
+  expect(roundToCents(10.075)).toBe(10.08);
+  expect(roundToCents(5.015)).toBe(5.02);
+  expect(roundToCents(2.135)).toBe(2.14);
+  expect(roundToCents(4.015)).toBe(4.02);
+  expect(roundToCents(-10.075)).toBe(-10.08);
+});
+test('roundToCents rounds every x.xx5 from 0 to 5000 up', () => {
+  const bad = [];
+  for (let k = 0; k < 500000; k++) {
+    const got = roundToCents((k * 10 + 5) / 1000);
+    if (got !== (k + 1) / 100) bad.push([(k * 10 + 5) / 1000, got, (k + 1) / 100]);
+  }
+  expect(bad.slice(0, 10)).toEqual([]);
+});
+test('roundToCents leaves already-rounded values unchanged', () => {
+  const bad = [];
+  for (let k = 0; k < 500000; k++) {
+    if (roundToCents(k / 100) !== k / 100) bad.push(k / 100);
+  }
+  expect(bad.slice(0, 10)).toEqual([]);
+});

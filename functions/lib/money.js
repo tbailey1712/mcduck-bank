@@ -14,7 +14,7 @@ function roundToCents(n) {
     throw new TypeError(`roundToCents requires a finite number, got ${n}`);
   }
   const sign = n < 0 ? -1 : 1;
-  const rounded = Math.round((Math.abs(n) + Number.EPSILON) * 100) / 100;
+  const rounded = Math.round(Number((Math.abs(n) * 100).toPrecision(15))) / 100;
   return rounded === 0 ? 0 : sign * rounded;
 }
 
