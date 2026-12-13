@@ -2,7 +2,9 @@ const { onRequest } = require("firebase-functions/v2/https");
 const { onCall } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { setGlobalOptions } = require("firebase-functions/v2");
-const admin = require("firebase-admin");
+const { initializeApp } = require("firebase-admin/app");
+const { getFirestore, Timestamp } = require("firebase-admin/firestore");
+const { getAuth } = require("firebase-admin/auth");
 const sgMail = require("@sendgrid/mail");
 const axios = require("axios");
 // Note: onCall functions handle CORS internally via the Firebase SDK.
@@ -13,8 +15,8 @@ const allowedOrigins = process.env.ALLOWED_ORIGINS
 const cors = require("cors")({ origin: allowedOrigins });
 
 // Initialize Firebase Admin
-admin.initializeApp();
-const db = admin.firestore();
+initializeApp();
+const db = getFirestore();
 
 // Set global options
 setGlobalOptions({
@@ -117,7 +119,7 @@ const getAccountBalance = async (userId) => {
     try {
       await accountRef.set({
         balance: balance,
-        lastBalanceUpdate: admin.firestore.Timestamp.now(),
+        lastBalanceUpdate: Timestamp.now(),
         transactionCount: transactionCount
       }, { merge: true });
       console.log(`Cached balance for user ${userId}`);
@@ -142,7 +144,7 @@ const hasInterestPaidThisMonth = async (userId) => {
     const transactionsRef = db.collection('transactions')
       .where('user_id', '==', userId)
       .where('transaction_type', '==', 'interest')
-      .where('timestamp', '>=', admin.firestore.Timestamp.fromDate(startOfMonth));
+      .where('timestamp', '>=', Timestamp.fromDate(startOfMonth));
     
     const querySnapshot = await transactionsRef.get();
     return !querySnapshot.empty;
@@ -162,8 +164,8 @@ const fetchTransactionsForAccount = async (userId, year, month) => {
     
     const transactionsRef = db.collection('transactions')
       .where('user_id', '==', userId)
-      .where('timestamp', '>=', admin.firestore.Timestamp.fromDate(startDate))
-      .where('timestamp', '<', admin.firestore.Timestamp.fromDate(endDate))
+      .where('timestamp', '>=', Timestamp.fromDate(startDate))
+      .where('timestamp', '<', Timestamp.fromDate(endDate))
       .orderBy('timestamp', 'desc');
     
     const querySnapshot = await transactionsRef.get();
@@ -527,7 +529,7 @@ const logJobExecution = async (jobName, results) => {
   try {
     const logEntry = {
       jobName,
-      timestamp: admin.firestore.Timestamp.now(),
+      timestamp: Timestamp.now(),
       results,
       executedBy: 'cloud-function'
     };
@@ -564,11 +566,11 @@ exports.setupAdmin = onCall(
       // Resolve the target user server-side to prevent spoofing
       let targetUser;
       if (request.data?.uid) {
-        targetUser = await admin.auth().getUser(request.data.uid);
+        targetUser = await getAuth().getUser(request.data.uid);
       } else if (request.data?.email) {
-        targetUser = await admin.auth().getUserByEmail(request.data.email);
+        targetUser = await getAuth().getUserByEmail(request.data.email);
       } else {
-        targetUser = await admin.auth().getUser(request.auth.uid);
+        targetUser = await getAuth().getUser(request.auth.uid);
       }
 
       const targetUid = targetUser.uid;
@@ -577,7 +579,7 @@ exports.setupAdmin = onCall(
 
       // Merge with existing claims to avoid overwriting them
       const existingClaims = targetUser.customClaims || {};
-      await admin.auth().setCustomUserClaims(targetUid, {
+      await getAuth().setCustomUserClaims(targetUid, {
         ...existingClaims,
         administrator: true
       });
@@ -597,7 +599,7 @@ exports.setupAdmin = onCall(
         }
         await accountRef.update({
           administrator: true,
-          adminSince: admin.firestore.Timestamp.now()
+          adminSince: Timestamp.now()
         });
         console.log(`✅ Synced administrator field to Firestore for ${targetEmail}`);
       } catch (firestoreError) {
@@ -791,7 +793,7 @@ exports.scheduledPayInterest = onSchedule({
             amount: interestAmount,
             transaction_type: 'interest',
             comment: `Monthly interest payment (${(interestRate * 100).toFixed(2)}% on $${balance.toFixed(2)})`,
-            timestamp: admin.firestore.Timestamp.now(),
+            timestamp: Timestamp.now(),
             created_by: 'system_scheduler',
             automated: true
           };
@@ -1021,7 +1023,7 @@ exports.migrateAccountsToUidKeys = onCall(
         // user_id field is missing or is still an email — look up the real UID
         let firebaseUser;
         try {
-          firebaseUser = await admin.auth().getUserByEmail(email);
+          firebaseUser = await getAuth().getUserByEmail(email);
         } catch (err) {
           results.push({ docId, status: 'error', message: `No Firebase Auth user: ${err.message}` });
           continue;
@@ -1050,7 +1052,7 @@ exports.migrateAccountsToUidKeys = onCall(
         user_id: targetUid,
         uid: targetUid,
         _migrated_from: docId,
-        _migrated_at: admin.firestore.Timestamp.now()
+        _migrated_at: Timestamp.now()
       });
       batch.delete(accountDoc.ref);
       await batch.commit();
@@ -1107,7 +1109,7 @@ exports.createAccount = onCall(
       throw new Error('permission-denied: New user registration is currently disabled.');
     }
 
-    const now = admin.firestore.Timestamp.now();
+    const now = Timestamp.now();
     const newAccount = {
       user_id: uid,
       uid: uid,
@@ -1161,10 +1163,10 @@ exports.updateSessionInfo = onCall(
     }
 
     await accountRef.update({
-      lastLogin: admin.firestore.Timestamp.now(),
+      lastLogin: Timestamp.now(),
       lastIp: ip,
       lastSessionToken: sessionToken,
-      lastActivity: admin.firestore.Timestamp.now()
+      lastActivity: Timestamp.now()
     });
 
     return { success: true };
@@ -1216,7 +1218,7 @@ exports.mergeAccount = onCall(
         uid: newUid,
         email: email,
         previousUserId: oldUid,
-        lastMerged: admin.firestore.Timestamp.now(),
+        lastMerged: Timestamp.now(),
         photoURL: request.auth.token.picture || accountData.photoURL || '',
         displayName: request.auth.token.name || accountData.displayName || email,
         emailVerified: request.auth.token.email_verified || false,
@@ -1231,7 +1233,7 @@ exports.mergeAccount = onCall(
         user_id: newUid,
         uid: newUid,
         previousUserId: oldUid,
-        lastMerged: admin.firestore.Timestamp.now(),
+        lastMerged: Timestamp.now(),
         photoURL: request.auth.token.picture || accountData.photoURL || '',
         displayName: request.auth.token.name || accountData.displayName || email,
         emailVerified: request.auth.token.email_verified || false
