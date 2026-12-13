@@ -13,12 +13,30 @@ function monthlyInterest(balance, annualRatePercent) {
 
 // One id per account per calendar month (in timeZone), so a second payment
 // for the same month cannot be created.
-function interestDocId(userId, now, timeZone = DEFAULT_TIME_ZONE) {
+function monthKey(date, timeZone) {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit' })
-    .formatToParts(now);
+    .formatToParts(date);
   const year = parts.find((p) => p.type === 'year').value;
   const month = parts.find((p) => p.type === 'month').value;
-  return `interest_${userId}_${year}${month}`;
+  return `${year}${month}`;
+}
+
+function interestDocId(userId, now, timeZone = DEFAULT_TIME_ZONE) {
+  return `interest_${userId}_${monthKey(now, timeZone)}`;
+}
+
+// Interest paid by the old job has an auto id, so the deterministic id cannot
+// see it. Look for any interest row in the same calendar month.
+async function hasInterestInMonth(db, userId, now, timeZone) {
+  const snap = await db.collection('transactions').where('user_id', '==', userId).get();
+  const target = monthKey(now, timeZone);
+  return snap.docs.some((d) => {
+    const t = d.data();
+    if (t.transaction_type !== 'interest') return false;
+    const ts = t.timestamp;
+    const date = ts instanceof Timestamp ? ts.toDate() : ts instanceof Date ? ts : null;
+    return date !== null && !Number.isNaN(date.getTime()) && monthKey(date, timeZone) === target;
+  });
 }
 
 async function readAnnualRatePercent(db) {
@@ -41,6 +59,10 @@ async function runInterest(db, opts = {}) {
   for (const accountDoc of accounts.docs) {
     const userId = accountDoc.data().user_id || accountDoc.id;
     try {
+      if (await hasInterestInMonth(db, userId, now, timeZone)) {
+        summary.alreadyPaid.push(userId);
+        continue;
+      }
       const balance = await computeBalance(db, userId);
       const amount = monthlyInterest(balance, ratePercent);
       if (balance <= 0 || amount < 0.01) {
@@ -69,7 +91,7 @@ async function runInterest(db, opts = {}) {
       }
       summary.paid.push({ userId, balance, amount, transactionId });
     } catch (error) {
-      summary.failed.push({ userId, error: error.message });
+      summary.failed.push({ userId, error: String((error && error.message) || error) });
     }
   }
   return summary;

@@ -135,3 +135,35 @@ test('create() on an existing document reports the already-exists code', async (
   try { await db.doc('transactions/probe').create({ a: 2 }); } catch (e) { err = e; }
   expect(err.code).toBe(6);
 });
+
+const legacyInterest = (uid, iso, amount = 1.46) => ({
+  user_id: uid, amount, transaction_type: 'interest', timestamp: Timestamp.fromDate(new Date(iso)),
+});
+
+test('an interest row with an auto id in the same Central month counts as already paid', async () => {
+  await seedDocs({ 'transactions/legacyAuto1': legacyInterest('alice', '2027-01-01T07:00:00Z') });
+  const s = await runInterest(db, { now: new Date('2027-01-15T18:00:00Z') });
+  expect(s.paid).toEqual([]);
+  expect(s.alreadyPaid).toEqual(['alice']);
+  expect((await db.doc('transactions/interest_alice_202701').get()).exists).toBe(false);
+  expect(await interestRows()).toBe(1);
+});
+
+test('an interest row from the previous Central month does not block this month', async () => {
+  await seedDocs({ 'transactions/legacyAuto2': legacyInterest('alice', '2027-01-01T05:30:00Z') });
+  const s = await runInterest(db, { now: NOW });
+  // balance = 1000 deposit + 1.46 earlier interest; 1001.46 * 1.75 / 100 / 12 = 1.4605 -> 1.46
+  expect(s.paid).toEqual([expect.objectContaining({ userId: 'alice', balance: 1001.46, amount: 1.46, transactionId: 'interest_alice_202701' })]);
+  expect(s.alreadyPaid).toEqual([]);
+});
+
+test('a legacy row for another user does not block', async () => {
+  await seedDocs({
+    'accounts/bob': { user_id: 'bob' },
+    'transactions/b1': deposit('bob'),
+    'transactions/legacyBob': legacyInterest('bob', '2027-01-01T07:00:00Z'),
+  });
+  const s = await runInterest(db, { now: NOW });
+  expect(s.paid.map((p) => p.userId)).toEqual(['alice']);
+  expect(s.alreadyPaid).toEqual(['bob']);
+});
