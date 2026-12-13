@@ -85,11 +85,28 @@ service cloud.firestore {
       allow read: if isOwner() || isAdmin();
       
       // Users can create withdrawal requests for themselves, admins can create for any user
-      allow create: if isAuthenticated() && 
-                       (request.resource.data.user_id == request.auth.uid || isAdmin());
+      allow create: if isAdmin() || (
+        isAuthenticated()
+        && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.created_by == request.auth.uid
+        && request.resource.data.keys().hasOnly(['user_id','user_email','user_name','amount',
+             'description','status','created_at','updated_at','created_by'])
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.amount <= 1000000
+        && request.resource.data.status == 'pending'
+        && exists(/databases/$(database)/documents/accounts/$(request.auth.uid))
+      );
       
       // Users can update their own pending requests (cancel), admins can update any
-      allow update: if (isOwner() && resource.data.status == 'pending') || isAdmin();
+      allow update: if isAdmin() || (
+        isOwner()
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.cancelled_by == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status','cancelled_at','cancelled_by','updated_at'])
+      );
       
       // Only admins can delete withdrawal requests
       allow delete: if isAdmin();
