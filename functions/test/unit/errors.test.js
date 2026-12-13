@@ -40,3 +40,19 @@ test('sendTelegramNotification never logs a whole error object', () => {
   const body = src.slice(start, next === -1 ? undefined : next);
   expect(body).not.toMatch(/console\.(error|log)\([^)]*,\s*error\s*\)/);
 });
+
+test('sendStatementEmail never logs a whole error object', () => {
+  const start = src.indexOf('const sendStatementEmail');
+  const rest = src.slice(start + 1);
+  const m = rest.search(/\n(const |exports\.)/);
+  const body = src.slice(start, m === -1 ? undefined : start + 1 + m);
+  expect(body.length).toBeGreaterThan(100);
+  expect(body).not.toMatch(/console\.(error|log|warn)\([^)]*,\s*error\s*\)/);
+});
+
+test('a failed interest run is written to job_logs before rethrowing', () => {
+  const start = src.indexOf('exports.scheduledPayInterest');
+  const next = src.indexOf('\nexports.', start + 1);
+  const body = src.slice(start, next === -1 ? undefined : next);
+  expect(body).toMatch(/catch\s*\(\w+\)\s*\{[^}]*logJobExecution\('scheduled_pay_interest'[\s\S]*?throw/);
+});

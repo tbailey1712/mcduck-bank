@@ -319,7 +319,7 @@ const sendStatementEmail = async (email, subject, htmlContent) => {
     console.log(`Email sent successfully to ${email}`);
     return { success: true };
   } catch (error) {
-    console.error(`Error sending email to ${email}:`, error);
+    console.error(`Error sending email to ${email}:`, error.code, error.message, error.response?.body?.errors);
     return { success: false, error: error.message };
   }
 };
@@ -538,7 +538,13 @@ exports.scheduledPayInterest = onSchedule({
 }, async (context) => {
   console.log('🕐 Scheduled Interest Payment started at:', new Date().toISOString());
 
-  const summary = await runInterest(db);
+  let summary;
+  try {
+    summary = await runInterest(db);
+  } catch (error) {
+    await logJobExecution('scheduled_pay_interest', { error: String((error && error.message) || error) });
+    throw error;
+  }
   console.log(`✅ Scheduled Interest Payment: ${summary.paid.length} paid, ${summary.alreadyPaid.length} already paid, ${summary.skipped.length} skipped, ${summary.failed.length} failed`);
 
   await logJobExecution('scheduled_pay_interest', summary);
