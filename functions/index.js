@@ -17,6 +17,8 @@ const cors = require("cors")({ origin: allowedOrigins });
 // Initialize Firebase Admin
 initializeApp();
 const db = getFirestore();
+const { computeBalance } = require("./lib/money");
+const { runInterest } = require("./lib/interest");
 
 // Set global options
 setGlobalOptions({
@@ -40,119 +42,6 @@ const sendTelegramMessage = async (message) => {
 /**
  * Utility Functions
  */
-
-// Fetch interest rate from system config
-const fetchInterestRate = async () => {
-  try {
-    const configRef = db.collection('system').doc('config');
-    const configSnap = await configRef.get();
-    
-    if (configSnap.exists) {
-      const rate = configSnap.data().interest_rate || 0;
-      console.log(`fetchInterestRate(): Interest is set to ${rate}%`);
-      return rate;
-    }
-    console.warn('No system config found, defaulting to 0% interest');
-    return 0;
-  } catch (error) {
-    console.error('Error fetching interest rate:', error);
-    return 0;
-  }
-};
-
-// Calculate account balance for a user (optimized)
-const getAccountBalance = async (userId) => {
-  try {
-    // Look up account by UID (doc ID), fall back to email-keyed doc during transition
-    let accountRef = db.collection('accounts').doc(userId);
-    let accountSnapshot = await accountRef.get();
-    if (!accountSnapshot.exists) {
-      const q = await db.collection('accounts').where('user_id', '==', userId).limit(1).get();
-      if (!q.empty) {
-        accountRef = q.docs[0].ref;
-        accountSnapshot = q.docs[0];
-      }
-    }
-    
-    if (accountSnapshot.exists) {
-      const accountData = accountSnapshot.data();
-      // Use cached balance if it exists and was updated recently
-      if (accountData.balance !== undefined && accountData.lastBalanceUpdate) {
-        const lastUpdate = accountData.lastBalanceUpdate.toDate();
-        const hoursSinceUpdate = (Date.now() - lastUpdate.getTime()) / (1000 * 60 * 60);
-        
-        // Use cached balance if updated within last 24 hours
-        if (hoursSinceUpdate < 24) {
-          console.log(`Using cached balance for user ${userId}: $${accountData.balance}`);
-          return accountData.balance;
-        }
-      }
-    }
-    
-    // Calculate balance from transactions (with optimization)
-    console.log(`Calculating fresh balance for user ${userId}...`);
-    const transactionsRef = db.collection('transactions')
-      .where('user_id', '==', userId)
-      .orderBy('timestamp', 'desc'); // Get newest first for early termination if needed
-    
-    const querySnapshot = await transactionsRef.get();
-    
-    let balance = 0;
-    let transactionCount = 0;
-    
-    querySnapshot.forEach((doc) => {
-      const transaction = doc.data();
-      const type = transaction.transaction_type;
-      const amount = transaction.amount || 0;
-      
-      if (['deposit', 'interest'].includes(type)) {
-        balance += amount;
-      } else if (['withdrawal', 'service_charge', 'bankfee'].includes(type)) {
-        balance -= amount;
-      }
-      transactionCount++;
-    });
-    
-    console.log(`Calculated balance for ${userId}: $${balance} from ${transactionCount} transactions`);
-    
-    // Cache the calculated balance for future use
-    try {
-      await accountRef.set({
-        balance: balance,
-        lastBalanceUpdate: Timestamp.now(),
-        transactionCount: transactionCount
-      }, { merge: true });
-      console.log(`Cached balance for user ${userId}`);
-    } catch (cacheError) {
-      console.warn(`Could not cache balance for user ${userId}:`, cacheError);
-      // Don't fail the whole operation if caching fails
-    }
-    
-    return balance;
-  } catch (error) {
-    console.error(`Error calculating balance for user ${userId}:`, error);
-    return 0;
-  }
-};
-
-// Check if interest has been paid this month for a user
-const hasInterestPaidThisMonth = async (userId) => {
-  try {
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    
-    const transactionsRef = db.collection('transactions')
-      .where('user_id', '==', userId)
-      .where('transaction_type', '==', 'interest')
-      .where('timestamp', '>=', Timestamp.fromDate(startOfMonth));
-    
-    const querySnapshot = await transactionsRef.get();
-    return !querySnapshot.empty;
-  } catch (error) {
-    console.error(`Error checking interest payment for user ${userId}:`, error);
-    return false;
-  }
-};
 
 // Fetch transactions for a specific month/year
 const fetchTransactionsForAccount = async (userId, year, month) => {
@@ -432,7 +321,7 @@ const applyTemplateSubstitutions = (template, substitutions) => {
 const createMonthlyStatement = async (account, transactions, year, month) => {
   try {
     // Calculate totals
-    const balance = await getAccountBalance(account.user_id);
+    const balance = await computeBalance(db, account.user_id);
     let totalDeposits = 0;
     let totalWithdrawals = 0;
     let interestEarned = 0;
@@ -758,76 +647,14 @@ exports.scheduledPayInterest = onSchedule({
   region: "us-central1"
 }, async (context) => {
   console.log('🕐 Scheduled Interest Payment started at:', new Date().toISOString());
-  
-  try {
-    // Get all accounts with positive balances
-    const accountsSnapshot = await db.collection('accounts').get();
-    const interestResults = [];
-    let totalInterestPaid = 0;
-    
-    const interestRate = (await fetchInterestRate()) / 100;
-    console.log(`📊 Current interest rate: ${(interestRate * 100).toFixed(2)}%`);
-    
-    for (const accountDoc of accountsSnapshot.docs) {
-      const accountData = accountDoc.data();
-      const userId = accountData.user_id;
-      const email = accountData.email || accountDoc.id;
-      
-      try {
-        // Check if interest already paid this month
-        const hasInterest = await hasInterestPaidThisMonth(userId);
-        if (hasInterest) {
-          console.log(`⏭️ Interest already paid this month for user: ${userId} (${email})`);
-          continue;
-        }
-        
-        // Calculate current balance
-        const balance = await getAccountBalance(userId);
-        
-        if (balance > 0) {
-          const interestAmount = balance * interestRate;
-          
-          // Create interest transaction
-          const interestTransaction = {
-            user_id: userId,
-            amount: interestAmount,
-            transaction_type: 'interest',
-            comment: `Monthly interest payment (${(interestRate * 100).toFixed(2)}% on $${balance.toFixed(2)})`,
-            timestamp: Timestamp.now(),
-            created_by: 'system_scheduler',
-            automated: true
-          };
-          
-          const docRef = await db.collection('transactions').add(interestTransaction);
-          
-          interestResults.push({
-            userId,
-            balance,
-            interestAmount,
-            transactionId: docRef.id
-          });
-          
-          totalInterestPaid += interestAmount;
-          
-          console.log(`💰 Interest paid: $${interestAmount.toFixed(2)} to user ${userId} (balance: $${balance.toFixed(2)})`);
-        }
-      } catch (error) {
-        console.error(`❌ Error processing interest for user ${userId}:`, error);
-      }
-    }
-    
-    console.log(`✅ Scheduled Interest Payment completed. Total paid: $${totalInterestPaid.toFixed(2)} to ${interestResults.length} accounts`);
-    
-    return {
-      success: true,
-      accountsProcessed: interestResults.length,
-      totalInterestPaid: totalInterestPaid,
-      timestamp: new Date().toISOString()
-    };
-    
-  } catch (error) {
-    console.error('❌ Scheduled Interest Payment failed:', error);
-    throw error;
+
+  const summary = await runInterest(db);
+  console.log(`✅ Scheduled Interest Payment: ${summary.paid.length} paid, ${summary.alreadyPaid.length} already paid, ${summary.skipped.length} skipped, ${summary.failed.length} failed`);
+
+  await logJobExecution('scheduled_pay_interest', summary);
+
+  if (summary.failed.length) {
+    throw new Error(`Interest failed for ${summary.failed.length} account(s): ${summary.failed.map((f) => f.userId).join(', ')}`);
   }
 });
 
