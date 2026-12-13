@@ -1,5 +1,5 @@
 const { onRequest } = require("firebase-functions/v2/https");
-const { onCall } = require("firebase-functions/v2/https");
+const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { initializeApp } = require("firebase-admin/app");
@@ -18,6 +18,7 @@ const cors = require("cors")({ origin: allowedOrigins });
 initializeApp();
 const db = getFirestore();
 const { computeBalance, roundToCents } = require("./lib/money");
+const { SENDGRID_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID } = require("./lib/secrets");
 const { runInterest } = require("./lib/interest");
 const { sendStatementsForMonth, previousMonth } = require("./lib/statements");
 
@@ -27,14 +28,11 @@ setGlobalOptions({
   region: "us-central1"
 });
 
-// Set SendGrid API key from environment variable
-sgMail.setApiKey(process.env.SENDGRID_API_KEY);
-
 // Telegram Bot API helper
 const sendTelegramMessage = async (message) => {
-  const url = `https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`;
+  const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN.value()}/sendMessage`;
   return axios.post(url, {
-    chat_id: process.env.TELEGRAM_CHAT_ID,
+    chat_id: TELEGRAM_CHAT_ID.value(),
     text: message,
     parse_mode: 'HTML'
   });
@@ -306,7 +304,8 @@ const fetchEmailTemplate = async () => {
 // Send email using SendGrid
 const sendStatementEmail = async (email, subject, htmlContent) => {
   try {
-    
+    sgMail.setApiKey(SENDGRID_API_KEY.value());
+
     const msg = {
       to: email,
       from: process.env.FROM_EMAIL || 'noreply@mcduckbank.com',
@@ -392,13 +391,13 @@ exports.setupAdmin = onCall(
   async (request) => {
     try {
       if (!request.auth) {
-        throw new Error('unauthenticated: Must be authenticated to call this function.');
+        throw new HttpsError('unauthenticated', 'Must be authenticated to call this function.');
       }
 
       // SECURITY: Require caller to already be an admin
       const isAdmin = request.auth.token.administrator === true;
       if (!isAdmin) {
-        throw new Error('permission-denied: Only existing admins can grant admin privileges.');
+        throw new HttpsError('permission-denied', 'Only existing admins can grant admin privileges.');
       }
 
       // Resolve the target user server-side to prevent spoofing
@@ -453,7 +452,8 @@ exports.setupAdmin = onCall(
 
     } catch (error) {
       console.error('❌ Error in setupAdmin:', error);
-      throw new Error(`Admin setup failed: ${error.message}`);
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError('internal', `Admin setup failed: ${error.message}`);
     }
   }
 );
@@ -466,18 +466,19 @@ exports.setupAdmin = onCall(
 exports.sendStatements = onCall(
   {
     timeoutSeconds: 540, // 9 minutes
-    memory: "512MiB"
+    memory: "512MiB",
+    secrets: [SENDGRID_API_KEY]
   },
   async (request) => {
     try {
       // 1. Enforce authentication
       if (!request.auth) {
-        throw new Error('unauthenticated: The function must be called while authenticated.');
+        throw new HttpsError('unauthenticated', 'The function must be called while authenticated.');
       }
       // 2. Enforce authorization (check for admin custom claim)
       const isAdmin = request.auth.token.administrator === true;
       if (!isAdmin) {
-        throw new Error('permission-denied: Only admins can trigger this function.');
+        throw new HttpsError('permission-denied', 'Only admins can trigger this function.');
       }
         console.log('Starting monthly statements job...');
 
@@ -508,7 +509,8 @@ exports.sendStatements = onCall(
 
       } catch (error) {
         console.error('Error in sendMonthlyStatements function:', error);
-        throw new Error(`Monthly statements job failed: ${error.message}`);
+        if (error instanceof HttpsError) throw error;
+        throw new HttpsError('internal', `Monthly statements job failed: ${error.message}`);
       }
     }
 );
@@ -550,7 +552,8 @@ exports.scheduledPayInterest = onSchedule({
 exports.scheduledSendStatements = onSchedule({
   schedule: "0 2 1 * *", // 2:00 AM on the 1st day of every month
   timeZone: "America/Chicago", // Central Time
-  region: "us-central1"
+  region: "us-central1",
+  secrets: [SENDGRID_API_KEY]
 }, async (context) => {
   console.log('📧 Scheduled Statement Generation started at:', new Date().toISOString());
 
@@ -572,42 +575,37 @@ exports.scheduledSendStatements = onSchedule({
 exports.sendTelegramNotification = onCall(
   {
     timeoutSeconds: 540,
-    memory: "256MiB"
+    memory: "256MiB",
+    secrets: [TELEGRAM_BOT_TOKEN]
   },
   async (request) => {
     try {
       // 1. Enforce authentication
       if (!request.auth) {
-        throw new Error('unauthenticated: Must be authenticated to call this function.');
+        throw new HttpsError('unauthenticated', 'Must be authenticated to call this function.');
       }
       
       // 2. Enforce authorization (admin only for now)
       const isAdmin = request.auth.token.administrator === true;
       if (!isAdmin) {
-        throw new Error('permission-denied: Only admins can send Telegram notifications.');
+        throw new HttpsError('permission-denied', 'Only admins can send Telegram notifications.');
       }
       
       // 3. Validate required parameters
       const { message, type } = request.data;
       
       if (!message) {
-        throw new Error('missing-parameter: "message" content is required.');
+        throw new HttpsError('invalid-argument', '"message" content is required.');
       }
       
       if (!type) {
-        throw new Error('missing-parameter: "type" is required (e.g., withdrawal_request, test).');
+        throw new HttpsError('invalid-argument', '"type" is required (e.g., withdrawal_request, test).');
       }
       
       // 4. Validate Telegram configuration
-      console.log('🔍 Checking Telegram config:', {
-        hasToken: !!process.env.TELEGRAM_BOT_TOKEN,
-        hasChatId: !!process.env.TELEGRAM_CHAT_ID,
-        chatId: process.env.TELEGRAM_CHAT_ID
-      });
-      
-      if (!process.env.TELEGRAM_BOT_TOKEN || !process.env.TELEGRAM_CHAT_ID) {
+      if (!TELEGRAM_BOT_TOKEN.value() || !TELEGRAM_CHAT_ID.value()) {
         console.error('❌ Missing Telegram configuration');
-        throw new Error('configuration-error: Telegram credentials not properly configured.');
+        throw new HttpsError('failed-precondition', 'Telegram credentials not properly configured.');
       }
       
       console.log(`📱 Sending Telegram notification - Type: ${type}`);
@@ -635,14 +633,16 @@ ${message}`;
       
     } catch (error) {
       console.error('❌ Error sending Telegram notification:', error);
+
+      if (error instanceof HttpsError) throw error;
       
       // Handle Telegram API errors
       if (error.response?.data?.description) {
-        throw new Error(`telegram-error: ${error.response.data.description}`);
+        throw new HttpsError('internal', `${error.response.data.description}`);
       }
       
       // Re-throw other errors with context
-      throw new Error(`telegram-send-failed: ${error.message}`);
+      throw new HttpsError('internal', `${error.message}`);
     }
   }
 );
@@ -663,10 +663,10 @@ exports.migrateAccountsToUidKeys = onCall(
   { timeoutSeconds: 300, memory: "512MiB" },
   async (request) => {
     if (!request.auth) {
-      throw new Error('unauthenticated: Must be authenticated.');
+      throw new HttpsError('unauthenticated', 'Must be authenticated.');
     }
     if (request.auth.token.administrator !== true) {
-      throw new Error('permission-denied: Only admins can run this migration.');
+      throw new HttpsError('permission-denied', 'Only admins can run this migration.');
     }
 
     console.log('🔄 Starting email-to-UID account migration...');
@@ -748,7 +748,7 @@ exports.createAccount = onCall(
   { timeoutSeconds: 60, memory: "128MiB" },
   async (request) => {
     if (!request.auth) {
-      throw new Error('unauthenticated: Must be authenticated to create an account.');
+      throw new HttpsError('unauthenticated', 'Must be authenticated to create an account.');
     }
 
     const email = request.auth.token.email;
@@ -773,7 +773,7 @@ exports.createAccount = onCall(
 
     if (!allowNewUsers && !isCallerAdmin) {
       console.log(`🚫 New user registration denied for ${email} (registration disabled)`);
-      throw new Error('permission-denied: New user registration is currently disabled.');
+      throw new HttpsError('permission-denied', 'New user registration is currently disabled.');
     }
 
     const now = Timestamp.now();
@@ -807,7 +807,7 @@ exports.updateSessionInfo = onCall(
   { timeoutSeconds: 30, memory: "128MiB" },
   async (request) => {
     if (!request.auth) {
-      throw new Error('unauthenticated: Must be authenticated to update session info.');
+      throw new HttpsError('unauthenticated', 'Must be authenticated to update session info.');
     }
 
     const uid = request.auth.uid;
@@ -826,7 +826,7 @@ exports.updateSessionInfo = onCall(
     }
 
     if (!accountSnap.exists) {
-      throw new Error('not-found: Account not found.');
+      throw new HttpsError('not-found', 'Account not found.');
     }
 
     await accountRef.update({
@@ -848,7 +848,7 @@ exports.mergeAccount = onCall(
   { timeoutSeconds: 120, memory: "256MiB" },
   async (request) => {
     if (!request.auth) {
-      throw new Error('unauthenticated: Must be authenticated to merge account.');
+      throw new HttpsError('unauthenticated', 'Must be authenticated to merge account.');
     }
 
     const email = request.auth.token.email;
@@ -863,7 +863,7 @@ exports.mergeAccount = onCall(
     }
 
     if (!accountSnap.exists) {
-      throw new Error('not-found: Account not found for merge.');
+      throw new HttpsError('not-found', 'Account not found for merge.');
     }
 
     const accountData = accountSnap.data();
