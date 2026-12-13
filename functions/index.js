@@ -632,7 +632,7 @@ ${message}`;
       };
       
     } catch (error) {
-      console.error('❌ Error sending Telegram notification:', error);
+      console.error('❌ Error sending Telegram notification:', error.message, error.response?.data?.description);
 
       if (error instanceof HttpsError) throw error;
       
