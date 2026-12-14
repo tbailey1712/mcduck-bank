@@ -341,7 +341,13 @@ exports.scheduledSendStatements = onSchedule({
   console.log('📧 Scheduled Statement Generation started at:', new Date().toISOString());
 
   const { year, month } = previousMonth(new Date());
-  const results = await sendStatementsForMonth(statementDeps, { year, month, skipEmpty: true });
+  let results;
+  try {
+    results = await sendStatementsForMonth(statementDeps, { year, month, skipEmpty: true });
+  } catch (error) {
+    await logJobExecution('scheduled_send_statements', { error: String((error && error.message) || error) });
+    throw error;
+  }
   console.log(`✅ Scheduled Statement Generation ${month}/${year}: ${results.emailsSent} sent, ${results.skipped} skipped, ${results.emailErrors} send errors, ${results.errors.length} errors`);
 
   await logJobExecution('scheduled_send_statements', results);

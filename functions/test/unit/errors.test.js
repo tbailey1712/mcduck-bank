@@ -56,3 +56,10 @@ test('a failed interest run is written to job_logs before rethrowing', () => {
   const body = src.slice(start, next === -1 ? undefined : next);
   expect(body).toMatch(/catch\s*\(\w+\)\s*\{[^}]*logJobExecution\('scheduled_pay_interest'[\s\S]*?throw/);
 });
+
+test('a failed statements run is written to job_logs before rethrowing', () => {
+  const start = src.indexOf('exports.scheduledSendStatements');
+  const next = src.indexOf('\nexports.', start + 1);
+  const body = src.slice(start, next === -1 ? undefined : next);
+  expect(body).toMatch(/catch\s*\((\w+)\)\s*\{\s*await logJobExecution\('scheduled_send_statements',\s*\{\s*error:[^}]*\}\);\s*throw \1;\s*\}/);
+});
