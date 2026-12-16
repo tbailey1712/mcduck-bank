@@ -8,42 +8,32 @@ const {
 const { runOperation } = require('./operation');
 const { postTransfer, withdrawalLegs } = require('./ledger');
 const { writeAudit } = require('./audit');
+const { isSafe, broken, logFailure } = require('./errors');
 const { formatCents } = require('./money');
 const { accountRef, requestsCol, settingsRef } = require('./paths');
 
 // Handlers for withdrawal requests. A pending request holds its amount in the
 // owner's held_cents; only approval moves money, and only through postTransfer.
 
-const isSafe = (n) => typeof n === 'number' && Number.isSafeInteger(n);
-
-// The caller learns nothing about stored data; the detail goes to the server log.
-function broken(message) {
-  console.error(`Withdrawal request invariant broken: ${message}`);
-  return new HttpsError('internal', 'The server could not complete this request.');
-}
-
-function logFailure(err) {
-  console.error(`Push failed: ${String((err && err.code) || 'unknown')} ${String((err && err.message) || '')}`);
-}
-
 // Pushes go out after the transaction commits, never on a replay, and never fail the call.
 async function notify(send) {
-  try { await send(); } catch (err) { logFailure(err); }
+  try { await send(); } catch (err) { logFailure('Push', err); }
 }
 
-function readAccount(snap) {
+// `where` names the bank, request and account for the server log.
+function readAccount(snap, where) {
   if (!snap.exists) throw new HttpsError('not-found', 'Account not found.');
-  const { balance_cents: balance, held_cents: held, display_name: name } = snap.data();
-  if (!isSafe(balance) || !isSafe(held)) throw broken('stored balance or hold is not a whole number of cents');
-  if (held < 0) throw broken('stored hold is negative');
+  const { balance_cents: balance, held_cents: held, displayName: name } = snap.data();
+  if (!isSafe(balance) || !isSafe(held)) throw broken(`${where}: stored balance or hold is not a whole number of cents`);
+  if (held < 0) throw broken(`${where}: stored hold is negative`);
   return { balance, held, name: typeof name === 'string' ? name : '' };
 }
 
-function readRequest(snap) {
+function readRequest(snap, where) {
   if (!snap.exists) throw new HttpsError('not-found', 'Request not found.');
   const r = snap.data();
   if (!isSafe(r.amount_cents) || r.amount_cents < 1 || typeof r.user_id !== 'string' || r.user_id === '') {
-    throw broken('stored request is malformed');
+    throw broken(`${where}: stored request is malformed`);
   }
   return r;
 }
@@ -69,7 +59,7 @@ async function createWithdrawalRequest(ctx, auth, data) {
     const acctRef = accountRef(db, caller.bankId, caller.uid);
     const reqRef = requestsCol(db, caller.bankId).doc(key);
     const [acctSnap, reqSnap] = await txn.getAll(acctRef, reqRef);
-    const { balance, held, name } = readAccount(acctSnap);
+    const { balance, held, name } = readAccount(acctSnap, `bank ${caller.bankId} request ${key} account ${caller.uid}`);
     if (reqSnap.exists) throw new HttpsError('already-exists', 'This request key was already used.');
     if (amountCents > balance - held) throw new HttpsError('failed-precondition', 'Not enough available balance.');
     const at = Timestamp.fromDate(ctx.now());
@@ -101,13 +91,14 @@ async function createWithdrawalRequest(ctx, auth, data) {
 async function releaseAndMark(ctx, txn, caller, reqRef, request, status, extra, auditAction) {
   const { db } = ctx;
   const acctRef = accountRef(db, caller.bankId, request.user_id);
-  const { held } = readAccount(await txn.get(acctRef));
-  if (request.amount_cents > held) throw broken('cannot release more than is held');
+  const where = `bank ${caller.bankId} request ${reqRef.id} account ${request.user_id}`;
+  const { held } = readAccount(await txn.get(acctRef), where);
+  if (request.amount_cents > held) throw broken(`${where}: cannot release ${request.amount_cents} of ${held}`);
   txn.update(acctRef, { held_cents: held - request.amount_cents });
   txn.update(reqRef, { status, updated_at: Timestamp.fromDate(ctx.now()), ...extra });
   writeAudit(txn, db, caller.bankId, {
     action: auditAction, actorUid: caller.uid, targetUid: request.user_id, refId: reqRef.id,
-    details: { amount_cents: request.amount_cents },
+    details: { amount_cents: request.amount_cents, ...(extra.reason === undefined ? {} : { reason: extra.reason }) },
   });
 }
 
@@ -122,7 +113,7 @@ async function cancelWithdrawalRequest(ctx, auth, data) {
     input: { request_id: requestId },
   }, async (txn) => {
     const reqRef = requestsCol(db, caller.bankId).doc(requestId);
-    const request = readRequest(await txn.get(reqRef));
+    const request = readRequest(await txn.get(reqRef), `bank ${caller.bankId} request ${requestId}`);
     if (request.user_id !== caller.uid) {
       // A manager may see the request, so they are told to reject it; anyone else learns nothing.
       if (caller.role === 'manager') throw new HttpsError('permission-denied', 'Only the owner can cancel; reject it instead.');
@@ -148,10 +139,10 @@ async function approveWithdrawalRequest(ctx, auth, data) {
   }, async (txn) => {
     const reqRef = requestsCol(db, caller.bankId).doc(requestId);
     const [reqSnap, settingsSnap] = await txn.getAll(reqRef, settingsRef(db, caller.bankId));
-    const request = readRequest(reqSnap);
+    const request = readRequest(reqSnap, `bank ${caller.bankId} request ${requestId}`);
     requirePending(request);
     const houseUid = settingsSnap.exists ? settingsSnap.data().house_account_uid : undefined;
-    if (typeof houseUid !== 'string' || houseUid === '') throw broken('the bank has no house account');
+    if (typeof houseUid !== 'string' || houseUid === '') throw broken(`bank ${caller.bankId} request ${requestId}: the bank has no house account`);
     const amountCents = request.amount_cents; // only the stored copy is used
     const posted = await postTransfer(txn, db, {
       bankId: caller.bankId,
@@ -197,7 +188,7 @@ async function rejectWithdrawalRequest(ctx, auth, data) {
     input: { request_id: requestId, reason },
   }, async (txn) => {
     const reqRef = requestsCol(db, caller.bankId).doc(requestId);
-    const request = readRequest(await txn.get(reqRef));
+    const request = readRequest(await txn.get(reqRef), `bank ${caller.bankId} request ${requestId}`);
     requirePending(request);
     const extra = { decided_by: caller.uid, decided_at: Timestamp.fromDate(ctx.now()) };
     if (reason !== '') extra.reason = reason;

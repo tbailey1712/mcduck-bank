@@ -77,6 +77,18 @@ test('a token reported as not registered has its device document deleted', async
   assert.deepEqual(await deviceIds('member-1'), ['new']);
 });
 
+test('a device refreshed after it was read is not deleted', async () => {
+  await addDevice('member-1', 'phone', 'tok-old');
+  const messaging = {
+    sendEach: async (messages) => {
+      await devicesCol(db, BANK, 'member-1').doc('phone').set({ token: 'tok-new', platform: 'ios' });
+      return { responses: messages.map(() => ({ success: false, error: { code: 'messaging/registration-token-not-registered', message: 'gone' } })) };
+    },
+  };
+  await createPusher({ db, messaging }).toUser(BANK, 'member-1', MSG);
+  assert.deepEqual(await deviceIds('member-1'), ['phone']);
+});
+
 test('another failure keeps the device and logs code and message without the token', async () => {
   await addDevice('member-1', 'phone', 'tok-secret');
   const messaging = fakeMessaging({ 'tok-secret': { code: 'messaging/internal-error', message: 'bad tok-secret here' } });

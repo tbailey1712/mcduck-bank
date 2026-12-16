@@ -91,7 +91,7 @@ async function seedBank(
   for (const [uid, cents] of Object.entries(accounts)) {
     await accountRef(db, bankId, uid).set({
       email: `${uid}@example.com`,
-      display_name: uid,
+      displayName: uid,
       balance_cents: cents,
       held_cents: 0,
     });

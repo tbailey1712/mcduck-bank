@@ -65,6 +65,13 @@ test('create raises held_cents and tells the managers', async () => {
   assert.equal(push.sent[0].msg.data.request_id, requestId);
 });
 
+test('the member name comes from displayName', async () => {
+  await accountRef(db, BANK, 'member-1').update({ displayName: 'Robin' });
+  const { requestId } = await create(2500);
+  assert.equal((await request(requestId)).user_name, 'Robin');
+  assert.equal(push.sent[0].msg.body, 'Robin asked for $25.00: New bike');
+});
+
 test('the request ID is the creating key', async () => {
   const key = nextKey();
   const { requestId } = await createWithdrawalRequest(ctx, member(), { key, amountCents: 100, description: 'x' });
@@ -239,6 +246,8 @@ test('reject releases the hold and keeps the reason', async () => {
   assert.deepEqual([a.balance_cents, a.held_cents], [10000, 0]);
   const r = await request(requestId);
   assert.deepEqual([r.status, r.reason, r.decided_by], ['rejected', 'Not this week', 'manager-1']);
+  const audit = (await auditCol(db, BANK).where('action', '==', 'withdrawal_request.reject').get()).docs[0].data();
+  assert.deepEqual(audit.details, { amount_cents: 2500, reason: 'Not this week' });
   assert.ok(r.decided_at);
   assert.deepEqual(await auditActions(), ['withdrawal_request.create', 'withdrawal_request.reject']);
   assert.equal(push.sent[0].uid, 'member-1');
@@ -254,6 +263,48 @@ test('reject needs no reason', async () => {
   assert.equal((await request(requestId)).reason, undefined);
   const { requestId: other } = await create(100);
   await assert.rejects(reject(other, manager(), { reason: 5 }), code('invalid-argument'));
+});
+
+test('cancel and reject refuse to release more than is held', async () => {
+  for (const [name, fn] of [['cancel', cancel], ['reject', (id) => reject(id)]]) {
+    const { requestId } = await create(2500);
+    await accountRef(db, BANK, 'member-1').update({ held_cents: 100 });
+    logged.length = 0;
+    await assert.rejects(fn(requestId), code('internal'), name);
+    assert.equal(logged.length, 1);
+    assert.match(logged[0], /bank bank-1 request .* account member-1: cannot release 2500 of 100/);
+    assert.equal((await request(requestId)).status, 'pending');
+    assert.equal((await acct('member-1')).held_cents, 100);
+    await accountRef(db, BANK, 'member-1').update({ held_cents: 2500 });
+    await cancel(requestId); // tidy up: the next round starts with no hold
+  }
+});
+
+test('cancel and reject retried with the same key act once', async () => {
+  const a = await create(2500);
+  const cancelData = { key: nextKey(), requestId: a.requestId };
+  const first = await cancelWithdrawalRequest(ctx, member(), cancelData);
+  assert.deepEqual(await cancelWithdrawalRequest(ctx, member(), cancelData), first);
+  const b = await create(1000);
+  const rejectData = { key: nextKey(), requestId: b.requestId, reason: 'No' };
+  push.sent.length = 0;
+  const second = await rejectWithdrawalRequest(ctx, manager(), rejectData);
+  assert.deepEqual(await rejectWithdrawalRequest(ctx, manager(), rejectData), second);
+  assert.equal(push.sent.length, 1);
+  assert.equal((await acct('member-1')).held_cents, 0);
+  assert.deepEqual(await auditActions(), [
+    'withdrawal_request.cancel', 'withdrawal_request.create', 'withdrawal_request.create', 'withdrawal_request.reject',
+  ]);
+});
+
+test('two concurrent approvals with different keys move the money once', async () => {
+  const { requestId } = await create(2500);
+  const results = await Promise.allSettled([approve(requestId), approve(requestId)]);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(results.find((r) => r.status === 'rejected').reason.code, 'failed-precondition');
+  assert.equal((await acct('member-1')).balance_cents, 7500);
+  assert.equal((await acct('manager-1')).balance_cents, 2500);
+  assert.equal(await rowCount(), 4);
 });
 
 test('a member cannot approve or reject', async () => {
@@ -300,6 +351,7 @@ test('concurrent approve and reject: one wins', async () => {
   const { requestId } = await create(2500);
   const results = await Promise.allSettled([approve(requestId), reject(requestId)]);
   assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(results.find((r) => r.status === 'rejected').reason.code, 'failed-precondition');
   assert.equal((await acct('member-1')).held_cents, 0);
 });
 

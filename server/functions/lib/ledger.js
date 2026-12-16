@@ -6,15 +6,10 @@ const { accountRef, ledgerCol } = require('./paths');
 const { TRANSACTION_TYPES, directionFor } = require('./types');
 const { businessDateOf, isValidBusinessDate } = require('./dates');
 const { writeAudit } = require('./audit');
+const { isSafe, broken } = require('./errors');
 
 // The only module that changes balance_cents or writes ledger rows.
 
-// The caller learns nothing about accounts or amounts; the detail goes to the server log.
-function broken(message) {
-  console.error(`Ledger invariant broken: ${message}`);
-  return new HttpsError('internal', 'The server could not complete this request.');
-}
-const isSafe = (n) => typeof n === 'number' && Number.isSafeInteger(n);
 const isId = (s) => typeof s === 'string' && s !== '' && !s.includes('/');
 
 // Debit on the member, credit on the house. A withdrawal by the house account
@@ -91,13 +86,13 @@ async function postTransfer(txn, db, {
   const plan = checked.map((leg, i) => {
     if (!snaps[i].exists) throw new HttpsError('not-found', 'Account not found.');
     const { balance_cents: balance, held_cents: held } = snaps[i].data();
-    if (!isSafe(balance) || !isSafe(held)) throw broken(`stored balance or hold for ${leg.uid} is not a whole number of cents`);
-    if (held < 0) throw broken(`stored hold for ${leg.uid} is negative`);
+    if (!isSafe(balance) || !isSafe(held)) throw broken(`bank ${bankId} transfer ${transferId}: stored balance or hold for ${leg.uid} is not a whole number of cents`);
+    if (held < 0) throw broken(`bank ${bankId} transfer ${transferId}: stored hold for ${leg.uid} is negative`);
     const release = releaseHold && releaseHold.uid === leg.uid ? releaseHold.cents : 0;
-    if (release > held) throw broken(`cannot release ${release} of ${held} held for ${leg.uid}`);
+    if (release > held) throw broken(`bank ${bankId} transfer ${transferId}: cannot release ${release} of ${held} held for ${leg.uid}`);
     const heldAfter = held - release;
     const balanceAfter = leg.direction === 'credit' ? balance + leg.amountCents : balance - leg.amountCents;
-    if (!isSafe(balanceAfter)) throw broken(`balance for ${leg.uid} would leave the safe range`);
+    if (!isSafe(balanceAfter)) throw broken(`bank ${bankId} transfer ${transferId}: balance for ${leg.uid} would leave the safe range`);
     if (leg.direction === 'debit' && !skipFundsCheck && leg.amountCents > balance - heldAfter) {
       throw new HttpsError('failed-precondition', 'Not enough available balance.');
     }

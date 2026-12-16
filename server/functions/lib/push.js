@@ -1,16 +1,10 @@
 'use strict';
 
 const { devicesCol, settingsRef, accountsCol } = require('./paths');
+const { logFailure } = require('./errors');
 
 const NOT_REGISTERED = 'messaging/registration-token-not-registered';
 const CHUNK = 500; // sendEach accepts at most 500 messages
-
-// Logs the code and message of a failure, never the whole error, and never a device token.
-function logFailure(what, err, tokens = []) {
-  let message = String((err && err.message) || '');
-  for (const token of tokens) if (token) message = message.split(token).join('[token]');
-  console.error(`Push failed (${what}): ${String((err && err.code) || 'unknown')} ${message}`);
-}
 
 // Sends from the server after a transaction has committed. Nothing here rejects:
 // a failed push never fails or undoes a money move.
@@ -21,7 +15,7 @@ function createPusher({ db, messaging }) {
       const snap = await devicesCol(db, bankId, uid).get();
       snap.forEach((doc) => {
         const { token } = doc.data();
-        if (typeof token === 'string' && token !== '') devices.push({ ref: doc.ref, token });
+        if (typeof token === 'string' && token !== '') devices.push({ ref: doc.ref, token, updateTime: doc.updateTime });
       });
     }
     const data = {};
@@ -36,13 +30,16 @@ function createPusher({ db, messaging }) {
           if (res.success) return;
           const code = res.error && res.error.code;
           if (code === NOT_REGISTERED) {
-            try { await batch[n].ref.delete(); } catch (err) { logFailure('delete device', err, [batch[n].token]); }
+            // Only if unchanged since it was read, so a token refreshed meanwhile survives.
+            try { await batch[n].ref.delete({ lastUpdateTime: batch[n].updateTime }); } catch (err) {
+              if (err.code !== 9 && err.code !== 'failed-precondition') logFailure('Push: delete device', err, [batch[n].token]);
+            }
           } else {
-            logFailure('send', res.error, [batch[n].token]);
+            logFailure('Push: send', res.error, [batch[n].token]);
           }
         }));
       } catch (err) {
-        logFailure('send', err, batch.map((d) => d.token));
+        logFailure('Push: send', err, batch.map((d) => d.token));
       }
     }
   }
@@ -52,7 +49,7 @@ function createPusher({ db, messaging }) {
       const msg = rest[rest.length - 1];
       await sendToUids(bankId, await find(bankId, ...rest.slice(0, -1)), msg);
     } catch (err) {
-      logFailure(what, err);
+      logFailure(`Push: ${what}`, err);
     }
   };
 

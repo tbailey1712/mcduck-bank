@@ -29,6 +29,13 @@ const bal = async (uid) => (await acct(uid)).balance_cents;
 const rowCount = async () => (await ledgerCol(db, BANK).get()).size;
 const auditCount = async () => (await auditCol(db, BANK).get()).size;
 const code = (c) => (e) => e.code === c;
+// The caller gets `internal`; the cause must be the one logged for this case.
+async function refused(promise, pattern, label = '') {
+  logged.length = 0;
+  await assert.rejects(promise, code('internal'), label);
+  assert.equal(logged.length, 1, label);
+  assert.match(logged[0], pattern, label);
+}
 const withdrawal = (amountCents = 2500, uid = 'member-1') => withdrawalLegs({
   uid, houseUid: 'manager-1', amountCents, description: 'Cash',
 });
@@ -179,14 +186,19 @@ test('the funds check runs after releaseHold is applied', async () => {
 test('releaseHold above held_cents throws internal and writes nothing', async () => {
   await accountRef(db, BANK, 'member-1').update({ held_cents: 100 });
   const before = await snapshot();
-  await assert.rejects(post({ legs: withdrawal(50), releaseHold: { uid: 'member-1', cents: 101 } }), code('internal'));
+  await refused(post({ legs: withdrawal(50), releaseHold: { uid: 'member-1', cents: 101 } }), /cannot release 101 of 100/);
   await assertUntouched(before);
 });
 
 test('releaseHold must name an account in the transfer and a whole positive amount', async () => {
   const before = await snapshot();
-  for (const releaseHold of [{ uid: 'member-2', cents: 1 }, { uid: 'member-1', cents: 0 }, { uid: 'member-1', cents: 1.5 }]) {
-    await assert.rejects(post({ legs: withdrawal(50), releaseHold }), code('internal'));
+  const cases = [
+    [{ uid: 'member-2', cents: 1 }, /must name an account/],
+    [{ uid: 'member-1', cents: 0 }, /positive whole number/],
+    [{ uid: 'member-1', cents: 1.5 }, /positive whole number/],
+  ];
+  for (const [releaseHold, pattern] of cases) {
+    await refused(post({ legs: withdrawal(50), releaseHold }), pattern, JSON.stringify(releaseHold));
   }
   await assertUntouched(before);
 });
@@ -200,7 +212,7 @@ test('skipFundsCheck may go negative and reports negativeUids', async () => {
 
 test('two legs on one account are refused', async () => {
   const before = await snapshot();
-  await assert.rejects(post({ legs: [deposit('member-1', 1), deposit('member-1', 2)] }), code('internal'));
+  await refused(post({ legs: [deposit('member-1', 1), deposit('member-1', 2)] }), /two legs on one account/);
   await assertUntouched(before);
 });
 
@@ -215,7 +227,7 @@ test('a withdrawal from the house account has one leg', async () => {
 test('a fractional or unsafe amount is refused', async () => {
   const before = await snapshot();
   for (const amountCents of [1.5, 0, -5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 2, '100', null]) {
-    await assert.rejects(post({ legs: [deposit('member-1', amountCents)] }), code('internal'), String(amountCents));
+    await refused(post({ legs: [deposit('member-1', amountCents)] }), /amount is not a positive whole number/, String(amountCents));
   }
   await assertUntouched(before);
 });
@@ -225,7 +237,7 @@ test('a stored balance or hold that is not a safe integer is refused', async () 
     { held_cents: 1.5 }, { held_cents: null }, { balance_cents: Number.MAX_SAFE_INTEGER + 2 }]) {
     await accountRef(db, BANK, 'member-1').update(patch);
     const before = await snapshot();
-    await assert.rejects(post({ legs: [deposit('member-1', 1)] }), code('internal'), JSON.stringify(patch));
+    await refused(post({ legs: [deposit('member-1', 1)] }), /member-1 is not a whole number/, JSON.stringify(patch));
     await assertUntouched(before);
     await accountRef(db, BANK, 'member-1').update({ balance_cents: 10000, held_cents: 0 });
   }
@@ -233,18 +245,21 @@ test('a stored balance or hold that is not a safe integer is refused', async () 
 
 test('a balance that would leave the safe range is refused', async () => {
   await accountRef(db, BANK, 'member-1').update({ balance_cents: Number.MAX_SAFE_INTEGER });
-  await assert.rejects(post({ legs: [deposit('member-1', 1)] }), code('internal'));
+  await refused(post({ legs: [deposit('member-1', 1)] }), /would leave the safe range/);
 });
 
 test('bad legs are internal errors: unknown type, wrong direction use, empty list, bad text', async () => {
   const before = await snapshot();
   const base = deposit('member-1', 1);
-  for (const legs of [
-    [], 'x', [{ ...base, type: 'gift' }], [{ ...base, type: 'reversal' }],
-    [{ ...base, direction: 'credit' }], [{ ...base, type: 'reversal', direction: 'sideways' }],
-    [{ ...base, description: 5 }], [{ ...base, uid: '' }], [{ ...base, uid: 'a/b' }],
+  for (const [legs, pattern] of [
+    [[], /at least one leg/], ['x', /at least one leg/], [[{ ...base, type: 'gift' }], /unknown type gift/],
+    [[{ ...base, type: 'reversal' }], /reversal without a direction/],
+    [[{ ...base, direction: 'credit' }], /gives a direction/],
+    [[{ ...base, type: 'reversal', direction: 'sideways' }], /reversal without a direction/],
+    [[{ ...base, description: 5 }], /no description/], [[{ ...base, uid: '' }], /no valid account/],
+    [[{ ...base, uid: 'a/b' }], /no valid account/],
   ]) {
-    await assert.rejects(post({ legs }), code('internal'), JSON.stringify(legs));
+    await refused(post({ legs }), pattern, JSON.stringify(legs));
   }
   await assertUntouched(before);
 });
@@ -282,12 +297,12 @@ const reversal = (uid, reversesRowId, extra = {}) => ({
 test('reversal links must be consistent: required, forbidden elsewhere, never shared', async () => {
   await post({ legs: withdrawal() });
   const before = await snapshot();
-  for (const legs of [
-    [reversal('member-1', undefined)],
-    [{ ...deposit('member-1', 1), reversesRowId: 'tr-1_0' }],
-    [reversal('member-1', 'tr-1_0'), reversal('manager-1', 'tr-1_0', { direction: 'debit' })],
+  for (const [legs, pattern] of [
+    [[reversal('member-1', undefined)], /a reversal needs reversesRowId/],
+    [[{ ...deposit('member-1', 1), reversesRowId: 'tr-1_0' }], /no other type may have one/],
+    [[reversal('member-1', 'tr-1_0'), reversal('manager-1', 'tr-1_0', { direction: 'debit' })], /reverse the same row/],
   ]) {
-    await assert.rejects(post({ transferId: 'rev-x', legs, skipFundsCheck: true }), code('internal'), JSON.stringify(legs));
+    await refused(post({ transferId: 'rev-x', legs, skipFundsCheck: true }), pattern, JSON.stringify(legs));
   }
   assert.equal(await rowCount(), before.rows);
 });
@@ -295,10 +310,10 @@ test('reversal links must be consistent: required, forbidden elsewhere, never sh
 test('invalid ratePercent and reversesRowId are refused', async () => {
   const before = await snapshot();
   for (const ratePercent of ['2', NaN, Infinity, null]) {
-    await assert.rejects(post({ legs: [{ ...deposit('member-1', 1), ratePercent }] }), code('internal'), String(ratePercent));
+    await refused(post({ legs: [{ ...deposit('member-1', 1), ratePercent }] }), /invalid rate/, String(ratePercent));
   }
   for (const reversesRowId of ['', 'a/b', 5, null]) {
-    await assert.rejects(post({ legs: [reversal('member-1', reversesRowId)] }), code('internal'), String(reversesRowId));
+    await refused(post({ legs: [reversal('member-1', reversesRowId)] }), /invalid row id/, String(reversesRowId));
   }
   await assertUntouched(before);
 });
@@ -306,7 +321,7 @@ test('invalid ratePercent and reversesRowId are refused', async () => {
 test('skipFundsCheck must be a boolean', async () => {
   const before = await snapshot();
   for (const skipFundsCheck of ['true', 1, null, {}]) {
-    await assert.rejects(post({ legs: withdrawal(12000), skipFundsCheck }), code('internal'), String(skipFundsCheck));
+    await refused(post({ legs: withdrawal(12000), skipFundsCheck }), /skipFundsCheck must be a boolean/, String(skipFundsCheck));
   }
   await assertUntouched(before);
 });
@@ -314,7 +329,7 @@ test('skipFundsCheck must be a boolean', async () => {
 test('a negative stored held_cents is refused', async () => {
   await accountRef(db, BANK, 'member-1').update({ held_cents: -5 });
   const before = await snapshot();
-  await assert.rejects(post({ legs: withdrawal(100) }), code('internal'));
+  await refused(post({ legs: withdrawal(100) }), /stored hold for member-1 is negative/);
   await assertUntouched(before);
 });
 
