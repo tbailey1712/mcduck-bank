@@ -1,11 +1,12 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { Timestamp } = require('firebase-admin/firestore');
+const { Timestamp, Firestore } = require('firebase-admin/firestore');
 const { planMigration } = require('../../lib/migration/plan');
 const { renderReport } = require('../../lib/migration/report');
 
 const NOW = new Date('2026-12-20T15:00:00Z');
+const db = new Firestore({ projectId: 'demo-mcduck' }); // only to build a reference; nothing is sent
 const ts = (iso) => Timestamp.fromDate(new Date(iso));
 const opts = (extra = {}) => ({
   bankId: 'bank-1', bankName: 'Test Bank', managerUids: ['manager-1'], houseUid: 'manager-1', benchmarkPercent: 4.14, now: NOW, ...extra,
@@ -200,7 +201,12 @@ test('rate carries over; premium is rate minus benchmark', () => {
   assert.equal(bank.interest_rate_annual_percent, 2);
   assert.equal(bank.interest_benchmark_percent, 4.14);
   assert.equal(bank.interest_premium_percent, -2.14);
-  assert.deepEqual(doc(p, 'banks/bank-1/private/settings').data, { house_account_uid: 'manager-1', manager_uids: ['manager-1'] });
+  assert.deepEqual(doc(p, 'banks/bank-1/private/settings').data, {
+    house_account_uid: 'manager-1',
+    manager_uids: ['manager-1'],
+    latest_benchmark_percent: 4.14, // the figure the rate in force was set against, dated the day the migration ran
+    latest_benchmark_date: '2026-12-20',
+  });
   assert.equal(p.docs[0].path, 'banks/bank-1');
 });
 
@@ -244,6 +250,7 @@ test('needs review: the old app\'s displayed balance differs from the new one by
   const text = renderReport(p.report);
   assert.ok(text.indexOf('NEEDS REVIEW') < text.indexOf('== ACCOUNTS'));
   assert.match(section(text, 'NEEDS REVIEW'), /member-1/);
+  assert.match(text, /== NEEDS REVIEW: the balance the member sees changes by a cent or more ==/);
   // One such row on its own agrees to the cent, so it is not flagged.
   const one = plan(source({ transactions: [interest[0]] }));
   assert.equal(one.report.accounts.find((a) => a.uid === 'member-1').needsReview, false);
@@ -265,6 +272,8 @@ test('an account with no sign-in, or a non-Google sign-in, is reported prominent
   const text = p.report.warnings.join('\n');
   assert.match(text, /account member-1 has no sign-in/);
   assert.match(text, /sign-in member-2 uses a provider other than Google/);
+  assert.match(renderReport(p.report), /^== ATTENTION ==$/m);
+  assert.doesNotMatch(renderReport(p.report), /ATTENTION: /);
   const attention = section(renderReport(p.report), 'ATTENTION');
   assert.match(attention, /account member-1 has no sign-in/);
   assert.match(attention, /sign-in member-2 uses a provider other than Google/);
@@ -395,6 +404,53 @@ test('linked house deposits on any account but the house are flagged at the top'
     ],
   }));
   assert.match(p.report.attention.join('\n'), /1 linked house deposit.*not on house account manager-1.*d1/);
+});
+
+test('a request linked through its own transaction_id warns when the amounts differ', () => {
+  const w = row('w1', 'member-1', 'withdrawal', 5, '2026-03-02T07:00:00Z'); // names no request itself
+  const req = (amount) => ({ id: 'r1', data: { user_id: 'member-1', amount, status: 'approved', created_at: ts('2026-03-01T07:00:00Z'), transaction_id: 'w1' } });
+  const differ = plan(source({ transactions: [w], requests: [req(6)] }));
+  assert.equal(doc(differ, 'banks/bank-1/transactions/w1').data.request_id, 'r1');
+  assert.match(differ.report.warnings.join('\n'), /w1.*r1.*amount/);
+  const same = plan(source({ transactions: [w], requests: [req(5)] }));
+  assert.equal(doc(same, 'banks/bank-1/transactions/w1').data.request_id, 'r1');
+  assert.doesNotMatch(same.report.warnings.join('\n'), /amount/);
+});
+
+test('every manager needs a sign-in that is being imported and is not disabled', () => {
+  const none = plan(source({ users: [google('member-1'), google('member-2')] }));
+  assert.match(none.blockers.join('\n'), /manager manager-1 .*sign-in/);
+  const disabled = plan(source({ users: [{ ...google('manager-1'), disabled: true }, google('member-1')] }));
+  assert.match(disabled.blockers.join('\n'), /manager manager-1 .*sign-in/);
+  const password = { ...google('manager-1'), providerData: [{ uid: 'x', providerId: 'password', email: 'manager-1@example.com' }] };
+  assert.match(plan(source({ users: [password] })).blockers.join('\n'), /manager manager-1 .*sign-in/);
+  assert.deepEqual(plan(source()).blockers, []);
+  // a manager who is not an account gets one blocker, not two
+  assert.equal(plan(source(), { managerUids: ['nobody-1'] }).blockers.filter((b) => /nobody-1/.test(b)).length, 1);
+});
+
+test('an ID the live server would refuse is a blocker', () => {
+  const txn = (id) => blockerFor(source({ transactions: [row(id, 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z')] }));
+  const req = (id) => blockerFor(source({ requests: [{ id, data: { user_id: 'member-1', amount: 1, status: 'pending', created_at: ts('2026-03-01T07:00:00Z') } }] }));
+  // with the migrated_ prefix, 120 characters is over 128; as a request ID it is fine
+  for (const id of ['has.dot', 'has space', 'a'.repeat(120)]) assert.match(txn(id), /transaction .*ID/, id);
+  for (const id of ['has.dot', 'has space', '__name__', 'a'.repeat(129)]) assert.match(req(id), /request .*ID/, id);
+  // 118 characters plus the prefix is exactly 128: allowed for a transaction; a request ID may use all 128
+  const edge = plan(source({
+    transactions: [row('b'.repeat(118), 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z')],
+    requests: [{ id: 'c'.repeat(128), data: { user_id: 'member-1', amount: 1, status: 'approved', created_at: ts('2026-03-01T07:00:00Z') } }],
+  }));
+  assert.deepEqual(edge.blockers, []);
+});
+
+test('a document reference in a document is a blocker naming the document and field, and is not walked into', () => {
+  const ref = db.doc('banks/x/accounts/y');
+  const withRef = plan(source({ auditLogs: [{ id: 'log-3', data: { a: 1, nested: { target: ref } } }] }));
+  assert.match(withRef.blockers.join('\n'), /log-3.*document reference.*\.nested\.target/);
+  const inArray = plan(source({ auditLogs: [{ id: 'log-4', data: { list: [1, ref] } }] }));
+  assert.match(inArray.blockers.join('\n'), /log-4.*document reference.*\.list\.1/);
+  // a timestamp and a plain value are fine
+  assert.deepEqual(plan(source({ auditLogs: [{ id: 'log-5', data: { at: ts('2026-03-01T07:00:00Z'), n: 1 } }] })).blockers, []);
 });
 
 test('a withdrawal links to a request only on the same account, and differing amounts are reported', () => {

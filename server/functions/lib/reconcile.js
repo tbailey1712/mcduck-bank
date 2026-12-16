@@ -69,6 +69,17 @@ async function runReconcile(ctx, bankId) {
       },
     });
   }
+  const f = out.failed.length;
+  if (f > 0) {
+    out.messages.push({
+      to: 'managers',
+      msg: {
+        title: 'Balance check incomplete',
+        body: `${f} ${f === 1 ? 'account' : 'accounts'} could not be checked.`,
+        data: { type: 'reconcile_failed' },
+      },
+    });
+  }
   return out;
 }
 

@@ -171,7 +171,9 @@ test('a write produces the planned documents, and reconcile finds no mismatch', 
   assert.deepEqual([res.checked, res.mismatches, res.failed], [3, [], []]);
   assert.equal(await bal('member-1'), 8146); // 100 - 20 + 1.4583 rounded
   const settings = (await dst.doc(`banks/${BANK}/private/settings`).get()).data();
-  assert.deepEqual(settings, { house_account_uid: 'manager-1', manager_uids: ['manager-1'] });
+  assert.deepEqual(settings, {
+    house_account_uid: 'manager-1', manager_uids: ['manager-1'], latest_benchmark_percent: 4.14, latest_benchmark_date: '2026-12-20',
+  });
   assert.equal((await dst.doc(`banks/${BANK}/accounts/member-2`).get()).data().held_cents, 1000);
   assert.equal((await dst.doc('users/member-1').get()).data().bank_id, BANK);
   const member = await auth.getUser('member-1');
@@ -313,7 +315,7 @@ test('reversing a migrated withdrawal restores both accounts', async () => {
   assert.equal(await bal('member-1'), member0 + 2000);
   assert.equal(await bal('manager-1'), house0 - 2000);
   const request = (await dst.doc(`banks/${BANK}/withdrawal_tasks/req-1`).get()).data();
-  assert.equal(request.reversed_by, 'reverse-key-0000001');
+  assert.equal(request.reversed_by_transfer_id, 'reverse-key-0000001');
   assert.deepEqual((await runReconcile({ db: dst }, BANK)).mismatches, []);
 });
 

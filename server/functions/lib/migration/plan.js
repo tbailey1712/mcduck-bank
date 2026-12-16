@@ -1,8 +1,9 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { Timestamp } = require('firebase-admin/firestore');
+const { Timestamp, DocumentReference } = require('firebase-admin/firestore');
 const { dollarsToCents } = require('../money');
+const { requireId } = require('../caller');
 const { TRANSACTION_TYPES } = require('../types');
 const { businessDateOf, monthKey } = require('../dates');
 
@@ -69,15 +70,24 @@ function oldBalanceCents(transactions, uid) {
 
 const DOCUMENT_LIMIT_BYTES = 900000; // under Firestore's 1 MiB, with room for field names and indexes
 
-// First path of an undefined value inside a document's data, or null.
-function findUndefined(value, at = '') {
-  if (value === undefined) return at || 'document';
-  if (value === null || typeof value !== 'object' || isTs(value)) return null;
+// First path inside a document's data whose value satisfies `test`, or null. Only
+// plain objects and arrays are walked into: Firestore types (timestamps, references,
+// geo points, bytes) are never opened.
+function findValue(value, test, at = '') {
+  if (test(value)) return at || 'document';
+  if (value === null || typeof value !== 'object') return null;
+  const proto = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) return null;
   for (const [k, v] of Object.entries(value)) {
-    const found = findUndefined(v, `${at}.${k}`);
+    const found = findValue(v, test, `${at}.${k}`);
     if (found) return found;
   }
   return null;
+}
+
+// Whether the live handlers would accept this as an ID (the same check, not a copy).
+function acceptedAsId(id) {
+  try { requireId(id); return true; } catch (err) { return false; }
 }
 
 const stamp = (t) => [t.seconds, t.nanoseconds];
@@ -153,6 +163,7 @@ function planRequests(c, requests, accounts) {
   const out = new Map();
   for (const { id, data } of requests) {
     const bad = (why) => c.block(`request ${ref(id)}: ${why}`);
+    if (!acceptedAsId(id)) { bad('the ID would be refused by the live server'); continue; }
     if (!isPlain(data)) { bad('is not a document of fields'); continue; }
     if (!STATUSES.includes(data.status)) { bad('unknown status'); continue; }
     const cents = centsFrom(data.amount);
@@ -172,6 +183,8 @@ function planRows(c, transactions, accounts, adminUids) {
   const valid = [];
   for (const { id, data } of transactions) {
     const bad = (why) => c.block(`transaction ${ref(id)}: ${why}`);
+    // The transfer ID is `migrated_` plus this ID, and a reversal is asked for by transfer ID.
+    if (!acceptedAsId(`migrated_${id}`)) { bad('the ID would be refused by the live server'); continue; }
     if (!isPlain(data)) { bad('is not a document of fields'); continue; }
     const type = data.transaction_type;
     if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(TRANSACTION_TYPES, type) || type === 'reversal') { bad('unknown type'); continue; }
@@ -254,6 +267,7 @@ function linkRequests(c, rows, requests) {
       if (!linked.has(req.id) && row && row.type === 'withdrawal' && row.uid === req.uid && !row.requestId) {
         linked.set(req.id, row);
         row.requestId = req.id;
+        if (row.cents !== req.cents) c.warn(`transaction ${ref(row.id)} and request ${ref(req.id)} differ in amount`);
       } else if (!row || linked.get(req.id) !== row) {
         c.warn(`request ${ref(req.id)} names transaction ${ref(claimed)}, which does not match the transaction that names the request`);
       }
@@ -370,6 +384,11 @@ function planMigration(source, options) {
   }
 
   const signIns = planSignIns(c, source.users, accounts, { bankId, managerUids: managers });
+  for (const m of managers) {
+    if (accounts.has(m) && !signIns.some((u) => u.uid === m && u.disabled !== true)) {
+      c.block(`manager ${ref(m)} has no sign-in that is being imported and not disabled`);
+    }
+  }
   const interest = planInterest(c, rows);
 
   const docs = [];
@@ -386,7 +405,11 @@ function planMigration(source, options) {
       interest_benchmark_percent: config.benchmarkBp === null ? 0 : config.benchmarkBp / 100,
     },
   });
-  docs.push({ path: `${base}/private/settings`, data: { house_account_uid: houseUid, manager_uids: managers } });
+  // The figure the rate in force was set against, dated the day this ran, so the first
+  // premium change after the migration starts from it.
+  const latest = config.benchmarkBp === null ? {}
+    : { latest_benchmark_percent: config.benchmarkBp / 100, latest_benchmark_date: businessDateOf(now) };
+  docs.push({ path: `${base}/private/settings`, data: { house_account_uid: houseUid, manager_uids: managers, ...latest } });
   for (const a of [...accounts.values()].sort((x, y) => (x.id < y.id ? -1 : 1))) {
     const t = perAccount.get(a.id);
     docs.push({ path: `${base}/accounts/${a.id}`, data: { ...a.profile, balance_cents: t.balance, held_cents: t.held } });
@@ -411,8 +434,10 @@ function planMigration(source, options) {
   for (const d of docs) {
     const parts = d.path.split('/');
     const name = `${parts[parts.length - 2]} ${ref(parts[parts.length - 1])}`;
-    const missing = findUndefined(d.data);
-    if (missing) c.block(`document ${name} has an undefined value at ${missing} and cannot be stored`);
+    const reference = findValue(d.data, (v) => v instanceof DocumentReference);
+    const missing = findValue(d.data, (v) => v === undefined);
+    if (reference) c.block(`document ${name} has a document reference at ${reference} and cannot be stored`);
+    else if (missing) c.block(`document ${name} has an undefined value at ${missing} and cannot be stored`);
     else if (Buffer.byteLength(JSON.stringify(d.data)) > DOCUMENT_LIMIT_BYTES) c.block(`document ${name} is too large to store`);
   }
 

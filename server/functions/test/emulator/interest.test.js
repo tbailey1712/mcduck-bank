@@ -188,6 +188,33 @@ test('the job fails when an account failed, and job_logs names it by uid and cod
   assert.deepEqual(log.result.failed, [{ uid: 'member-1', code: 'internal' }]);
   assert.equal('messages' in log.result, false);
   assert.equal(await balance('member-2'), 5008);
+  const toManagers = push.sent.filter((p) => p.kind === 'toManagers');
+  assert.equal(toManagers.length, 1);
+  assert.equal(toManagers[0].msg.title, 'Interest not paid to everyone');
+  assert.equal(toManagers[0].msg.body, '1 account could not be paid. See the job log.');
+  assert.deepEqual(toManagers[0].msg.data, { type: 'interest_failed' });
+  assert.doesNotMatch(JSON.stringify(toManagers[0].msg), /member-1|100\.5/);
+});
+
+test('a whole run that fails tells the managers, after the log is written, and still fails', async () => {
+  await setRate(-1);
+  let logsWhenSent = null;
+  const toManagers = push.toManagers;
+  push.toManagers = async (...a) => { logsWhenSent = (await logs()).length; return toManagers(...a); };
+  await assert.rejects(job(), /interest failed for 1 bank/);
+  assert.equal(logsWhenSent, 1);
+  const sent = push.sent.filter((p) => p.kind === 'toManagers');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].msg.title, 'Interest was not paid');
+  assert.equal(sent[0].msg.body, 'The monthly interest run failed. See the job log.');
+  assert.deepEqual(sent[0].msg.data, { type: 'interest_failed' });
+  assert.equal(push.sent.some((p) => p.kind === 'toUser'), false);
+  assert.equal((await logs())[0].status, 'failed');
+});
+
+test('a failed run of another job sends nothing to managers', async () => {
+  await assert.rejects(forEachBank(ctx, 'other', async () => { throw new Error('boom'); }), /other failed/);
+  assert.equal(push.sent.length, 0);
 });
 
 test('the row records the rate, and the owner gets a push', async () => {

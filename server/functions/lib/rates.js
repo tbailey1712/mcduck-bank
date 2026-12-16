@@ -36,7 +36,7 @@ function benchmarkError(code, message) {
 
 // The effective federal funds rate from the New York Fed, as a percent with at most
 // two decimals. Rejects with code benchmark-unavailable or benchmark-invalid.
-async function fetchBenchmarkPercent(fetch, now, timeoutMs = FETCH_LIMIT_MS) {
+async function fetchBenchmark(fetch, now, timeoutMs = FETCH_LIMIT_MS) {
   const abort = new AbortController();
   let timer;
   const timeout = new Promise((resolve, reject) => {
@@ -72,8 +72,10 @@ async function fetchBenchmarkPercent(fetch, now, timeoutMs = FETCH_LIMIT_MS) {
   if (!isValidBusinessDate(date, now)) throw invalid('the effective date is not a real date, or is in the future');
   const ageDays = (Date.parse(businessDateOf(now)) - Date.parse(date)) / 86400000;
   if (ageDays > MAX_FIGURE_AGE_DAYS) throw invalid('the figure is too old');
-  return bp / 100;
+  return { percent: bp / 100, date };
 }
+
+const fetchBenchmarkPercent = async (...args) => (await fetchBenchmark(...args)).percent;
 
 // What the bank document holds, as bp; a value that is unusable is null. Callers
 // that depend on a value check it with requireRates, so settings that do not use
@@ -97,6 +99,16 @@ function requireRates(state, where) {
     console.error(`Rates: ${where} has an unusable rate or premium`);
     throw new HttpsError('failed-precondition', 'The interest settings of this bank are not valid.');
   }
+}
+
+// The newest Fed figure the rate check has read (bp and date), or null when none
+// is stored or it is unusable. It is not the basis of the rate in force.
+function readLatest(settingsSnap) {
+  const s = settingsSnap.exists ? settingsSnap.data() : {};
+  const bp = toBp(s.latest_benchmark_percent);
+  const date = s.latest_benchmark_date;
+  if (bp === null || bp < 0 || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  return { bp, date };
 }
 
 // The stored figures of a proposal as bp, or null when any of them is unusable.
@@ -128,7 +140,7 @@ function readChange(snap, where) {
 // pending proposal, so two simultaneous transactions cannot both create one.
 async function readState(txn, db, bankId, where, withPending = true) {
   const [bankSnap, settingsSnap] = await txn.getAll(bankRef(db, bankId), settingsRef(db, bankId));
-  const state = { ...readBank(bankSnap), pending: null };
+  const state = { ...readBank(bankSnap), pending: null, latest: readLatest(settingsSnap) };
   if (!withPending) return state;
   const pointer = settingsSnap.exists ? settingsSnap.data().pending_rate_change_id : null;
   if (typeof pointer === 'string' && pointer !== '') {
@@ -199,8 +211,11 @@ function writeProposal(txn, ctx, bankId, actor, state, { benchmarkBp, premiumBp 
 async function runRateCheck(ctx, bankId) {
   const { db } = ctx;
   let benchmarkBp;
+  let benchmarkDate;
   try {
-    benchmarkBp = toBp(await fetchBenchmarkPercent(ctx.fetch || fetch, ctx.now()));
+    const read = await fetchBenchmark(ctx.fetch || fetch, ctx.now());
+    benchmarkBp = toBp(read.percent);
+    benchmarkDate = read.date;
   } catch (err) {
     logFailure(`Rate check: bank ${bankId}`, err);
     return {
@@ -226,6 +241,10 @@ async function runRateCheck(ctx, bankId) {
       // A premium waiting for approval is kept: the check only moves the benchmark.
       const premiumBp = state.pending ? state.pending.premiumBp : state.premiumBp;
       decided = writeProposal(txn, ctx, bankId, CHECK_ACTOR, state, { benchmarkBp, premiumBp });
+      // Remember the figure for a later premium change, unless a newer one is already stored.
+      if (!state.latest || state.latest.date <= benchmarkDate) {
+        txn.set(settingsRef(db, bankId), { latest_benchmark_percent: benchmarkBp / 100, latest_benchmark_date: benchmarkDate }, { merge: true });
+      }
     });
   } catch (err) {
     logFailure(`Rate check: bank ${bankId}`, err);
@@ -367,8 +386,11 @@ async function updateBankSettings(ctx, auth, data) {
     message = null; // the work may run more than once
     const where = `bank ${caller.bankId} settings ${key}`;
     const state = await readState(txn, db, caller.bankId, where, premiumBp !== undefined);
-    // The newest known Fed figure: a pending proposal's, otherwise the stored one.
-    const benchmarkBp = state.pending ? state.pending.benchmarkBp : state.benchmarkBp;
+    // The newest known Fed figure: the last one the rate check read, then a pending
+    // proposal's, then the one the rate in force was based on.
+    let benchmarkBp = state.benchmarkBp;
+    if (state.latest) benchmarkBp = state.latest.bp;
+    else if (state.pending) benchmarkBp = state.pending.benchmarkBp;
     if (premiumBp !== undefined) {
       requireRates(state, where);
       if (benchmarkBp === null) {

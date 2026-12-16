@@ -122,6 +122,25 @@ test('a malformed row fails that account only; the others are still checked', as
   assert.equal(log.status, 'failed');
   assert.deepEqual(log.result.failed.map((f) => f.uid), ['manager-1', 'member-2']);
   assert.equal('messages' in log.result, false);
+  // the mismatch and the unchecked accounts each get one manager message, with counts only
+  const incomplete = push.sent.filter((p) => p.msg.data.type === 'reconcile_failed');
+  assert.equal(incomplete.length, 1);
+  assert.equal(incomplete[0].kind, 'toManagers');
+  assert.equal(incomplete[0].msg.title, 'Balance check incomplete');
+  assert.equal(incomplete[0].msg.body, '2 accounts could not be checked.');
+  assert.equal(push.sent.filter((p) => p.msg.data.type === 'reconcile_mismatch').length, 1);
+  assert.doesNotMatch(JSON.stringify(incomplete), /member-|manager-|\$/);
+});
+
+test('one account that cannot be checked is still told to the managers, in the singular', async () => {
+  await accountRef(db, BANK, 'member-1').update({ balance_cents: 100.5 });
+  await assert.rejects(job(), /failed/);
+  assert.equal(push.sent.length, 1);
+  assert.equal(push.sent[0].kind, 'toManagers');
+  assert.equal(push.sent[0].msg.title, 'Balance check incomplete');
+  assert.equal(push.sent[0].msg.body, '1 account could not be checked.');
+  assert.deepEqual(push.sent[0].msg.data, { type: 'reconcile_failed' });
+  assert.doesNotMatch(JSON.stringify(push.sent[0].msg), /100\.5|member-1/);
 });
 
 test('a transfer committed between the account read and the ledger read is not a false alarm', async () => {

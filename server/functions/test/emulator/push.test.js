@@ -48,6 +48,7 @@ test('toUser sends to every device of the user and to nobody else', async () => 
   assert.deepEqual(sent.map((m) => m.token).sort(), ['tok-a', 'tok-b']);
   assert.deepEqual(sent[0].notification, { title: 'Hello', body: 'World' });
   assert.deepEqual(sent[0].data, { kind: 'test', id: 'r-1' });
+  assert.deepEqual(sent[0].apns, { payload: { aps: { sound: 'default' } } }); // not silent on iPhone
 });
 
 test('toManagers reads manager_uids', async () => {

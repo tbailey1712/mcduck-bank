@@ -289,17 +289,19 @@ test('a reversal may take the account negative and tells the managers', async ()
     ['toUser', 'Entry reversed'], ['toManagers', 'Account below zero'],
   ]);
   assert.equal(push.sent[1].msg.body, 'member-1 is at -$20.00.');
+  assert.deepEqual(push.sent[1].msg.data, { type: 'account_negative', transfer_id: res.transferId, uid: 'member-1' });
 });
 
-test('reversing an approved request leaves it approved with reversed_by', async () => {
+test('reversing an approved request leaves it approved with reversed_by_transfer_id', async () => {
   const { requestId } = await createWithdrawalRequest(ctx, member(), { key: nextKey(), amountCents: 2500, description: 'Bike' });
   const { transferId } = await approveWithdrawalRequest(ctx, manager(), { key: nextKey(), requestId });
   const before = (await requestsCol(db, BANK).doc(requestId).get()).data();
   const res = await reverse(transferId, 'Changed mind');
   const after = (await requestsCol(db, BANK).doc(requestId).get()).data();
   const { updated_at: u1, ...rest1 } = before; // eslint-disable-line no-unused-vars
-  const { updated_at: u2, reversed_by: rb, ...rest2 } = after; // eslint-disable-line no-unused-vars
+  const { updated_at: u2, reversed_by_transfer_id: rb, ...rest2 } = after; // eslint-disable-line no-unused-vars
   assert.equal(rb, `${res.transferId}`);
+  assert.equal('reversed_by' in after, false); // the ledger rows' name is for a row ID
   assert.equal(after.status, 'approved');
   assert.deepEqual(rest2, rest1);
   assert.ok(u2);

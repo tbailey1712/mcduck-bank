@@ -15,10 +15,10 @@ function renderReport(r) {
   ];
   const review = r.accounts.filter((a) => a.needsReview);
   out.push(...section(
-    'NEEDS REVIEW: old and new balance differ by more than rounding explains',
+    'NEEDS REVIEW: the balance the member sees changes by a cent or more',
     review.map((a) => `${a.uid} (${a.displayName}): old ${dollars(a.oldDollars)}, new ${cents(a.newCents)}, difference ${a.differenceCents} cents over ${a.rowCount} rows`),
   ));
-  out.push(...section('ATTENTION: sign-ins', r.attention));
+  out.push(...section('ATTENTION', r.attention));
   out.push(...section('BLOCKERS: the write is refused while any remain', r.blockers));
   out.push(...section('WARNINGS', r.warnings));
   out.push(...section('COUNTS', Object.entries(r.counts).map(([k, v]) => `${k}: ${v}`)));

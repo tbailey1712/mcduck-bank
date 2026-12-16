@@ -152,13 +152,14 @@ async function reverseTransaction(ctx, auth, data) {
       auditAction: 'transaction.reverse',
     });
     if (reqSnap && reqSnap.exists) {
-      txn.update(reqRef, { reversed_by: posted.transferId, updated_at: Timestamp.fromDate(ctx.now()) });
+      txn.update(reqRef, { reversed_by_transfer_id: posted.transferId, updated_at: Timestamp.fromDate(ctx.now()) });
     }
     pushes = {
       owners: posted.rows
         .filter((r) => !(rows.length > 1 && r.uid === houseUid))
         .map((r) => ({ uid: r.uid, amountCents: r.amountCents, balanceCents: r.balanceAfterCents })),
       negatives: posted.negativeUids.map((uid) => ({
+        uid,
         name: names.get(uid) || 'An account',
         balanceCents: posted.rows.find((r) => r.uid === uid).balanceAfterCents,
       })),
@@ -180,7 +181,7 @@ async function reverseTransaction(ctx, auth, data) {
       await notify(() => ctx.push.toManagers(caller.bankId, {
         title: 'Account below zero',
         body: `${n.name} is at ${formatCents(n.balanceCents)}.`,
-        data: { type: 'account_negative', transfer_id: result.transferId },
+        data: { type: 'account_negative', transfer_id: result.transferId, uid: n.uid },
       }));
     }
   }

@@ -74,6 +74,23 @@ async function payAccount(ctx, bankId, uid, month, rate) {
 // Interest for one bank, on the balances at this moment. Throws if the rate is unusable.
 // `failed` lists the accounts that could not be paid; `messages` are for forEachBank to send.
 async function runInterest(ctx, bankId) {
+  try {
+    return await payBank(ctx, bankId);
+  } catch (err) {
+    // forEachBank logs the failure first, then sends these to the managers.
+    err.messages = [{
+      to: 'managers',
+      msg: {
+        title: 'Interest was not paid',
+        body: 'The monthly interest run failed. See the job log.',
+        data: { type: 'interest_failed' },
+      },
+    }];
+    throw err;
+  }
+}
+
+async function payBank(ctx, bankId) {
   const { db } = ctx;
   const ratePercent = await readRate(db, bankId); // once per run, the same for every account
   const month = monthKey(ctx.now());
@@ -95,6 +112,17 @@ async function runInterest(ctx, bankId) {
         logFailure(`Interest: bank ${bankId} account ${uid}`, err);
       }
     }
+  }
+  const n = out.failed.length;
+  if (n > 0) {
+    out.messages.push({
+      to: 'managers',
+      msg: {
+        title: 'Interest not paid to everyone',
+        body: `${n} ${n === 1 ? 'account' : 'accounts'} could not be paid. See the job log.`,
+        data: { type: 'interest_failed' },
+      },
+    });
   }
   return out;
 }

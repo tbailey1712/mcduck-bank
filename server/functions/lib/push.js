@@ -24,7 +24,7 @@ function createPusher({ db, messaging }) {
       const batch = devices.slice(i, i + CHUNK);
       try {
         const { responses } = await messaging.sendEach(batch.map((d) => ({
-          token: d.token, notification: { title: msg.title, body: msg.body }, data,
+          token: d.token, notification: { title: msg.title, body: msg.body }, data, apns: { payload: { aps: { sound: 'default' } } },
         })));
         await Promise.all(responses.map(async (res, n) => {
           if (res.success) return;

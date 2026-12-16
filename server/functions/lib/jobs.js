@@ -62,6 +62,8 @@ async function forEachBank(ctx, job, run) {
       for (const m of messages) queued.push({ bankId, ...m });
     } catch (err) {
       error = err;
+      // A run that throws may carry messages for the managers (see interest.js).
+      if (Array.isArray(err && err.messages)) for (const m of err.messages) queued.push({ bankId, ...m });
       logFailure(`Job ${job} for bank ${bankId}`, err);
     }
     try {

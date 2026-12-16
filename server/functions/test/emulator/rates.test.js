@@ -9,7 +9,7 @@ const {
 const { runInterest } = require('../../lib/interest');
 const { forEachBank } = require('../../lib/jobs');
 const {
-  bankRef, rateChangesCol, auditCol, jobLogsCol, accountRef,
+  bankRef, rateChangesCol, auditCol, jobLogsCol, accountRef, settingsRef,
 } = require('../../lib/paths');
 
 const BANK = 'bank-1';
@@ -307,6 +307,45 @@ test('a premium change creates a proposal and leaves the bank document alone', a
   assert.equal((await audits('rate_change.propose')).length, 1);
   await approve(rc.id);
   assert.deepEqual([(await bank()).interest_rate_annual_percent, (await bank()).interest_premium_percent], [3, -1.14]);
+});
+
+const settingsDoc = async () => (await settingsRef(db, BANK).get()).data();
+
+test('a premium change after a rejected proposal uses the newest Fed figure the check read', async () => {
+  const id = await propose(4.39); // rate 2.00 on 4.14: proposes 2.25
+  await reject(id);
+  assert.equal((await bank()).interest_benchmark_percent, 4.14); // the basis of the rate in force is unchanged
+  const res = await settings({ premiumPercent: -2.39 });
+  const [rc] = (await pending());
+  assert.equal(rc.id, res.rateChangeId);
+  assert.deepEqual([rc.benchmark_percent, rc.premium_percent, rc.proposed_rate_percent], [4.39, -2.39, 2]);
+  assert.equal(push.sent.at(-1).msg.body, '2.00% to 2.00%. Fed rate 4.39%, premium -2.39%.');
+});
+
+test('every successful check stores the figure and its date, even when nothing is proposed', async () => {
+  ctx.fetch = fed(4.14, '2026-12-23');
+  assert.equal((await check()).outcome, 'unchanged');
+  const s = await settingsDoc();
+  assert.deepEqual([s.latest_benchmark_percent, s.latest_benchmark_date], [4.14, '2026-12-23']);
+  assert.deepEqual([s.house_account_uid, s.manager_uids], ['manager-1', ['manager-1']]); // other fields are kept
+});
+
+test('an older figure never replaces a newer one', async () => {
+  ctx.fetch = fed(4.39, '2026-12-24');
+  await check();
+  ctx.fetch = fed(4.0, '2026-12-20');
+  await check();
+  const s = await settingsDoc();
+  assert.deepEqual([s.latest_benchmark_percent, s.latest_benchmark_date], [4.39, '2026-12-24']);
+  ctx.fetch = fed(4.5, '2026-12-25');
+  await check();
+  assert.deepEqual([(await settingsDoc()).latest_benchmark_percent, (await settingsDoc()).latest_benchmark_date], [4.5, '2026-12-25']);
+});
+
+test('a failed check stores no figure', async () => {
+  ctx.fetch = async () => { throw new Error('down'); };
+  await check();
+  assert.equal('latest_benchmark_percent' in (await settingsDoc()), false);
 });
 
 test('a premium change fetches nothing', async () => {
