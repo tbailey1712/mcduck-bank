@@ -163,7 +163,7 @@ const logJobExecution = async (jobName, results) => {
 exports.setupAdmin = onCall(
   {
     timeoutSeconds: 60,
-    memory: "128MiB"
+    memory: "256MiB"
   },
   async (request) => {
     try {
@@ -534,7 +534,7 @@ exports.migrateAccountsToUidKeys = onCall(
  * Only allows creating an account for the authenticated caller's own email
  */
 exports.createAccount = onCall(
-  { timeoutSeconds: 60, memory: "128MiB" },
+  { timeoutSeconds: 60, memory: "256MiB" },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError('unauthenticated', 'Must be authenticated to create an account.');
@@ -593,7 +593,7 @@ exports.createAccount = onCall(
  * Writes lastLogin, lastIp, lastSessionToken, lastActivity to the user's account
  */
 exports.updateSessionInfo = onCall(
-  { timeoutSeconds: 30, memory: "128MiB" },
+  { timeoutSeconds: 30, memory: "256MiB" },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError('unauthenticated', 'Must be authenticated to update session info.');
