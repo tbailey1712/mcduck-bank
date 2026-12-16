@@ -10,6 +10,7 @@ const { initializeTestEnvironment } = require('@firebase/rules-unit-testing');
 
 const { assertCents } = require('../lib/money');
 const { businessDateOf } = require('../lib/dates');
+const { bankRef, settingsRef, accountRef, ledgerCol } = require('../lib/paths');
 
 const PROJECT_ID = 'demo-mcduck';
 
@@ -73,7 +74,7 @@ async function seedBank(
 ) {
   requireHost('FIRESTORE_EMULATOR_HOST');
   for (const cents of Object.values(accounts)) assertCents(cents);
-  const bank = db.collection('banks').doc(bankId);
+  const bank = bankRef(db, bankId);
   const now = Timestamp.now();
   const businessDate = businessDateOf(now.toDate());
   await bank.set({
@@ -83,12 +84,12 @@ async function seedBank(
     interest_premium_percent: premium,
     interest_benchmark_percent: benchmark,
   });
-  await bank.collection('private').doc('settings').set({
+  await settingsRef(db, bankId).set({
     house_account_uid: house,
     manager_uids: [house],
   });
   for (const [uid, cents] of Object.entries(accounts)) {
-    await bank.collection('accounts').doc(uid).set({
+    await accountRef(db, bankId, uid).set({
       email: `${uid}@example.com`,
       display_name: uid,
       balance_cents: cents,
@@ -96,7 +97,7 @@ async function seedBank(
     });
     if (cents !== 0) {
       const id = `opening-${uid}`;
-      await bank.collection('transactions').doc(id).set({
+      await ledgerCol(db, bankId).doc(id).set({
         user_id: uid,
         amount_cents: Math.abs(cents),
         direction: cents > 0 ? 'credit' : 'debit',
