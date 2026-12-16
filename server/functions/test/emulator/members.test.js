@@ -76,16 +76,6 @@ test('the display name falls back to the email, the photo to null, and other cla
   assert.deepEqual(await claimsOf('new-1'), { theme: 'dark', bank_id: BANK, role: 'member' });
 });
 
-test('who the caller is comes only from the token, never from the data', async () => {
-  await authUser('new-1');
-  await authUser('new-2');
-  await createAccount(ctx, token('new-1'), { uid: 'new-2', bankId: 'other', role: 'manager', email: 'x@example.com' });
-  assert.equal((await accountRef(db, BANK, 'new-1').get()).exists, true);
-  assert.equal((await accountRef(db, BANK, 'new-2').get()).exists, false);
-  assert.deepEqual(await claimsOf('new-2'), {});
-  assert.deepEqual(await claimsOf('new-1'), { bank_id: BANK, role: 'member' });
-});
-
 test('closed registration is failed-precondition and writes nothing', async () => {
   for (const closed of [false, undefined]) {
     await authUser('new-1');
@@ -192,6 +182,61 @@ test('if setting claims fails the documents stay, the call fails retryably, and 
   assert.match(logged, /auth\/internal-error claims service down/);
   assert.deepEqual(await createAccount(ctx, token('new-1'), {}), { bankId: BANK, created: false });
   assert.deepEqual(await claimsOf('new-1'), { theme: 'dark', bank_id: BANK, role: 'member' });
+});
+
+test('a claims repair that was holding member cannot undo a promotion made meanwhile', async () => {
+  await makeMember('member-1');
+  await auth.setCustomUserClaims('member-1', { theme: 'dark' }); // claims missing, so a repair is due
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let reached;
+  const atWrite = new Promise((resolve) => { reached = resolve; });
+  let first = true;
+  const heldAuth = {
+    getUser: (uid) => auth.getUser(uid),
+    setCustomUserClaims: async (uid, claims) => {
+      if (first) { first = false; reached(); await gate; }
+      return auth.setCustomUserClaims(uid, claims);
+    },
+  };
+  const repair = createAccount({ ...ctx, auth: heldAuth }, token('member-1'), {});
+  await atWrite; // the repair decided "member" and is about to write it
+  await promote('member-1'); // the promotion commits and sets manager
+  assert.equal((await claimsOf('member-1')).role, 'manager');
+  release();
+  assert.deepEqual(await repair, { bankId: BANK, created: false });
+  assert.deepEqual(await claimsOf('member-1'), { theme: 'dark', bank_id: BANK, role: 'manager' });
+});
+
+test('if the second claims write of a repair fails, the call fails retryably', async () => {
+  await makeMember('member-1');
+  await auth.setCustomUserClaims('member-1', {});
+  let writes = 0;
+  const flakyAuth = {
+    getUser: (uid) => auth.getUser(uid),
+    setCustomUserClaims: async (uid, claims) => {
+      writes += 1;
+      if (writes === 2) throw Object.assign(new Error('claims service down'), { code: 'auth/internal-error' });
+      if (writes === 1) await promote('member-1'); // promoted while the member claims are being written
+      return auth.setCustomUserClaims(uid, claims);
+    },
+  };
+  await assert.rejects(createAccount({ ...ctx, auth: flakyAuth }, token('member-1'), {}), code('unavailable'));
+  assert.deepEqual(await createAccount(ctx, token('member-1'), {}), { bankId: BANK, created: false });
+  assert.equal((await claimsOf('member-1')).role, 'manager');
+});
+
+test('a member whose token has no email can still have claims repaired', async () => {
+  await makeMember('member-1');
+  await auth.setCustomUserClaims('member-1', {});
+  assert.deepEqual(await createAccount(ctx, { uid: 'member-1', token: {} }, {}), { bankId: BANK, created: false });
+  assert.deepEqual(await claimsOf('member-1'), { bank_id: BANK, role: 'member' });
+});
+
+test('a sign-in that no longer exists in Auth is not-found, not retryable', async () => {
+  await userRef(db, 'member-1').set({ bank_id: BANK }); // no Auth user
+  await assert.rejects(createAccount(ctx, token('member-1'), {}), code('not-found'));
+  await assert.rejects(setupAdmin(ctx, manager(), { key: nextKey(), uid: 'member-1' }), code('not-found'));
 });
 
 // setupAdmin

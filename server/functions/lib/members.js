@@ -22,14 +22,24 @@ function managerUidsFrom(settingsSnap, where) {
 }
 
 // Sets bank_id and role and keeps every other claim. Only code and message are logged.
-async function setClaims(auth, uid, bankId, role) {
+// A user missing from Auth is not-found (retrying never helps); anything else is retryable.
+async function writeClaims(auth, uid, bankId, role) {
+  const { customClaims } = await auth.getUser(uid);
+  const claims = customClaims || {};
+  if (claims.bank_id === bankId && claims.role === role) return;
+  await auth.setCustomUserClaims(uid, { ...claims, bank_id: bankId, role });
+}
+
+// `listedAsManager`, when given, is asked after the first write: a promotion commits
+// its manager list before it touches claims, so if the uid is listed by then, a
+// stale `member` is replaced, never left over a newer `manager`.
+async function setClaims(auth, uid, bankId, role, listedAsManager) {
   try {
-    const { customClaims } = await auth.getUser(uid);
-    const claims = customClaims || {};
-    if (claims.bank_id === bankId && claims.role === role) return;
-    await auth.setCustomUserClaims(uid, { ...claims, bank_id: bankId, role });
+    await writeClaims(auth, uid, bankId, role);
+    if (listedAsManager && await listedAsManager()) await writeClaims(auth, uid, bankId, 'manager');
   } catch (err) {
     logFailure(`Claims: user ${uid}`, err);
+    if (err && err.code === 'auth/user-not-found') throw new HttpsError('not-found', 'This sign-in no longer exists.');
     throw new HttpsError('unavailable', 'The change was saved, but the sign-in could not be updated. Try again.');
   }
 }
@@ -42,7 +52,6 @@ async function createAccount(ctx, auth) {
   const { uid } = auth;
   const token = auth.token || {};
   const { email } = token;
-  if (typeof email !== 'string' || email === '') throw new HttpsError('failed-precondition', 'This sign-in has no email address.');
   const { db } = ctx;
   const where = `createAccount ${uid}`;
 
@@ -68,6 +77,7 @@ async function createAccount(ctx, auth) {
       return { bankId, role, created: false };
     }
     if (accountSnap.exists) throw broken(`${where}: account without a user record in bank ${bankId}`);
+    if (typeof email !== 'string' || email === '') throw new HttpsError('failed-precondition', 'This sign-in has no email address.');
     if (bankSnap.data().allow_new_users !== true) {
       throw new HttpsError('failed-precondition', 'New accounts are not being accepted right now.');
     }
@@ -87,7 +97,11 @@ async function createAccount(ctx, auth) {
     return { bankId, role, created: true };
   });
 
-  await setClaims(ctx.auth, uid, outcome.bankId, outcome.role);
+  const listedAsManager = outcome.role === 'member' ? async () => {
+    const snap = await settingsRef(db, outcome.bankId).get();
+    return managerUidsFrom(snap, `${where} bank ${outcome.bankId}`).includes(uid);
+  } : undefined;
+  await setClaims(ctx.auth, uid, outcome.bankId, outcome.role, listedAsManager);
   return { bankId: outcome.bankId, created: outcome.created };
 }
 
