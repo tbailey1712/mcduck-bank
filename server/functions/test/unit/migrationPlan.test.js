@@ -1,0 +1,374 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { Timestamp } = require('firebase-admin/firestore');
+const { planMigration, exceedsRounding } = require('../../lib/migration/plan');
+const { renderReport } = require('../../lib/migration/report');
+
+const NOW = new Date('2026-12-20T15:00:00Z');
+const ts = (iso) => Timestamp.fromDate(new Date(iso));
+const opts = (extra = {}) => ({
+  bankId: 'bank-1', bankName: 'Test Bank', managerUids: ['manager-1'], houseUid: 'manager-1', benchmarkPercent: 4.14, now: NOW, ...extra,
+});
+
+function google(uid) {
+  return {
+    uid,
+    email: `${uid}@example.com`,
+    emailVerified: true,
+    displayName: `Person ${uid}`,
+    photoURL: null,
+    disabled: false,
+    metadata: { creationTime: '2025-01-01T00:00:00.000Z', lastSignInTime: '2026-01-01T00:00:00.000Z' },
+    providerData: [{ uid: `g-${uid}`, providerId: 'google.com', email: `${uid}@example.com`, displayName: `Person ${uid}`, photoURL: null }],
+  };
+}
+
+const account = (id, extra = {}) => ({ id, data: { user_id: id, email: `${id}@example.com`, displayName: `Person ${id}`, ...extra } });
+
+// A small, valid bank in the old shape. Tests change one thing at a time.
+function source(extra = {}) {
+  return {
+    accounts: [account('manager-1', { administrator: true }), account('member-1'), account('member-2')],
+    transactions: [],
+    requests: [],
+    config: { exists: true, data: { interest_rate: 2, allowNewUsers: true } },
+    auditLogs: [],
+    users: [google('manager-1'), google('member-1'), google('member-2')],
+    ...extra,
+  };
+}
+
+const row = (id, uid, type, amount, at, extra = {}) => ({
+  id, data: { user_id: uid, transaction_type: type, amount, timestamp: ts(at), description: 'x', ...extra },
+});
+const plan = (src, o) => planMigration(src, opts(o));
+const doc = (p, path) => p.docs.find((d) => d.path === path);
+const rows = (p) => p.docs.filter((d) => d.path.startsWith('banks/bank-1/transactions/'));
+const blockerFor = (src, o) => { const p = plan(src, o); assert.ok(p.blockers.length > 0, 'expected a blocker'); return p.blockers.join('\n'); };
+
+test('converts amounts half up and lists rows that were not whole cents', () => {
+  const p = plan(source({
+    transactions: [row('t1', 'member-1', 'interest', 1.4583, '2026-03-01T07:00:00Z'), row('t2', 'member-1', 'deposit', 10, '2026-03-02T07:00:00Z')],
+  }));
+  assert.deepEqual(p.blockers, []);
+  const t1 = doc(p, 'banks/bank-1/transactions/t1').data;
+  assert.equal(t1.amount_cents, 146);
+  assert.equal(t1.legacy_amount, 1.4583);
+  assert.deepEqual(p.report.roundedRows.map((r) => [r.id, r.cents, r.legacyAmount]), [['t1', 146, 1.4583]]);
+});
+
+test('direction comes from the type; description falls back to comment', () => {
+  const p = plan(source({
+    transactions: [
+      row('t1', 'member-1', 'deposit', 5, '2026-03-01T07:00:00Z', { description: undefined, comment: 'from comment' }),
+      row('t2', 'member-1', 'service_charge', 1, '2026-03-02T07:00:00Z', { description: 'fee', comment: 'ignored' }),
+      row('t3', 'member-1', 'bankfee', 1, '2026-03-03T07:00:00Z'),
+      row('t4', 'member-1', 'withdrawal', 1, '2026-03-04T07:00:00Z', { description: undefined, comment: undefined }),
+    ],
+  }));
+  const d = (id) => doc(p, `banks/bank-1/transactions/${id}`).data;
+  assert.deepEqual(['t1', 't2', 't3', 't4'].map((id) => d(id).direction), ['credit', 'debit', 'debit', 'debit']);
+  assert.deepEqual(['t1', 't2', 't4'].map((id) => d(id).description), ['from comment', 'fee', '']);
+  assert.equal('comment' in d('t1'), false);
+});
+
+test('business_date is the Central day, except exact midnight UTC keeps its UTC day', () => {
+  const p = plan(source({
+    transactions: [
+      row('t1', 'member-1', 'deposit', 1, '2026-03-05T00:00:00.000Z'),
+      row('t2', 'member-1', 'deposit', 1, '2026-03-05T03:00:00.000Z'),
+      row('t3', 'member-1', 'deposit', 1, '2026-03-05T00:00:00.001Z'),
+    ],
+  }));
+  const bd = (id) => doc(p, `banks/bank-1/transactions/${id}`).data.business_date;
+  assert.deepEqual([bd('t1'), bd('t2'), bd('t3')], ['2026-03-05', '2026-03-04', '2026-03-04']);
+});
+
+test('a linked house deposit shares its withdrawal\'s transfer_id', () => {
+  const p = plan(source({
+    transactions: [
+      row('w1', 'member-1', 'withdrawal', 5, '2026-03-02T07:00:00Z'),
+      row('d1', 'manager-1', 'deposit', 5, '2026-03-02T07:00:01Z', { linked_withdrawal_id: 'w1' }),
+    ],
+  }));
+  const d = (id) => doc(p, `banks/bank-1/transactions/${id}`).data;
+  assert.equal(d('w1').transfer_id, 'migrated_w1');
+  assert.equal(d('d1').transfer_id, 'migrated_w1');
+});
+
+test('a deposit linked to a missing withdrawal, or two linked to one, is reported', () => {
+  const p = plan(source({
+    transactions: [
+      row('w1', 'member-1', 'withdrawal', 5, '2026-03-02T07:00:00Z'),
+      row('d1', 'manager-1', 'deposit', 5, '2026-03-02T07:00:01Z', { linked_withdrawal_id: 'w1' }),
+      row('d2', 'manager-1', 'deposit', 5, '2026-03-02T07:00:02Z', { linked_withdrawal_id: 'w1' }),
+      row('d3', 'manager-1', 'deposit', 5, '2026-03-02T07:00:03Z', { linked_withdrawal_id: 'gone' }),
+    ],
+  }));
+  assert.deepEqual(p.blockers, []);
+  const d = (id) => doc(p, `banks/bank-1/transactions/${id}`).data;
+  assert.equal(d('d1').transfer_id, 'migrated_w1');
+  assert.equal(d('d2').transfer_id, 'migrated_d2');
+  assert.equal(d('d3').transfer_id, 'migrated_d3');
+  const text = p.report.warnings.join('\n');
+  assert.match(text, /d2.*w1/);
+  assert.match(text, /d3.*gone/);
+});
+
+test('a withdrawal and its deposit on the same account get their own transfer ids', () => {
+  const p = plan(source({
+    transactions: [
+      row('w1', 'manager-1', 'deposit', 50, '2026-03-01T07:00:00Z'),
+      row('w2', 'manager-1', 'withdrawal', 5, '2026-03-02T07:00:00Z'),
+      row('d2', 'manager-1', 'deposit', 5, '2026-03-02T07:00:01Z', { linked_withdrawal_id: 'w2' }),
+    ],
+  }));
+  const d = (id) => doc(p, `banks/bank-1/transactions/${id}`).data;
+  assert.equal(d('w2').transfer_id, 'migrated_w2');
+  assert.equal(d('d2').transfer_id, 'migrated_d2');
+  assert.match(p.report.warnings.join('\n'), /d2.*w2.*same account/);
+});
+
+test('balance_after_cents follows timestamp, then document ID', () => {
+  const p = plan(source({
+    transactions: [
+      row('b', 'member-1', 'withdrawal', 3, '2026-03-02T07:00:00Z'),
+      row('a', 'member-1', 'deposit', 10, '2026-03-02T07:00:00Z'),
+      row('c', 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z'),
+    ],
+  }));
+  const after = (id) => doc(p, `banks/bank-1/transactions/${id}`).data.balance_after_cents;
+  assert.deepEqual([after('c'), after('a'), after('b')], [100, 1100, 800]);
+});
+
+test('balance_cents equals the sum of the rows; held_cents the pending total', () => {
+  const p = plan(source({
+    transactions: [row('a', 'member-1', 'deposit', 100, '2026-03-02T07:00:00Z'), row('b', 'member-1', 'withdrawal', 12.34, '2026-03-03T07:00:00Z')],
+    requests: [
+      { id: 'r1', data: { user_id: 'member-1', amount: 10, status: 'pending', created_at: ts('2026-04-01T07:00:00Z'), description: 'bike' } },
+      { id: 'r2', data: { user_id: 'member-1', amount: 5.5, status: 'pending', created_at: ts('2026-04-02T07:00:00Z') } },
+      { id: 'r3', data: { user_id: 'member-1', amount: 999, status: 'rejected', created_at: ts('2026-04-02T07:00:00Z') } },
+    ],
+  }));
+  assert.deepEqual(p.blockers, []);
+  const a = doc(p, 'banks/bank-1/accounts/member-1').data;
+  assert.equal(a.balance_cents, 8766);
+  assert.equal(a.held_cents, 1550);
+  assert.equal(doc(p, 'banks/bank-1/accounts/member-2').data.balance_cents, 0);
+});
+
+test('every interest row reserves its month', () => {
+  const p = plan(source({
+    transactions: [
+      row('i1', 'member-1', 'deposit', 100, '2026-02-01T07:00:00Z'),
+      row('i2', 'member-1', 'interest', 0.17, '2026-03-01T07:00:00Z'),
+      row('i3', 'member-1', 'interest', 0.17, '2026-04-01T06:00:00Z'),
+    ],
+  }));
+  const op = doc(p, 'banks/bank-1/operations/interest_member-1_202603').data;
+  assert.equal(op.action, 'interest');
+  assert.equal(op.actor_uid, 'system:interest');
+  assert.deepEqual(op.input, { uid: 'member-1', month: '202603' });
+  assert.deepEqual(op.result, { transferId: 'migrated_i2', amountCents: 17, balanceAfterCents: 10017 });
+  assert.ok(doc(p, 'banks/bank-1/operations/interest_member-1_202604'));
+});
+
+test('two interest rows for one account and month give one reservation and a report line', () => {
+  const p = plan(source({
+    transactions: [
+      row('i1', 'member-1', 'interest', 1, '2026-03-01T07:00:00Z'),
+      row('i2', 'member-1', 'interest', 1, '2026-03-01T07:00:05Z'),
+    ],
+  }));
+  assert.equal(p.docs.filter((d) => d.path.startsWith('banks/bank-1/operations/')).length, 1);
+  assert.match(p.report.warnings.join('\n'), /i1.*i2.*202603/);
+});
+
+test('an interest row whose business month differs from its posting month is reported', () => {
+  // Midnight UTC on the 1st is still the last day of the previous month in Central time.
+  const p = plan(source({ transactions: [row('i1', 'member-1', 'interest', 1, '2026-03-01T00:00:00.000Z')] }));
+  assert.ok(doc(p, 'banks/bank-1/operations/interest_member-1_202603'));
+  assert.match(p.report.warnings.join('\n'), /i1.*202603.*202602/);
+});
+
+test('rate carries over; premium is rate minus benchmark', () => {
+  const p = plan(source());
+  const bank = doc(p, 'banks/bank-1').data;
+  assert.equal(bank.name, 'Test Bank');
+  assert.equal(bank.allow_new_users, true);
+  assert.equal(bank.interest_rate_annual_percent, 2);
+  assert.equal(bank.interest_benchmark_percent, 4.14);
+  assert.equal(bank.interest_premium_percent, -2.14);
+  assert.deepEqual(doc(p, 'banks/bank-1/private/settings').data, { house_account_uid: 'manager-1', manager_uids: ['manager-1'] });
+  assert.equal(p.docs[0].path, 'banks/bank-1');
+});
+
+test('session, merge and fallback fields are dropped; unknown fields are listed by name only', () => {
+  const p = plan(source({
+    accounts: [
+      account('manager-1', { administrator: true, lastIp: '10.0.0.1', lastSessionToken: 'secret-token', _migrated_from: 'x', balance: 0, uid: 'manager-1' }),
+      account('member-1', { mobile: '555', mysteryField: 'secret-value' }),
+      account('member-2'),
+    ],
+  }));
+  const a = doc(p, 'banks/bank-1/accounts/manager-1').data;
+  assert.deepEqual(Object.keys(a).sort(), ['balance_cents', 'displayName', 'email', 'held_cents', 'user_id']);
+  assert.equal(doc(p, 'banks/bank-1/accounts/member-1').data.mobile, '555');
+  assert.deepEqual(p.report.droppedFields, { accounts: { mysteryField: 1 } });
+  assert.doesNotMatch(renderReport(p.report), /secret-value|secret-token/);
+});
+
+test('report lists old balance, new balance and difference per account', () => {
+  const p = plan(source({
+    transactions: [row('a', 'member-1', 'deposit', 10.005, '2026-03-02T07:00:00Z'), row('b', 'member-1', 'interest', 1.4583, '2026-03-03T07:00:00Z')],
+  }));
+  const line = p.report.accounts.find((a) => a.uid === 'member-1');
+  assert.equal(line.newCents, 1001 + 146);
+  assert.ok(Math.abs(line.oldDollars - 11.4633) < 1e-9);
+  assert.ok(Math.abs(line.differenceCents - 0.67) < 1e-6);
+  assert.equal(line.needsReview, false);
+  assert.match(renderReport(p.report), /member-1/);
+});
+
+test('half a cent per row is what rounding can explain', () => {
+  assert.equal(exceedsRounding(0.67, 2), false);
+  assert.equal(exceedsRounding(-1.5, 3), false);
+  assert.equal(exceedsRounding(1.51, 3), true);
+  assert.equal(exceedsRounding(0.01, 0), true);
+});
+
+const section = (text, title) => text.split('\n== ').find((s) => s.startsWith(title)) || '';
+
+test('accounts that need review are listed at the top of the report', () => {
+  const p = plan(source({ transactions: [row('t1', 'member-1', 'deposit', 1.4583, '2026-03-01T07:00:00Z')] }));
+  const bad = { ...p.report, accounts: p.report.accounts.map((a) => (a.uid === 'member-1' ? { ...a, differenceCents: 5, needsReview: true } : a)) };
+  const text = renderReport(bad);
+  assert.ok(text.indexOf('NEEDS REVIEW') < text.indexOf('== ACCOUNTS'));
+  assert.match(section(text, 'NEEDS REVIEW'), /member-1/);
+  assert.doesNotMatch(section(renderReport(p.report), 'NEEDS REVIEW'), /member-1/);
+});
+
+test('sign-ins without an account are reported, not copied', () => {
+  const p = plan(source({ users: [google('manager-1'), google('member-1'), google('member-2'), google('stranger-1')] }));
+  assert.deepEqual(p.users.map((u) => u.uid).sort(), ['manager-1', 'member-1', 'member-2']);
+  assert.match(p.report.warnings.join('\n'), /sign-in stranger-1 has no account/);
+});
+
+test('an account with no sign-in, or a non-Google sign-in, is reported prominently and not a blocker', () => {
+  const password = { ...google('member-2'), providerData: [{ uid: 'member-2@example.com', providerId: 'password', email: 'member-2@example.com' }] };
+  const p = plan(source({ users: [google('manager-1'), password] }));
+  assert.deepEqual(p.blockers, []);
+  assert.deepEqual(p.users.map((u) => u.uid), ['manager-1']);
+  const text = p.report.warnings.join('\n');
+  assert.match(text, /account member-1 has no sign-in/);
+  assert.match(text, /sign-in member-2 uses a provider other than Google/);
+  const attention = section(renderReport(p.report), 'ATTENTION');
+  assert.match(attention, /account member-1 has no sign-in/);
+  assert.match(attention, /sign-in member-2 uses a provider other than Google/);
+});
+
+test('imported sign-ins carry only bank_id and role', () => {
+  const p = plan(source({ users: [{ ...google('manager-1'), customClaims: { administrator: true } }, google('member-1')] }));
+  const claims = Object.fromEntries(p.users.map((u) => [u.uid, u.customClaims]));
+  assert.deepEqual(claims, { 'manager-1': { bank_id: 'bank-1', role: 'manager' }, 'member-1': { bank_id: 'bank-1', role: 'member' } });
+  assert.deepEqual(doc(p, 'users/member-1').data.bank_id, 'bank-1');
+});
+
+test('a withdrawal from a request carries the request id, and the request carries the transfer id', () => {
+  const p = plan(source({
+    transactions: [
+      row('d', 'member-1', 'deposit', 100, '2026-03-01T07:00:00Z'),
+      row('w1', 'member-1', 'withdrawal', 20, '2026-03-05T07:00:00Z', { task_id: 'r1', approved_by: 'manager-1' }),
+      row('h1', 'manager-1', 'deposit', 20, '2026-03-05T07:00:01Z', { linked_withdrawal_id: 'w1', created_by: 'withdrawal_deposit_service' }),
+    ],
+    requests: [{
+      id: 'r1', data: {
+        user_id: 'member-1', user_email: 'a@example.com', user_name: 'Person', amount: 20, status: 'approved', description: 'bike',
+        created_at: ts('2026-03-04T07:00:00Z'), updated_at: ts('2026-03-05T07:00:00Z'), approved_by: 'manager-1', approved_at: ts('2026-03-05T07:00:00Z'), transaction_id: 'w1',
+      },
+    }],
+  }));
+  assert.deepEqual(p.blockers, []);
+  const w = doc(p, 'banks/bank-1/transactions/w1').data;
+  assert.equal(w.request_id, 'r1');
+  assert.equal(w.created_by, 'manager-1');
+  assert.equal(doc(p, 'banks/bank-1/transactions/h1').data.created_by, 'system:migration');
+  assert.equal(doc(p, 'banks/bank-1/transactions/h1').data.request_id, null);
+  const r = doc(p, 'banks/bank-1/withdrawal_tasks/r1').data;
+  assert.equal(r.transfer_id, 'migrated_w1');
+  assert.equal(r.amount_cents, 2000);
+  assert.equal(r.status, 'approved');
+  assert.equal(r.decided_by, 'manager-1');
+  assert.equal('user_email' in r, false);
+});
+
+test('rates and benchmark keep at most two decimals', () => {
+  assert.match(blockerFor(source({ config: { exists: true, data: { interest_rate: 2.005 } } })), /interest rate/);
+  assert.match(blockerFor(source(), { benchmarkPercent: 4.145 }), /benchmark/);
+});
+
+test('audit logs are copied as they are under their own ids', () => {
+  const data = { event_type: 'login_success', timestamp: ts('2026-03-01T07:00:00Z'), details: { a: 1 } };
+  const p = plan(source({ auditLogs: [{ id: 'log-1', data }] }));
+  assert.deepEqual(doc(p, 'banks/bank-1/audit_logs/log-1').data, data);
+});
+
+test('each blocker stops the plan and names the row', () => {
+  const cases = [
+    ['unknown type', { transactions: [row('t1', 'member-1', 'refund', 1, '2026-03-01T07:00:00Z')] }, /t1.*type/],
+    ['amount zero', { transactions: [row('t1', 'member-1', 'deposit', 0, '2026-03-01T07:00:00Z')] }, /t1.*amount/],
+    ['amount negative', { transactions: [row('t1', 'member-1', 'deposit', -1, '2026-03-01T07:00:00Z')] }, /t1.*amount/],
+    ['amount string', { transactions: [row('t1', 'member-1', 'deposit', '5', '2026-03-01T07:00:00Z')] }, /t1.*amount/],
+    ['amount NaN', { transactions: [row('t1', 'member-1', 'deposit', NaN, '2026-03-01T07:00:00Z')] }, /t1.*amount/],
+    ['amount rounds to zero', { transactions: [row('t1', 'member-1', 'deposit', 0.004, '2026-03-01T07:00:00Z')] }, /t1.*amount/],
+    ['missing timestamp', { transactions: [row('t1', 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z', { timestamp: undefined })] }, /t1.*timestamp/],
+    ['future timestamp', { transactions: [row('t1', 'member-1', 'deposit', 1, '2027-03-01T07:00:00Z')] }, /t1.*future/],
+    ['row with no account', { transactions: [row('t1', 'nobody-1', 'deposit', 1, '2026-03-01T07:00:00Z')] }, /t1.*account/],
+    ['request with no account', { requests: [{ id: 'r1', data: { user_id: 'nobody-1', amount: 1, status: 'pending', created_at: ts('2026-03-01T07:00:00Z') } }] }, /r1.*account/],
+    ['request unknown status', { requests: [{ id: 'r1', data: { user_id: 'member-1', amount: 1, status: 'archived', created_at: ts('2026-03-01T07:00:00Z') } }] }, /r1.*status/],
+    ['request bad amount', { requests: [{ id: 'r1', data: { user_id: 'member-1', amount: 'ten', status: 'pending', created_at: ts('2026-03-01T07:00:00Z') } }] }, /r1.*amount/],
+    ['pending above balance', {
+      transactions: [row('t1', 'member-1', 'deposit', 5, '2026-03-01T07:00:00Z')],
+      requests: [{ id: 'r1', data: { user_id: 'member-1', amount: 5.01, status: 'pending', created_at: ts('2026-03-02T07:00:00Z') } }],
+    }, /r1.*available/],
+    ['rate not a number', { config: { exists: true, data: { interest_rate: '2' } } }, /interest rate/],
+    ['no config', { config: { exists: false, data: undefined } }, /system\/config/],
+    ['account keyed by an email', { accounts: [account('manager-1'), account('someone@example.com')] }, /not keyed by a UID/],
+    ['user_id field differs', { accounts: [account('manager-1'), { id: 'member-1', data: { user_id: 'other' } }] }, /member-1.*user_id/],
+  ];
+  for (const [name, extra, pattern] of cases) {
+    const text = blockerFor(source(extra));
+    assert.match(text, pattern, name);
+  }
+  assert.match(blockerFor(source(), { houseUid: 'nobody-1' }), /house/);
+  assert.match(blockerFor(source(), { managerUids: ['nobody-1'] }), /manager/);
+  assert.match(blockerFor(source(), { managerUids: [] }), /manager/);
+});
+
+test('blockers and warnings never contain names, email addresses or descriptions', () => {
+  const src = source({
+    accounts: [
+      account('manager-1', { administrator: true, displayName: 'Zebediah Quill', email: 'zeb@example.com' }),
+      account('someone@example.com', { displayName: 'Hidden Name' }),
+      { id: 'member-1', data: { user_id: 'member-1', displayName: 'Zebediah Quill', email: 'zeb@example.com' } },
+    ],
+    transactions: [
+      row('t1', 'member-1', 'refund', 1, '2026-03-01T07:00:00Z', { description: 'purple elephant' }),
+      row('t2', 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z', { description: 'purple elephant', linked_withdrawal_id: 'gone' }),
+    ],
+    requests: [{ id: 'r1', data: { user_id: 'member-1', user_name: 'Zebediah Quill', amount: 1, status: 'bogus', description: 'purple elephant', created_at: ts('2026-03-01T07:00:00Z') } }],
+    users: [{ ...google('stranger-1'), displayName: 'Zebediah Quill', email: 'zeb@example.com' }],
+  });
+  const p = plan(src);
+  const text = [...p.blockers, ...p.report.warnings].join('\n');
+  assert.ok(p.blockers.length >= 3);
+  assert.doesNotMatch(text, /Zebediah|zeb@|someone@|Hidden Name|purple elephant|@example\.com/);
+});
+
+test('planning does not change the source', () => {
+  const src = source({ transactions: [row('t1', 'member-1', 'deposit', 1.2345, '2026-03-01T07:00:00Z')] });
+  const before = JSON.stringify(src);
+  plan(src);
+  assert.equal(JSON.stringify(src), before);
+});

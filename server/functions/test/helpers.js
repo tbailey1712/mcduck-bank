@@ -28,6 +28,8 @@ function app() {
 
 const adminDb = () => getFirestore(app());
 const adminAuth = () => getAuth(app());
+// The migration tests write into a second database of the same emulator.
+const targetDb = () => getFirestore(app(), 'target');
 
 async function resetDb() {
   const host = requireHost('FIRESTORE_EMULATOR_HOST');
@@ -36,6 +38,15 @@ async function resetDb() {
     { method: 'DELETE' },
   );
   if (!res.ok) throw new Error(`resetDb failed: ${res.status}`);
+}
+
+async function resetTarget() {
+  const host = requireHost('FIRESTORE_EMULATOR_HOST');
+  const res = await fetch(
+    `http://${host}/emulator/v1/projects/${PROJECT_ID}/databases/target/documents`,
+    { method: 'DELETE' },
+  );
+  if (!res.ok) throw new Error(`resetTarget failed: ${res.status}`);
 }
 
 async function resetAuth() {
@@ -127,4 +138,4 @@ function fakePush() {
   };
 }
 
-module.exports = { adminDb, adminAuth, resetDb, resetAuth, rulesEnv, seedBank, fakePush };
+module.exports = { adminDb, adminAuth, targetDb, resetDb, resetTarget, resetAuth, rulesEnv, seedBank, fakePush };

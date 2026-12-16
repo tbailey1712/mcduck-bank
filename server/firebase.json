@@ -2,7 +2,7 @@
   "functions": [{
     "codebase": "server",
     "source": "functions",
-    "ignore": [".secret.local", ".env.demo-mcduck", "test/**", "**/*.log", "node_modules", ".git"]
+    "ignore": [".secret.local", "scripts/**", ".env.demo-mcduck", "test/**", "**/*.log", "node_modules", ".git"]
   }],
   "firestore": { "rules": "firestore.rules", "indexes": "firestore.indexes.json" },
   "emulators": {
