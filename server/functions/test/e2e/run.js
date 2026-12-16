@@ -14,11 +14,14 @@ const { spawn, spawnSync } = require('node:child_process');
 
 const FUNCTIONS_DIR = path.join(__dirname, '..', '..');
 const SERVER_DIR = path.join(FUNCTIONS_DIR, '..');
-const FORBIDDEN = [/Google API requested/, /Application Default Credentials detected/];
+const FORBIDDEN = [
+  /Google API requested/, /External network resource requested/, /Application Default Credentials detected/,
+];
 
 function isolatedEnv(dir) {
   const env = { ...process.env };
   delete env.FIREBASE_TOKEN;
+  delete env.K_CONFIGURATION; // set, it would turn emulator mode off and let real email be tried
   delete env.GOOGLE_CLOUD_PROJECT;
   delete env.GCLOUD_PROJECT;
   env.XDG_CONFIG_HOME = path.join(dir, 'config');
@@ -61,6 +64,8 @@ function main() {
   });
   forward(child.stdout, process.stdout);
   forward(child.stderr, process.stderr);
+  // An interrupt stops the emulators first and removes the temporary directory last.
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
   child.on('close', (code) => {
     const contact = FORBIDDEN.find((re) => re.test(fs.readFileSync(env.E2E_LOG, 'utf8')));
     cleanup();
@@ -73,4 +78,6 @@ function main() {
   child.on('error', (err) => { cleanup(); console.error(`e2e could not start: ${err.code}`); process.exit(1); });
 }
 
-main();
+if (require.main === module) main();
+
+module.exports = { isolatedEnv, FORBIDDEN };

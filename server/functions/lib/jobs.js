@@ -32,8 +32,10 @@ async function sendMessages(ctx, queued) {
   let timer;
   const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), limit); });
   // All at once: one stuck push must not silence the ones behind it. notify never rejects.
+  // No limit per push: the total above is the only one.
   const sending = Promise.all(queued.map(({ bankId, to, uid, msg }) => notify(
     () => (to === 'user' ? ctx.push.toUser(bankId, uid, msg) : ctx.push.toManagers(bankId, msg)),
+    null,
   ))).then(() => 'done');
   const outcome = await Promise.race([sending, timeout]);
   clearTimeout(timer);
@@ -77,4 +79,4 @@ async function forEachBank(ctx, job, run) {
   }
 }
 
-module.exports = { writeJobLog, forEachBank };
+module.exports = { writeJobLog, forEachBank, sendMessages };
