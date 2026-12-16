@@ -1,7 +1,6 @@
 'use strict';
 
 const { isSafe, logFailure } = require('./errors');
-const { notify } = require('./handlers');
 const { accountRef, accountsCol, ledgerCol, requestsCol } = require('./paths');
 
 // Compares each account with its ledger rows and its pending requests. Reads
@@ -13,11 +12,9 @@ class Malformed extends Error {}
 // its pending requests come from the same moment.
 async function checkAccount(db, bankId, uid) {
   return db.runTransaction(async (txn) => {
-    const [acctSnap, rows, pending] = await Promise.all([
-      txn.get(accountRef(db, bankId, uid)),
-      txn.get(ledgerCol(db, bankId).where('user_id', '==', uid)),
-      txn.get(requestsCol(db, bankId).where('user_id', '==', uid).where('status', '==', 'pending')),
-    ]);
+    const acctSnap = await txn.get(accountRef(db, bankId, uid));
+    const rows = await txn.get(ledgerCol(db, bankId).where('user_id', '==', uid));
+    const pending = await txn.get(requestsCol(db, bankId).where('user_id', '==', uid).where('status', '==', 'pending'));
     const { balance_cents: balance, held_cents: held } = acctSnap.data();
     if (!isSafe(balance) || !isSafe(held)) throw new Malformed('stored balance or hold is not a whole number of cents');
 
@@ -42,11 +39,14 @@ async function checkAccount(db, bankId, uid) {
 
 // One bank. A malformed account counts as failed and the rest are still checked.
 // A mismatch is a finding: it is returned, and the managers are told how many
-// accounts are affected (never amounts; those are in the job log).
+// accounts are affected (never amounts; those are in the job log). The message
+// is returned for forEachBank to send after every bank is done.
 async function runReconcile(ctx, bankId) {
   const { db } = ctx;
   const uids = (await accountsCol(db, bankId).select().get()).docs.map((d) => d.id);
-  const out = { checked: 0, mismatches: [], failed: 0 };
+  const out = {
+    checked: 0, mismatches: [], failed: [], messages: [],
+  };
   for (const uid of uids) {
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -54,17 +54,20 @@ async function runReconcile(ctx, bankId) {
       out.checked += 1;
       if (found.balanceCents !== found.ledgerCents || found.heldCents !== found.pendingCents) out.mismatches.push(found);
     } catch (err) {
-      out.failed += 1;
+      out.failed.push({ uid, code: String(err.code || 'unknown') });
       logFailure(`Reconcile: bank ${bankId} account ${uid}`, err);
     }
   }
   const n = out.mismatches.length;
   if (n > 0) {
-    await notify(() => ctx.push.toManagers(bankId, {
-      title: 'Reconcile mismatch',
-      body: `${n} ${n === 1 ? 'account does' : 'accounts do'} not match the ledger.`,
-      data: { type: 'reconcile_mismatch' },
-    }));
+    out.messages.push({
+      to: 'managers',
+      msg: {
+        title: 'Reconcile mismatch',
+        body: `${n} ${n === 1 ? 'account does' : 'accounts do'} not match the ledger.`,
+        data: { type: 'reconcile_mismatch' },
+      },
+    });
   }
   return out;
 }

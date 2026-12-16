@@ -3,6 +3,9 @@
 const { Timestamp } = require('firebase-admin/firestore');
 const { jobLogsCol } = require('./paths');
 const { logFailure } = require('./errors');
+const { notify } = require('./handlers');
+
+const hasFailures = (result) => Boolean(result) && Array.isArray(result.failed) && result.failed.length > 0;
 
 // Errors in a log are a code and a message, never the whole object.
 const describeError = (err) => ({
@@ -12,7 +15,7 @@ const describeError = (err) => ({
 
 // One job_logs entry per bank per run. `result` is whatever the job returned.
 async function writeJobLog(ctx, bankId, job, result, error = null) {
-  const failed = error !== null || (result && result.failed > 0);
+  const failed = error !== null || hasFailures(result);
   await jobLogsCol(ctx.db, bankId).add({
     job,
     status: failed ? 'failed' : 'ok',
@@ -22,18 +25,42 @@ async function writeJobLog(ctx, bankId, job, result, error = null) {
   });
 }
 
-// Runs run(bankId) for every bank and logs each outcome. A failing bank never
-// stops the next one; at the end the call throws if any bank or account failed,
-// so the scheduled run shows as failed. A finding (a reconcile mismatch) is not a failure.
+// Sends every message after all the money work and logs are done, within one
+// time limit, so a stuck push can neither change a result nor keep the run open.
+async function sendMessages(ctx, queued) {
+  const limit = ctx.pushTimeoutMs === undefined ? 10000 : ctx.pushTimeoutMs;
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), limit); });
+  const sending = (async () => {
+    for (const { bankId, to, uid, msg } of queued) {
+      // eslint-disable-next-line no-await-in-loop
+      await notify(() => (to === 'user' ? ctx.push.toUser(bankId, uid, msg) : ctx.push.toManagers(bankId, msg)));
+    }
+    return 'done';
+  })();
+  const outcome = await Promise.race([sending, timeout]);
+  clearTimeout(timer);
+  if (outcome === 'timeout') console.error(`Jobs: pushes did not finish within ${limit} ms`);
+}
+
+// Runs run(bankId) for every bank and logs each outcome. run returns its result
+// and the messages to send; messages are stripped from the log and sent last.
+// A failing bank never stops the next one; at the end the call throws if there
+// were no banks, or any bank or account failed, so the scheduled run shows as
+// failed. A finding (a reconcile mismatch) is not a failure.
 async function forEachBank(ctx, job, run) {
   const banks = await ctx.db.collection('banks').select().get();
+  if (banks.empty) throw new Error(`${job} found no banks to run`);
   const failedBanks = [];
+  const queued = [];
   for (const { id: bankId } of banks.docs) {
     let result = null;
     let error = null;
     try {
       // eslint-disable-next-line no-await-in-loop
-      result = await run(bankId);
+      const { messages = [], ...rest } = await run(bankId);
+      result = rest;
+      for (const m of messages) queued.push({ bankId, ...m });
     } catch (err) {
       error = err;
       logFailure(`Job ${job} for bank ${bankId}`, err);
@@ -45,8 +72,9 @@ async function forEachBank(ctx, job, run) {
       error = error || err;
       logFailure(`Job ${job} log for bank ${bankId}`, err);
     }
-    if (error !== null || (result && result.failed > 0)) failedBanks.push(bankId);
+    if (error !== null || hasFailures(result)) failedBanks.push(bankId);
   }
+  await sendMessages(ctx, queued);
   if (failedBanks.length > 0) {
     throw new Error(`${job} failed for ${failedBanks.length} bank(s): ${failedBanks.join(', ')}`);
   }

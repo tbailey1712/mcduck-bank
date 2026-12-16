@@ -3,7 +3,7 @@
 const { broken, logFailure } = require('./errors');
 const { settingsRef } = require('./paths');
 
-// Helpers shared by the callable handlers in requests.js and adminEntries.js.
+// Helpers shared by requests.js, adminEntries.js and jobs.js.
 
 // Pushes go out after the transaction commits, never on a replay, and never fail the call.
 async function notify(send) {

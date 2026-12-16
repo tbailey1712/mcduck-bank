@@ -4,7 +4,6 @@ const { HttpsError } = require('firebase-functions/v2/https');
 const { runOperation } = require('./operation');
 const { postTransfer } = require('./ledger');
 const { isSafe, broken, logFailure } = require('./errors');
-const { notify } = require('./handlers');
 const { formatCents, monthlyInterestCents } = require('./money');
 const { monthKey } = require('./dates');
 const { accountRef, accountsCol, bankRef } = require('./paths');
@@ -30,6 +29,7 @@ async function readRate(db, bankId) {
 }
 
 // Pays one account its month's interest, at most once per (account, month).
+// Returns whether it was a replay and the owner's message; nothing is sent here.
 async function payAccount(ctx, bankId, uid, month, rate) {
   const { db } = ctx;
   const key = `interest_${uid}_${month}`;
@@ -56,35 +56,42 @@ async function payAccount(ctx, bankId, uid, month, rate) {
     pushed = { amountCents, balanceCents: posted.rows[0].balanceAfterCents };
     return { transferId: key, amountCents, balanceAfterCents: pushed.balanceCents };
   });
-  if (!result.replayed && pushed) {
-    await notify(() => ctx.push.toUser(bankId, uid, {
-      title: 'Interest posted',
-      body: `${formatCents(pushed.amountCents)}. Balance ${formatCents(pushed.balanceCents)}.`,
-      data: { type: 'transaction_posted', transfer_id: key },
-    }));
-  }
-  return result.replayed;
+  if (result.replayed || !pushed) return { replayed: result.replayed, message: null };
+  return {
+    replayed: false,
+    message: {
+      to: 'user',
+      uid,
+      msg: {
+        title: 'Interest posted',
+        body: `${formatCents(pushed.amountCents)}. Balance ${formatCents(pushed.balanceCents)}.`,
+        data: { type: 'transaction_posted', transfer_id: key },
+      },
+    },
+  };
 }
 
 // Interest for one bank, on the balances at this moment. Throws if the rate is unusable.
+// `failed` lists the accounts that could not be paid; `messages` are for forEachBank to send.
 async function runInterest(ctx, bankId) {
   const { db } = ctx;
   const ratePercent = await readRate(db, bankId); // once per run, the same for every account
   const month = monthKey(ctx.now());
   const uids = (await accountsCol(db, bankId).select().get()).docs.map((d) => d.id);
   const out = {
-    ratePercent, paid: 0, alreadyPaid: 0, skipped: 0, failed: 0,
+    ratePercent, paid: 0, alreadyPaid: 0, skipped: 0, failed: [], messages: [],
   };
   for (const uid of uids) {
     try {
       // eslint-disable-next-line no-await-in-loop
-      const replayed = await payAccount(ctx, bankId, uid, month, ratePercent);
+      const { replayed, message } = await payAccount(ctx, bankId, uid, month, ratePercent);
       if (replayed) out.alreadyPaid += 1; else out.paid += 1;
+      if (message) out.messages.push(message);
     } catch (err) {
       if (err instanceof NothingToPay) {
         out.skipped += 1;
       } else {
-        out.failed += 1;
+        out.failed.push({ uid, code: String(err.code || 'unknown') });
         logFailure(`Interest: bank ${bankId} account ${uid}`, err);
       }
     }

@@ -31,13 +31,15 @@ const balance = async (uid) => (await accountRef(db, BANK, uid).get()).data().ba
 const interestRows = async () => (await ledgerCol(db, BANK).where('transaction_type', '==', 'interest').get())
   .docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.id < b.id ? -1 : 1));
 const logs = async () => (await jobLogsCol(db, BANK).get()).docs.map((d) => d.data());
+const bare = ({ messages, ...rest }) => rest; // eslint-disable-line no-unused-vars
+const job = () => forEachBank(ctx, 'interest', (bankId) => runInterest(ctx, bankId));
 const setRate = (rate) => bankRef(db, BANK).update({ interest_rate_annual_percent: rate });
 
 test('pays one twelfth, half up', async () => {
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 100000 });
-  const res = await runInterest(ctx, BANK);
+  const res = bare(await runInterest(ctx, BANK));
   assert.deepEqual(res, {
-    ratePercent: 2, paid: 2, alreadyPaid: 0, skipped: 1, failed: 0,
+    ratePercent: 2, paid: 2, alreadyPaid: 0, skipped: 1, failed: [],
   });
   const rows = await interestRows();
   assert.deepEqual(rows.map((r) => [r.user_id, r.amount_cents, r.balance_after_cents]), [
@@ -50,13 +52,15 @@ test('pays one twelfth, half up', async () => {
 });
 
 test('a second run in the month posts nothing', async () => {
-  await runInterest(ctx, BANK);
+  const first = await runInterest(ctx, BANK);
+  assert.equal(first.messages.length, 2);
   const again = await runInterest(ctx, BANK);
-  assert.deepEqual(again, {
-    ratePercent: 2, paid: 0, alreadyPaid: 2, skipped: 1, failed: 0,
+  assert.deepEqual(bare(again), {
+    ratePercent: 2, paid: 0, alreadyPaid: 2, skipped: 1, failed: [],
   });
+  assert.equal(again.messages.length, 0); // no second round of pushes
   assert.equal((await interestRows()).length, 2);
-  assert.equal(push.sent.length, 2); // no second round of pushes
+  assert.equal(push.sent.length, 0); // runInterest sends nothing itself
 });
 
 test('a rerun after a rate change still replays', async () => {
@@ -72,10 +76,10 @@ test('two concurrent runs pay once', async () => {
   const [a, b] = await Promise.all([runInterest(ctx, BANK), runInterest(ctx, BANK)]);
   assert.equal(a.paid + b.paid, 2);
   assert.equal(a.alreadyPaid + b.alreadyPaid, 2);
-  assert.equal(a.failed + b.failed, 0);
+  assert.equal(a.failed.length + b.failed.length, 0);
   assert.equal((await interestRows()).length, 2);
   assert.deepEqual([await balance('member-1'), await balance('member-2')], [10017, 5008]);
-  assert.equal(push.sent.length, 2);
+  assert.equal(a.messages.length + b.messages.length, 2);
 });
 
 test('the next month pays again', async () => {
@@ -98,7 +102,7 @@ test('zero, tiny and negative balances are skipped and leave no operation', asyn
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 100 }); // 0.17 cents rounds to 0
   await accountRef(db, BANK, 'member-2').update({ balance_cents: -500 });
   const res = await runInterest(ctx, BANK);
-  assert.deepEqual([res.paid, res.skipped, res.failed], [0, 3, 0]);
+  assert.deepEqual([res.paid, res.skipped, res.failed.length], [0, 3, 0]);
   assert.equal((await interestRows()).length, 0);
   for (const uid of ['manager-1', 'member-1', 'member-2']) {
     assert.equal((await operationRef(db, BANK, `interest_${uid}_202701`).get()).exists, false);
@@ -147,12 +151,12 @@ test('a pending rate change is ignored', async () => {
 test('one broken account fails alone; the retry pays only it', async () => {
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 100.5 });
   const res = await runInterest(ctx, BANK);
-  assert.deepEqual([res.paid, res.failed, res.skipped], [1, 1, 1]);
+  assert.deepEqual([res.paid, res.failed.length, res.skipped], [1, 1, 1]);
   assert.equal(await balance('member-2'), 5008);
   assert.equal((await operationRef(db, BANK, 'interest_member-1_202701').get()).exists, false);
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 10000 });
   const retry = await runInterest(ctx, BANK);
-  assert.deepEqual([retry.paid, retry.alreadyPaid, retry.failed], [1, 1, 0]);
+  assert.deepEqual([retry.paid, retry.alreadyPaid, retry.failed.length], [1, 1, 0]);
   assert.equal(await balance('member-1'), 10017);
   assert.equal(await balance('member-2'), 5008);
 });
@@ -176,19 +180,18 @@ test('a bank that fails does not stop the next bank, and the job then fails', as
   assert.equal(good[0].result.paid, 1);
 });
 
-test('the job fails when an account failed, and the failure is logged on the server by code and message', async () => {
+test('the job fails when an account failed, and job_logs names it by uid and code only', async () => {
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 100.5 });
   await assert.rejects(forEachBank(ctx, 'interest', (bankId) => runInterest(ctx, bankId)), /failed/);
   const [log] = await logs();
   assert.equal(log.status, 'failed');
-  assert.equal(log.result.failed, 1);
-  const said = console.error.mock.calls.map((c) => String(c.arguments[0])).join('\n');
-  assert.match(said, /account member-1 failed: internal/);
+  assert.deepEqual(log.result.failed, [{ uid: 'member-1', code: 'internal' }]);
+  assert.equal('messages' in log.result, false);
   assert.equal(await balance('member-2'), 5008);
 });
 
 test('the row records the rate, and the owner gets a push', async () => {
-  await runInterest(ctx, BANK);
+  await job();
   const [row] = await interestRows();
   assert.equal(row.annual_rate_percent, 2);
   const owners = push.sent.filter((p) => p.kind === 'toUser');
@@ -199,11 +202,42 @@ test('the row records the rate, and the owner gets a push', async () => {
   assert.equal(m1.msg.data.transfer_id, 'interest_member-1_202701');
 });
 
-test('a failing push does not undo the interest', async () => {
+test('a failing push does not undo the interest or fail the job', async () => {
   ctx.push = { toUser: async () => { throw new Error('down'); } };
-  const res = await runInterest(ctx, BANK);
-  assert.equal(res.paid, 2);
+  await job();
   assert.equal(await balance('member-1'), 10017);
+  assert.equal((await logs())[0].status, 'ok');
+});
+
+test('a push that never resolves changes nothing: all banks paid, all logs written, the job ends', async () => {
+  await seedBank(db, { bankId: 'bank-2', accounts: { 'house-2': 0, 'kid-2': 12000, 'kid-3': 6000 } });
+  ctx.push = { toUser: () => new Promise(() => {}), toManagers: () => new Promise(() => {}) };
+  ctx.pushTimeoutMs = 100;
+  await job(); // resolves, does not throw
+  assert.equal(await balance('member-1'), 10017);
+  assert.equal((await accountRef(db, 'bank-2', 'kid-2').get()).data().balance_cents, 12020);
+  assert.equal((await accountRef(db, 'bank-2', 'kid-3').get()).data().balance_cents, 6010);
+  assert.equal((await jobLogsCol(db, BANK).get()).size, 1);
+  assert.equal((await jobLogsCol(db, 'bank-2').get()).size, 1);
+  assert.match(console.error.mock.calls.map((c) => String(c.arguments[0])).join('\n'), /pushes did not finish within 100 ms/);
+});
+
+test('pushes are sent only after every bank is paid and logged', async () => {
+  await seedBank(db, { bankId: 'bank-2', accounts: { 'house-2': 0, 'kid-2': 12000 } });
+  const seen = [];
+  ctx.push = {
+    toUser: async (bankId, uid) => {
+      seen.push([uid, (await jobLogsCol(db, 'bank-1').get()).size, (await jobLogsCol(db, 'bank-2').get()).size]);
+    },
+  };
+  await job();
+  assert.equal(seen.length, 3);
+  assert.ok(seen.every(([, a, b]) => a === 1 && b === 1));
+});
+
+test('no banks at all fails the job', async () => {
+  await resetDb();
+  await assert.rejects(job(), /no banks/);
 });
 
 test('a reversed interest entry is not paid again the same month', async () => {
