@@ -17,6 +17,7 @@ const row = (over) => ({
 });
 const render = (over) => renderStatement({ ...base, ...over }, { year: 2026, month: 12, now: NOW });
 const card = (html, label) => {
+  if (label === 'Statement Date') return (html.match(/Statement Date<\/div><div class="info-value">([^<]*)</) || [])[1] || null;
   const m = html.match(new RegExp(`${label}</div>\\s*<div class="card-value">([^<]*)</div>`));
   return m ? m[1] : null;
 };
@@ -26,7 +27,7 @@ test('shows closing balance, pending and period from cents', () => {
   assert.equal(card(html, 'Closing Balance'), '$1,234.56');
   assert.equal(card(html, 'Pending Withdrawal'), '$50.00');
   assert.ok(html.includes('2026-12-01 - 2026-12-31'));
-  assert.ok(html.includes('2026-12-31'), 'statement date is today in Central time');
+  assert.equal(card(html, 'Statement Date'), '2027-01-01');
   assert.ok(!html.includes('Current Balance'));
 });
 
@@ -85,4 +86,22 @@ test('an unknown type or a bad amount refuses to render', () => {
 test('applyTemplate fills in one pass and escapeHtml covers quotes', () => {
   assert.equal(applyTemplate('{{a}} {{ b }}', { a: '{{b}}', b: '$&' }), '{{b}} $&');
   assert.equal(escapeHtml(`<a href="x">'&'</a>`), '&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;');
+});
+
+test('interest reversed on the same statement is not counted as paid', () => {
+  const pay = (id, cents, extra) => row({ id, type: 'interest', direction: 'credit', amountCents: cents, ...extra });
+  const rows = [
+    pay('i1', 1000),
+    row({ id: 'rv', type: 'reversal', direction: 'debit', amountCents: 1000, reverses: 'i1' }),
+    pay('i2', 1000),
+  ];
+  const html = render({ rows });
+  assert.equal(card(html, 'Interest Paid'), '$10.00');
+  assert.equal(card(html, 'Total Deposits'), '$20.00');
+  assert.equal(card(html, 'Total Withdrawals'), '$10.00');
+  assert.equal(card(render({ rows: rows.slice(0, 2) }), 'Interest Paid'), '$0.00');
+});
+
+test('a reversal outside the statement leaves its interest counted', () => {
+  assert.equal(card(render({ rows: [row({ id: 'i1', type: 'interest', amountCents: 1000, reversedBy: 'later' })] }), 'Interest Paid'), '$10.00');
 });

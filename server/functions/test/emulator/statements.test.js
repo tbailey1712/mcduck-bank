@@ -1,9 +1,11 @@
 'use strict';
 const { test, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
-const { Timestamp } = require('firebase-admin/firestore');
+const { Timestamp, Query } = require('firebase-admin/firestore');
 const { adminDb, resetDb, seedBank, fakePush } = require('../helpers');
-const { loadStatement, runStatements, sendStatements } = require('../../lib/statements');
+const {
+  loadStatement, renderStatement, runStatements, sendStatements,
+} = require('../../lib/statements');
 const { createWithdrawalRequest } = require('../../lib/requests');
 const { accountRef, ledgerCol, auditCol, operationRef } = require('../../lib/paths');
 
@@ -39,7 +41,7 @@ const put = (id, uid, iso, o = {}) => ledgerCol(db, BANK).doc(id).set({
   transfer_id: id,
   balance_after_cents: o.after === undefined ? 100 : o.after,
   request_id: null,
-  reverses: null,
+  reverses: o.reverses || null,
   reversed_by: null,
   created_by: 'manager-1',
   ...(o.rate === undefined ? {} : { annual_rate_percent: o.rate }),
@@ -171,7 +173,7 @@ test('the same key does not send twice, even after midnight on the 1st', async (
   assert.deepEqual(first, { year: 2027, month: 1, sent: 3, skipped: 0, failed: [] });
   ctx.now = () => new Date('2027-02-01T08:00:00Z');
   const second = await sendStatements(ctx, manager, { key: KEY });
-  assert.deepEqual(second, { year: 2027, month: 1, alreadySent: true });
+  assert.deepEqual(second, { year: 2027, month: 1, alreadyRequested: true });
   assert.equal(mails.length, 3);
   const op = (await operationRef(db, BANK, KEY).get()).data();
   assert.deepEqual(op.input, { year: null, month: null, uid: null });
@@ -213,4 +215,42 @@ test('only a manager may send, and the month and key are checked', async () => {
   const ok = await sendStatements(ctx, manager, { key: KEY, year: 2027, month: 1, uid: null });
   assert.equal(ok.sent, 3);
   assert.equal(mails.length, 3);
+});
+
+test('both ledger queries sort timestamp and document id descending, for the one index', async () => {
+  const calls = [];
+  const orig = Query.prototype.orderBy;
+  mock.method(Query.prototype, 'orderBy', function record(field, dir) {
+    calls.push([typeof field === 'string' ? field : '__name__', dir || 'asc']);
+    return orig.call(this, field, dir);
+  });
+  await put('a', 'member-1', '2026-12-10T12:00:00Z');
+  await load();
+  await load('member-1', { year: 2026, month: 11 }); // runs the earlier-balance query as well
+  assert.ok(calls.length >= 6);
+  assert.deepEqual(calls.filter(([, d]) => d !== 'desc'), []);
+});
+
+test('interest reversed in the month is not counted as paid, nor is its rate', async () => {
+  await put('i1', 'member-1', '2026-12-01T07:00:00Z', { type: 'interest', cents: 1000, rate: 2 });
+  await put('rv', 'member-1', '2026-12-02T07:00:00Z', {
+    type: 'reversal', direction: 'debit', cents: 1000, reverses: 'i1',
+  });
+  let s = await load();
+  assert.equal(s.interestRatePercent, null);
+  await put('i2', 'member-1', '2026-12-03T07:00:00Z', { type: 'interest', cents: 1000, rate: 3 });
+  s = await load();
+  assert.equal(s.interestRatePercent, 3);
+  const html = renderStatement(s, { ...DEC, now: NOW });
+  assert.match(html, /Interest Paid<\/div>\s*<div class="card-value">\$10\.00</);
+});
+
+test('a reversal posted in a later month leaves the earlier statement unchanged', async () => {
+  await put('i1', 'member-1', '2026-12-01T07:00:00Z', { type: 'interest', cents: 1000, rate: 2 });
+  await put('rv', 'member-1', '2027-01-02T07:00:00Z', {
+    type: 'reversal', direction: 'debit', cents: 1000, reverses: 'i1',
+  });
+  const s = await load();
+  assert.equal(s.interestRatePercent, 2);
+  assert.match(renderStatement(s, { ...DEC, now: NOW }), /Interest Paid<\/div>\s*<div class="card-value">\$10\.00</);
 });

@@ -36,8 +36,16 @@ function readRow(doc, where) {
     balanceAfterCents: r.balance_after_cents,
     description: typeof r.description === 'string' ? r.description : '',
     businessDate: typeof r.business_date === 'string' && r.business_date !== '' ? r.business_date : businessDateOf(posted),
+    reverses: typeof r.reverses === 'string' && r.reverses !== '' ? r.reverses : null,
     ratePercent: typeof r.annual_rate_percent === 'number' && Number.isFinite(r.annual_rate_percent) ? r.annual_rate_percent : null,
   };
+}
+
+// Interest rows not reversed by a row on the same statement. Judged from the
+// statement's own rows, never reversed_by, so a later reversal leaves an old month alone.
+function standingInterest(rows) {
+  const reversed = new Set(rows.map((r) => r.reverses).filter((id) => id !== null));
+  return rows.filter((r) => r.type === 'interest' && !reversed.has(r.id));
 }
 
 // One account's statement for a Central month, read from one moment. Rows are
@@ -55,9 +63,10 @@ async function loadStatement(ctx, bankId, uid, { year, month }) {
       .where('user_id', '==', uid)
       .where('timestamp', '>=', start)
       .where('timestamp', '<', end)
-      .orderBy('timestamp')
-      .orderBy(FieldPath.documentId()));
-    const rows = inMonth.docs.map((doc) => readRow(doc, where));
+      .orderBy('timestamp', 'desc')
+      .orderBy(FieldPath.documentId(), 'desc'));
+    // Newest first, so this query and the one below both use the (user_id, timestamp desc) index.
+    const rows = inMonth.docs.map((doc) => readRow(doc, where)).reverse();
     let closingBalanceCents = 0;
     if (rows.length > 0) {
       closingBalanceCents = rows[rows.length - 1].balanceAfterCents;
@@ -72,8 +81,9 @@ async function loadStatement(ctx, bankId, uid, { year, month }) {
     }
     const { balance_cents: balance, held_cents: held, displayName, email } = acctSnap.data(); // eslint-disable-line object-curly-newline
     if (!isSafe(balance) || !isSafe(held) || held < 0) throw broken(`${where}: stored balance or hold is not valid`);
-    // The rate that was paid: the one recorded on the interest row posted this month.
-    const interest = rows.filter((r) => r.type === 'interest' && r.ratePercent !== null);
+    // The rate that was paid: the one on the interest row posted this month that still
+    // stands, so interest reversed on this statement is left out.
+    const interest = standingInterest(rows).filter((r) => r.ratePercent !== null);
     return {
       account: {
         uid,
@@ -95,14 +105,13 @@ function renderStatement(statement, { year, month, now }) {
   } = statement;
   let credits = 0;
   let debits = 0;
-  let interest = 0;
+  const interest = standingInterest(rows).reduce((sum, r) => sum + r.amountCents, 0);
   const html = rows.map((r) => {
     if (!Object.prototype.hasOwnProperty.call(TRANSACTION_TYPES, r.type)) throw new Error(`Unknown transaction type: ${r.type}`);
     if (r.direction !== 'credit' && r.direction !== 'debit') throw new Error(`Invalid direction: ${r.direction}`);
     const amount = formatCents(r.amountCents); // refuses anything but whole cents
     const credit = r.direction === 'credit';
     if (credit) credits += r.amountCents; else debits += r.amountCents;
-    if (r.type === 'interest') interest += r.amountCents;
     return `
         <tr>
           <td>${escapeHtml(r.businessDate)}</td>
@@ -204,6 +213,8 @@ function resolveMonth(data, now) {
 
 // The manager's "send statements now". The operation is recorded first and the
 // emails go out after it commits: a crash can lose an email, never double one.
+// A replay answers alreadyRequested even if the first try failed before sending;
+// sending again needs a new key.
 async function sendStatements(ctx, auth, data) {
   const caller = requireManager(auth);
   const key = requireKey(data);
@@ -233,7 +244,7 @@ async function sendStatements(ctx, auth, data) {
     return { year, month };
   });
 
-  if (result.replayed) return { year: result.year, month: result.month, alreadySent: true };
+  if (result.replayed) return { year: result.year, month: result.month, alreadyRequested: true };
   const sent = await runStatements(ctx, caller.bankId, {
     year, month, uid, skipEmpty: false,
   });
