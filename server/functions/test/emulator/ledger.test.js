@@ -1,5 +1,5 @@
 'use strict';
-const { test, beforeEach } = require('node:test');
+const { test, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const { adminDb, resetDb, seedBank } = require('../helpers');
 const { postTransfer, withdrawalLegs } = require('../../lib/ledger');
@@ -10,11 +10,16 @@ const BANK = 'bank-1';
 const NOW = new Date('2026-12-16T15:00:00Z');
 let db;
 
+let logged;
 beforeEach(async () => {
+  logged = [];
+  mock.method(console, 'error', (...args) => { logged.push(args.join(' ')); });
   await resetDb();
   db = adminDb();
   await seedBank(db); // manager-1 (house) 0, member-1 10000, member-2 5000
 });
+
+afterEach(() => { mock.restoreAll(); });
 
 const post = (args, options) => db.runTransaction((txn) => postTransfer(txn, db, {
   bankId: BANK, transferId: 'tr-1', actorUid: 'manager-1', now: NOW, auditAction: 'test.post', ...args,
@@ -268,4 +273,68 @@ test('reusing a transferId fails and writes nothing more', async () => {
   const before = await snapshot();
   await assert.rejects(post({ legs: [deposit('member-1', 100)] }));
   await assertUntouched(before);
+});
+
+const reversal = (uid, reversesRowId, extra = {}) => ({
+  uid, type: 'reversal', direction: 'credit', amountCents: 1, description: 'Undo', reversesRowId, ...extra,
+});
+
+test('reversal links must be consistent: required, forbidden elsewhere, never shared', async () => {
+  await post({ legs: withdrawal() });
+  const before = await snapshot();
+  for (const legs of [
+    [reversal('member-1', undefined)],
+    [{ ...deposit('member-1', 1), reversesRowId: 'tr-1_0' }],
+    [reversal('member-1', 'tr-1_0'), reversal('manager-1', 'tr-1_0', { direction: 'debit' })],
+  ]) {
+    await assert.rejects(post({ transferId: 'rev-x', legs, skipFundsCheck: true }), code('internal'), JSON.stringify(legs));
+  }
+  assert.equal(await rowCount(), before.rows);
+});
+
+test('invalid ratePercent and reversesRowId are refused', async () => {
+  const before = await snapshot();
+  for (const ratePercent of ['2', NaN, Infinity, null]) {
+    await assert.rejects(post({ legs: [{ ...deposit('member-1', 1), ratePercent }] }), code('internal'), String(ratePercent));
+  }
+  for (const reversesRowId of ['', 'a/b', 5, null]) {
+    await assert.rejects(post({ legs: [reversal('member-1', reversesRowId)] }), code('internal'), String(reversesRowId));
+  }
+  await assertUntouched(before);
+});
+
+test('skipFundsCheck must be a boolean', async () => {
+  const before = await snapshot();
+  for (const skipFundsCheck of ['true', 1, null, {}]) {
+    await assert.rejects(post({ legs: withdrawal(12000), skipFundsCheck }), code('internal'), String(skipFundsCheck));
+  }
+  await assertUntouched(before);
+});
+
+test('a negative stored held_cents is refused', async () => {
+  await accountRef(db, BANK, 'member-1').update({ held_cents: -5 });
+  const before = await snapshot();
+  await assert.rejects(post({ legs: withdrawal(100) }), code('internal'));
+  await assertUntouched(before);
+});
+
+test('the audit entry keeps each leg description', async () => {
+  await post({ legs: [deposit('member-1', 5, 'Birthday'), deposit('member-2', 6, 'Chores')] });
+  const [entry] = (await auditCol(db, BANK).get()).docs.map((x) => x.data());
+  assert.deepEqual(entry.details.legs.map((l) => l.description), ['Birthday', 'Chores']);
+});
+
+test('broken invariants give the caller a generic message and log the detail', async () => {
+  await accountRef(db, BANK, 'member-1').update({ held_cents: 100 });
+  const err = await post({ legs: withdrawal(50), releaseHold: { uid: 'member-1', cents: 101 } }).catch((e) => e);
+  assert.equal(err.code, 'internal');
+  assert.doesNotMatch(err.message, /member-1|101|100/);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /member-1/);
+});
+
+test('negativeUids lists only debited accounts that end below zero', async () => {
+  await accountRef(db, BANK, 'member-2').update({ balance_cents: -500 });
+  const result = await post({ legs: [deposit('member-2', 100), { uid: 'member-1', type: 'service_charge', amountCents: 10500, description: 'Fee' }], skipFundsCheck: true });
+  assert.deepEqual(result.negativeUids, ['member-1']);
 });
