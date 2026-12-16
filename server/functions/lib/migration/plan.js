@@ -405,11 +405,7 @@ function planMigration(source, options) {
       interest_benchmark_percent: config.benchmarkBp === null ? 0 : config.benchmarkBp / 100,
     },
   });
-  // The figure the rate in force was set against, dated the day this ran, so the first
-  // premium change after the migration starts from it.
-  const latest = config.benchmarkBp === null ? {}
-    : { latest_benchmark_percent: config.benchmarkBp / 100, latest_benchmark_date: businessDateOf(now) };
-  docs.push({ path: `${base}/private/settings`, data: { house_account_uid: houseUid, manager_uids: managers, ...latest } });
+  docs.push({ path: `${base}/private/settings`, data: { house_account_uid: houseUid, manager_uids: managers } });
   for (const a of [...accounts.values()].sort((x, y) => (x.id < y.id ? -1 : 1))) {
     const t = perAccount.get(a.id);
     docs.push({ path: `${base}/accounts/${a.id}`, data: { ...a.profile, balance_cents: t.balance, held_cents: t.held } });

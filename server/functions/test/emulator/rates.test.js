@@ -332,9 +332,15 @@ test('every successful check stores the figure and its date, even when nothing i
 
 test('an older figure never replaces a newer one', async () => {
   ctx.fetch = fed(4.39, '2026-12-24');
-  await check();
+  const first = await check();
+  const sentBefore = push.sent.length;
   ctx.fetch = fed(4.0, '2026-12-20');
-  await check();
+  const second = await check();
+  // the pending proposal on the newer figure stays: no new proposal, no push
+  assert.equal(second.rateChangeId, first.rateChangeId);
+  assert.deepEqual(second.messages, []);
+  assert.equal(push.sent.length, sentBefore);
+  assert.deepEqual((await changes()).map((c) => [c.id, c.status, c.benchmark_percent]), [[first.rateChangeId, 'pending', 4.39]]);
   const s = await settingsDoc();
   assert.deepEqual([s.latest_benchmark_percent, s.latest_benchmark_date], [4.39, '2026-12-24']);
   ctx.fetch = fed(4.5, '2026-12-25');

@@ -201,12 +201,8 @@ test('rate carries over; premium is rate minus benchmark', () => {
   assert.equal(bank.interest_rate_annual_percent, 2);
   assert.equal(bank.interest_benchmark_percent, 4.14);
   assert.equal(bank.interest_premium_percent, -2.14);
-  assert.deepEqual(doc(p, 'banks/bank-1/private/settings').data, {
-    house_account_uid: 'manager-1',
-    manager_uids: ['manager-1'],
-    latest_benchmark_percent: 4.14, // the figure the rate in force was set against, dated the day the migration ran
-    latest_benchmark_date: '2026-12-20',
-  });
+  // no latest_benchmark_* fields: the stored benchmark is the only figure until a rate check reads one
+  assert.deepEqual(doc(p, 'banks/bank-1/private/settings').data, { house_account_uid: 'manager-1', manager_uids: ['manager-1'] });
   assert.equal(p.docs[0].path, 'banks/bank-1');
 });
 

@@ -240,9 +240,10 @@ async function runRateCheck(ctx, bankId) {
       requireRates(state, where);
       // A premium waiting for approval is kept: the check only moves the benchmark.
       const premiumBp = state.pending ? state.pending.premiumBp : state.premiumBp;
-      decided = writeProposal(txn, ctx, bankId, CHECK_ACTOR, state, { benchmarkBp, premiumBp });
-      // Remember the figure for a later premium change, unless a newer one is already stored.
-      if (!state.latest || state.latest.date <= benchmarkDate) {
+      // A newer figure already stored beats the one just read.
+      const stale = state.latest && state.latest.date > benchmarkDate;
+      decided = writeProposal(txn, ctx, bankId, CHECK_ACTOR, state, { benchmarkBp: stale ? state.latest.bp : benchmarkBp, premiumBp });
+      if (!stale) {
         txn.set(settingsRef(db, bankId), { latest_benchmark_percent: benchmarkBp / 100, latest_benchmark_date: benchmarkDate }, { merge: true });
       }
     });

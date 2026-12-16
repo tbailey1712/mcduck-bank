@@ -18,6 +18,7 @@ const { runReconcile } = require('../../lib/reconcile');
 const { runInterest } = require('../../lib/interest');
 const { createAccount } = require('../../lib/members');
 const { reverseTransaction } = require('../../lib/adminEntries');
+const { runRateCheck, updateBankSettings, rejectRateChange } = require('../../lib/rates');
 
 const BANK = 'bank-1';
 const NOW = new Date('2026-12-20T15:00:00Z');
@@ -171,14 +172,30 @@ test('a write produces the planned documents, and reconcile finds no mismatch', 
   assert.deepEqual([res.checked, res.mismatches, res.failed], [3, [], []]);
   assert.equal(await bal('member-1'), 8146); // 100 - 20 + 1.4583 rounded
   const settings = (await dst.doc(`banks/${BANK}/private/settings`).get()).data();
-  assert.deepEqual(settings, {
-    house_account_uid: 'manager-1', manager_uids: ['manager-1'], latest_benchmark_percent: 4.14, latest_benchmark_date: '2026-12-20',
-  });
+  assert.deepEqual(settings, { house_account_uid: 'manager-1', manager_uids: ['manager-1'] });
   assert.equal((await dst.doc(`banks/${BANK}/accounts/member-2`).get()).data().held_cents, 1000);
   assert.equal((await dst.doc('users/member-1').get()).data().bank_id, BANK);
   const member = await auth.getUser('member-1');
   assert.deepEqual(member.customClaims, { bank_id: BANK, role: 'member' });
   assert.deepEqual((await auth.getUser('manager-1')).customClaims, { bank_id: BANK, role: 'manager' });
+});
+
+test('on migrated settings a newer Fed figure dated before the migration day is still used by a premium change', async () => {
+  assert.equal(await run({ ...OPTIONS, write: true }, deps()), 0); // stored benchmark 4.14, rate 2
+  const ctx = {
+    db: dst,
+    push: fakePush(),
+    now: () => NOW, // 2026-12-20
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ refRates: [{ effectiveDate: '2026-12-19', type: 'EFFR', percentRate: 4.39 }] }) }),
+  };
+  await runRateCheck(ctx, BANK); // proposes 2.25 on 4.39
+  const manager = { uid: 'manager-1', token: { bank_id: BANK, role: 'manager' } };
+  const rc = (await dst.collection(`banks/${BANK}/rate_changes`).get()).docs.map((d) => d.data()).find((c) => c.status === 'pending');
+  assert.equal(rc.benchmark_percent, 4.39);
+  await rejectRateChange(ctx, manager, { key: 'reject-key-00000001', rateChangeId: (await dst.collection(`banks/${BANK}/rate_changes`).get()).docs[0].id });
+  const res = await updateBankSettings(ctx, manager, { key: 'premium-key-0000001', premiumPercent: -2.39 });
+  const made = (await dst.doc(`banks/${BANK}/rate_changes/${res.rateChangeId}`).get()).data();
+  assert.deepEqual([made.benchmark_percent, made.premium_percent, made.proposed_rate_percent], [4.39, -2.39, 2]);
 });
 
 test('the source is unchanged after a write', async () => {
