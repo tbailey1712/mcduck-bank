@@ -52,9 +52,32 @@ function toBp(value) {
   return Math.abs(scaled - bp) > 1e-9 ? null : bp;
 }
 
-// Half a cent per row is all that rounding can explain.
-function exceedsRounding(differenceCents, rowCount) {
-  return Math.abs(differenceCents) > 0.5 * rowCount + 1e-6;
+// The old app's balance for one account: the straight sum of its rows' float amounts, rounded
+// to the cent half up, as functions/lib/money.js did. Worked out from the old documents
+// themselves, not from the converted rows, so it is an independent figure to compare with.
+function oldBalanceCents(transactions, uid) {
+  let total = 0;
+  for (const { data } of transactions) {
+    if (!data || data.user_id !== uid || typeof data.amount !== 'number' || !Number.isFinite(data.amount)) continue;
+    const direction = Object.prototype.hasOwnProperty.call(TRANSACTION_TYPES, data.transaction_type) ? TRANSACTION_TYPES[data.transaction_type] : null;
+    if (direction === 'credit') total += data.amount;
+    else if (direction === 'debit') total -= data.amount;
+  }
+  const cents = Math.round(Number((Math.abs(total) * 100).toPrecision(15)));
+  return total < 0 && cents !== 0 ? -cents : cents;
+}
+
+const DOCUMENT_LIMIT_BYTES = 900000; // under Firestore's 1 MiB, with room for field names and indexes
+
+// First path of an undefined value inside a document's data, or null.
+function findUndefined(value, at = '') {
+  if (value === undefined) return at || 'document';
+  if (value === null || typeof value !== 'object' || isTs(value)) return null;
+  for (const [k, v] of Object.entries(value)) {
+    const found = findUndefined(v, `${at}.${k}`);
+    if (found) return found;
+  }
+  return null;
 }
 
 const stamp = (t) => [t.seconds, t.nanoseconds];
@@ -88,6 +111,7 @@ class Context {
     this.warnings = [];
     this.attention = [];
     this.dropped = {};
+    this.commentsDropped = 0;
   }
 
   block(message) { this.blockers.push(message); }
@@ -144,7 +168,7 @@ function planRequests(c, requests, accounts) {
   return out;
 }
 
-function planRows(c, transactions, accounts, authUids) {
+function planRows(c, transactions, accounts, adminUids) {
   const valid = [];
   for (const { id, data } of transactions) {
     const bad = (why) => c.block(`transaction ${ref(id)}: ${why}`);
@@ -161,10 +185,8 @@ function planRows(c, transactions, accounts, authUids) {
     }
     if (data.task_id !== undefined && !isText(data.task_id)) { bad('task_id is not text'); continue; }
     if (data.linked_withdrawal_id !== undefined && !isText(data.linked_withdrawal_id)) { bad('linked_withdrawal_id is not text'); continue; }
-    // The admin who approved or entered the row, when the old row names one.
-    let recorded = null;
-    if (isText(data.approved_by)) recorded = data.approved_by;
-    else if (isText(data.created_by) && (accounts.has(data.created_by) || authUids.has(data.created_by))) recorded = data.created_by;
+    // The old administrator who approved or entered the row, when the row names one.
+    const recorded = [data.approved_by, data.created_by].find((u) => isText(u) && adminUids.has(u)) || null;
     valid.push({
       id,
       uid: data.user_id,
@@ -217,8 +239,13 @@ function linkRequests(c, rows, requests) {
     const req = requests.get(id);
     if (!req) c.warn(`transaction ${ref(row.id)} names request ${ref(id)}, which is missing; the link was dropped`);
     else if (row.type !== 'withdrawal') c.warn(`transaction ${ref(row.id)} is a ${row.type} but names request ${ref(id)}; the link was dropped`);
+    else if (req.uid !== row.uid) c.warn(`transaction ${ref(row.id)} names request ${ref(id)}, which belongs to a different account; the link was dropped`);
     else if (linked.has(id)) c.warn(`transactions ${ref(linked.get(id).id)} and ${ref(row.id)} both name request ${ref(id)}; only the first was linked`);
-    else { linked.set(id, row); row.requestId = id; }
+    else {
+      linked.set(id, row);
+      row.requestId = id;
+      if (row.cents !== req.cents) c.warn(`transaction ${ref(row.id)} and request ${ref(id)} differ in amount`);
+    }
   }
   for (const req of requests.values()) {
     const claimed = req.data.transaction_id;
@@ -299,7 +326,8 @@ function planMigration(source, options) {
 
   const accounts = planAccounts(c, source.accounts);
   const requests = planRequests(c, source.requests, accounts);
-  const rows = planRows(c, source.transactions, accounts, new Set(source.users.map((u) => u.uid)));
+  const adminUids = new Set([...accounts.values()].filter((a) => a.administrator).map((a) => a.id));
+  const rows = planRows(c, source.transactions, accounts, adminUids);
   linkRequests(c, rows, requests);
   const config = planConfig(c, source.config, benchmarkPercent);
 
@@ -314,12 +342,11 @@ function planMigration(source, options) {
 
   // Balances, in posting order.
   const perAccount = new Map([...accounts.keys()].map((id) => [id, {
-    rows: [], balance: 0, raw: 0, held: 0,
+    rows: [], balance: 0, held: 0, oldCents: 0,
   }]));
   for (const r of rows.slice().sort(byTimeThenId)) {
     const a = perAccount.get(r.uid);
     a.balance += r.direction === 'credit' ? r.cents : -r.cents;
-    a.raw += r.direction === 'credit' ? r.amount : -r.amount;
     r.balanceAfter = a.balance;
     a.rows.push(r);
   }
@@ -329,8 +356,17 @@ function planMigration(source, options) {
     if (q.cents > a.balance - a.held) c.block(`request ${ref(q.id)}: amount is above the available balance of its account`);
     a.held += q.cents;
   }
-  for (const a of perAccount.values()) {
+  for (const [id, a] of perAccount) {
     if (!Number.isSafeInteger(a.balance)) c.block('an account balance leaves the safe range');
+    if (a.balance < 0) c.warn(`account ${id} ends with a negative balance`);
+    a.oldCents = oldBalanceCents(source.transactions, id);
+  }
+  // A wrong --house shows up here: the house was not the old administrator, or the old app put its house deposits elsewhere.
+  const house = accounts.get(houseUid);
+  if (house && !house.administrator) c.flag(`house account ${ref(houseUid)} was not an administrator in the old bank; check --house`);
+  const strays = rows.filter((r) => r.type === 'deposit' && r.data.linked_withdrawal_id !== undefined && r.uid !== houseUid).sort(byTimeThenId);
+  if (strays.length > 0) {
+    c.flag(`${strays.length} linked house deposit(s) are not on house account ${ref(houseUid)} (for example ${strays.slice(0, 3).map((r) => ref(r.id)).join(', ')}); check --house`);
   }
 
   const signIns = planSignIns(c, source.users, accounts, { bankId, managerUids: managers });
@@ -372,9 +408,18 @@ function planMigration(source, options) {
   }
   for (const { id, data } of source.auditLogs) docs.push({ path: `${base}/audit_logs/${id}`, data });
 
+  for (const d of docs) {
+    const parts = d.path.split('/');
+    const name = `${parts[parts.length - 2]} ${ref(parts[parts.length - 1])}`;
+    const missing = findUndefined(d.data);
+    if (missing) c.block(`document ${name} has an undefined value at ${missing} and cannot be stored`);
+    else if (Buffer.byteLength(JSON.stringify(d.data)) > DOCUMENT_LIMIT_BYTES) c.block(`document ${name} is too large to store`);
+  }
+
   const report = buildReport(c, {
     options, accounts, perAccount, requests, rows, config, signIns, interest, docs,
     auditCount: source.auditLogs.length,
+    notCopied: source.notCopied || { collections: [], systemDocuments: [] },
   });
   return {
     blockers: c.blockers, docs, users: signIns, report,
@@ -403,6 +448,7 @@ function planInterest(c, rows) {
 function rowData(c, r) {
   const d = r.data;
   c.profile('transactions', d);
+  if (isText(d.description) && isText(d.comment) && d.comment !== d.description) c.commentsDropped += 1;
   const description = isText(d.description) ? d.description : (isText(d.comment) ? d.comment : '');
   return {
     user_id: r.uid,
@@ -446,21 +492,22 @@ function requestData(c, q) {
 
 function buildReport(c, ctx) {
   const {
-    options, accounts, perAccount, requests, rows, config, signIns, interest, docs, auditCount,
+    options, accounts, perAccount, requests, rows, config, signIns, interest, docs, auditCount, notCopied,
   } = ctx;
   const accountLines = [...accounts.values()].sort((x, y) => (x.id < y.id ? -1 : 1)).map((a) => {
     const t = perAccount.get(a.id);
-    const differenceCents = t.balance - t.raw * 100;
+    const differenceCents = t.balance - t.oldCents;
     return {
       uid: a.id,
       displayName: a.profile.displayName || '',
       email: a.profile.email || '',
       rowCount: t.rows.length,
-      oldDollars: Number(t.raw.toFixed(6)),
+      oldDollars: t.oldCents / 100,
       newCents: t.balance,
       heldCents: t.held,
-      differenceCents: Number(differenceCents.toFixed(6)),
-      needsReview: exceedsRounding(differenceCents, t.rows.length),
+      differenceCents,
+      needsReview: differenceCents !== 0, // the member would see a different balance
+    
     };
   });
   const roundedRows = rows.filter((r) => Math.abs(r.amount * 100 - r.cents) > 1e-6)
@@ -480,11 +527,14 @@ function buildReport(c, ctx) {
     roundedRows,
     roundedRequests,
     droppedFields: c.dropped,
+    notCopied,
     settings: {
       ratePercent: config.rateBp === null ? null : config.rateBp / 100,
       benchmarkPercent: config.benchmarkBp === null ? null : config.benchmarkBp / 100,
       premiumPercent: config.ok ? config.premiumBp / 100 : null,
       allowNewUsers: config.allowNewUsers,
+      houseUid: options.houseUid,
+      managerUids: options.managerUids,
     },
     counts: {
       accounts: accounts.size,
@@ -495,6 +545,7 @@ function buildReport(c, ctx) {
       signInsImported: signIns.length,
       documents: docs.length,
       roundedRows: roundedRows.length,
+      commentsDropped: c.commentsDropped,
       needsReview: accountLines.filter((a) => a.needsReview).length,
       warnings: c.warnings.length,
       blockers: c.blockers.length,
@@ -502,4 +553,4 @@ function buildReport(c, ctx) {
   };
 }
 
-module.exports = { planMigration, exceedsRounding };
+module.exports = { planMigration };

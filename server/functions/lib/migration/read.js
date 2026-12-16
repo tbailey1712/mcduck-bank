@@ -34,6 +34,11 @@ async function readSource(db, auth) {
     };
   }, { readOnly: true });
 
+  // Names only, so what is left behind is never silent.
+  const copied = new Set(['accounts', 'transactions', 'withdrawal_tasks', 'audit_logs', 'system']);
+  const collections = (await db.listCollections()).map((c) => c.id).filter((id) => !copied.has(id)).sort();
+  const systemDocuments = (await db.collection('system').listDocuments()).map((d) => d.id).filter((id) => id !== 'config').sort();
+
   const users = [];
   let pageToken;
   do {
@@ -42,7 +47,7 @@ async function readSource(db, auth) {
     users.push(...page.users.map(plainUser));
     pageToken = page.pageToken;
   } while (pageToken);
-  return { ...read, users };
+  return { ...read, users, notCopied: { collections, systemDocuments } };
 }
 
 module.exports = { readSource };

@@ -2,7 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Timestamp } = require('firebase-admin/firestore');
-const { planMigration, exceedsRounding } = require('../../lib/migration/plan');
+const { planMigration } = require('../../lib/migration/plan');
 const { renderReport } = require('../../lib/migration/report');
 
 const NOW = new Date('2026-12-20T15:00:00Z');
@@ -221,33 +221,35 @@ test('session, merge and fallback fields are dropped; unknown fields are listed 
 
 test('report lists old balance, new balance and difference per account', () => {
   const p = plan(source({
-    transactions: [row('a', 'member-1', 'deposit', 10.005, '2026-03-02T07:00:00Z'), row('b', 'member-1', 'interest', 1.4583, '2026-03-03T07:00:00Z')],
+    transactions: [row('a', 'member-1', 'deposit', 10.005, '2026-03-02T07:00:00Z'), row('b', 'member-1', 'withdrawal', 1.25, '2026-03-03T07:00:00Z')],
   }));
   const line = p.report.accounts.find((a) => a.uid === 'member-1');
-  assert.equal(line.newCents, 1001 + 146);
-  assert.ok(Math.abs(line.oldDollars - 11.4633) < 1e-9);
-  assert.ok(Math.abs(line.differenceCents - 0.67) < 1e-6);
+  assert.equal(line.newCents, 1001 - 125);
+  assert.equal(line.oldDollars, 8.76); // the old app's straight sum 8.755, rounded to the cent
+  assert.equal(line.differenceCents, 0);
   assert.equal(line.needsReview, false);
   assert.match(renderReport(p.report), /member-1/);
 });
 
-test('half a cent per row is what rounding can explain', () => {
-  assert.equal(exceedsRounding(0.67, 2), false);
-  assert.equal(exceedsRounding(-1.5, 3), false);
-  assert.equal(exceedsRounding(1.51, 3), true);
-  assert.equal(exceedsRounding(0.01, 0), true);
+test('needs review: the old app\'s displayed balance differs from the new one by a cent or more', () => {
+  // Three interest rows of 1.4583: each rounds up to 1.46, but the old app adds the raw amounts (4.3749 shows as 4.37).
+  const interest = [1, 2, 3].map((i) => row(`i${i}`, 'member-1', 'interest', 1.4583, `2026-0${i}-01T07:00:00Z`));
+  const p = plan(source({ transactions: interest }));
+  const line = p.report.accounts.find((a) => a.uid === 'member-1');
+  assert.equal(line.oldDollars, 4.37);
+  assert.equal(line.newCents, 438);
+  assert.equal(line.differenceCents, 1);
+  assert.equal(line.needsReview, true);
+  assert.equal(p.report.counts.needsReview, 1);
+  const text = renderReport(p.report);
+  assert.ok(text.indexOf('NEEDS REVIEW') < text.indexOf('== ACCOUNTS'));
+  assert.match(section(text, 'NEEDS REVIEW'), /member-1/);
+  // One such row on its own agrees to the cent, so it is not flagged.
+  const one = plan(source({ transactions: [interest[0]] }));
+  assert.equal(one.report.accounts.find((a) => a.uid === 'member-1').needsReview, false);
 });
 
 const section = (text, title) => text.split('\n== ').find((s) => s.startsWith(title)) || '';
-
-test('accounts that need review are listed at the top of the report', () => {
-  const p = plan(source({ transactions: [row('t1', 'member-1', 'deposit', 1.4583, '2026-03-01T07:00:00Z')] }));
-  const bad = { ...p.report, accounts: p.report.accounts.map((a) => (a.uid === 'member-1' ? { ...a, differenceCents: 5, needsReview: true } : a)) };
-  const text = renderReport(bad);
-  assert.ok(text.indexOf('NEEDS REVIEW') < text.indexOf('== ACCOUNTS'));
-  assert.match(section(text, 'NEEDS REVIEW'), /member-1/);
-  assert.doesNotMatch(section(renderReport(p.report), 'NEEDS REVIEW'), /member-1/);
-});
 
 test('sign-ins without an account are reported, not copied', () => {
   const p = plan(source({ users: [google('manager-1'), google('member-1'), google('member-2'), google('stranger-1')] }));
@@ -371,4 +373,83 @@ test('planning does not change the source', () => {
   const before = JSON.stringify(src);
   plan(src);
   assert.equal(JSON.stringify(src), before);
+});
+
+test('the house account and the managers are shown, and a wrong house is flagged at the top', () => {
+  const ok = plan(source());
+  assert.deepEqual([ok.report.settings.houseUid, ok.report.settings.managerUids], ['manager-1', ['manager-1']]);
+  assert.match(renderReport(ok.report), /house account manager-1/);
+  assert.deepEqual(ok.report.attention, [
+    ...ok.report.attention.filter((m) => /sign-in/.test(m)),
+  ]);
+  const wrong = plan(source(), { houseUid: 'member-1' });
+  assert.match(wrong.report.attention.join('\n'), /house account member-1 was not an administrator/);
+  assert.match(section(renderReport(wrong.report), 'ATTENTION'), /house account member-1/);
+});
+
+test('linked house deposits on any account but the house are flagged at the top', () => {
+  const p = plan(source({
+    transactions: [
+      row('w1', 'member-1', 'withdrawal', 5, '2026-03-02T07:00:00Z'),
+      row('d1', 'member-2', 'deposit', 5, '2026-03-02T07:00:01Z', { linked_withdrawal_id: 'w1' }),
+    ],
+  }));
+  assert.match(p.report.attention.join('\n'), /1 linked house deposit.*not on house account manager-1.*d1/);
+});
+
+test('a withdrawal links to a request only on the same account, and differing amounts are reported', () => {
+  const req = (uid, amount) => ({ id: 'r1', data: { user_id: uid, amount, status: 'approved', created_at: ts('2026-03-01T07:00:00Z') } });
+  const w = row('w1', 'member-1', 'withdrawal', 5, '2026-03-02T07:00:00Z', { task_id: 'r1' });
+  const other = plan(source({ transactions: [w], requests: [req('member-2', 5)] }));
+  assert.equal(doc(other, 'banks/bank-1/transactions/w1').data.request_id, null);
+  assert.match(other.report.warnings.join('\n'), /w1.*r1.*different account/);
+  assert.equal(doc(other, 'banks/bank-1/withdrawal_tasks/r1').data.transfer_id, undefined);
+  const differ = plan(source({ transactions: [w], requests: [req('member-1', 6)] }));
+  assert.equal(doc(differ, 'banks/bank-1/transactions/w1').data.request_id, 'r1');
+  assert.match(differ.report.warnings.join('\n'), /w1.*r1.*amount/);
+});
+
+test('created_by is used only for an old administrator', () => {
+  const p = plan(source({
+    transactions: [
+      row('t1', 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z', { created_by: 'manager-1' }),
+      row('t2', 'member-1', 'deposit', 1, '2026-03-02T07:00:00Z', { created_by: 'member-2' }),
+      row('t3', 'member-1', 'withdrawal', 1, '2026-03-03T07:00:00Z', { approved_by: 'member-2' }),
+      row('t4', 'member-1', 'withdrawal', 1, '2026-03-04T07:00:00Z', { approved_by: 'manager-1', created_by: 'member-2' }),
+    ],
+  }));
+  const by = (id) => doc(p, `banks/bank-1/transactions/${id}`).data.created_by;
+  assert.deepEqual(['t1', 't2', 't3', 't4'].map(by), ['manager-1', 'system:migration', 'system:migration', 'manager-1']);
+});
+
+test('comments dropped because they differ from the description are counted', () => {
+  const p = plan(source({
+    transactions: [
+      row('t1', 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z', { description: 'a', comment: 'b' }),
+      row('t2', 'member-1', 'deposit', 1, '2026-03-02T07:00:00Z', { description: 'a', comment: 'a' }),
+      row('t3', 'member-1', 'deposit', 1, '2026-03-03T07:00:00Z', { description: undefined, comment: 'b' }),
+    ],
+  }));
+  assert.equal(p.report.counts.commentsDropped, 1);
+  assert.match(renderReport(p.report), /commentsDropped: 1/);
+});
+
+test('an account that ends below zero is reported', () => {
+  const p = plan(source({ transactions: [row('t1', 'member-1', 'withdrawal', 1, '2026-03-01T07:00:00Z')] }));
+  assert.match(p.report.warnings.join('\n'), /account member-1 ends with a negative balance/);
+  assert.doesNotMatch(plan(source()).report.warnings.join('\n'), /negative/);
+});
+
+test('collections and system documents that are not copied are listed by name', () => {
+  const p = plan(source({ notCopied: { collections: ['job_logs'], systemDocuments: ['other'] } }));
+  assert.deepEqual(p.report.notCopied, { collections: ['job_logs'], systemDocuments: ['other'] });
+  assert.match(section(renderReport(p.report), 'NOT COPIED'), /job_logs[\s\S]*other/);
+  assert.deepEqual(plan(source()).report.notCopied, { collections: [], systemDocuments: [] });
+});
+
+test('a planned document with an undefined value or too large to store is a blocker, found in planning', () => {
+  const undef = plan(source({ auditLogs: [{ id: 'log-1', data: { a: 1, nested: { b: undefined } } }] }));
+  assert.match(undef.blockers.join('\n'), /log-1.*undefined/);
+  const big = plan(source({ auditLogs: [{ id: 'log-2', data: { text: 'x'.repeat(1000000) } }] }));
+  assert.match(big.blockers.join('\n'), /log-2.*too large/);
 });

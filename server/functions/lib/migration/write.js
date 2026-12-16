@@ -52,14 +52,32 @@ async function authUserOrNull(auth, uid) {
   }
 }
 
-// Every planned document and every planned sign-in must be absent. Returns their paths and uids.
+async function lookup(find) {
+  try {
+    return await find();
+  } catch (err) {
+    if (err && err.code === 'auth/user-not-found') return null;
+    throw err;
+  }
+}
+
+// Every planned document and every planned sign-in must be absent, and so must anyone who
+// would be the same person under another UID (real importUsers does not check). Names UIDs only.
 async function findExisting(db, auth, plan) {
   const present = [];
   const snaps = await readDocs(db, plan.docs);
   snaps.forEach((s) => { if (s.exists) present.push(s.ref.path); });
   for (const u of plan.users) {
     // eslint-disable-next-line no-await-in-loop
-    if (await authUserOrNull(auth, u.uid)) present.push(`sign-in ${u.uid}`);
+    if (await authUserOrNull(auth, u.uid)) present.push(`sign-in ${u.uid} already exists`);
+    // eslint-disable-next-line no-await-in-loop
+    const byEmail = u.email ? await lookup(() => auth.getUserByEmail(u.email)) : null;
+    if (byEmail && byEmail.uid !== u.uid) present.push(`sign-in ${u.uid} has the same email as existing sign-in ${byEmail.uid}`);
+    for (const p of u.providerData) {
+      // eslint-disable-next-line no-await-in-loop
+      const byProvider = await lookup(() => auth.getUserByProviderUid(p.providerId, p.uid));
+      if (byProvider && byProvider.uid !== u.uid) present.push(`sign-in ${u.uid} has the same ${p.providerId} identity as existing sign-in ${byProvider.uid}`);
+    }
   }
   return present;
 }
@@ -68,7 +86,8 @@ async function importSignIns(auth, users) {
   if (users.length === 0) return;
   const result = await auth.importUsers(users);
   if (result.failureCount > 0) {
-    throw new MigrationError('import-failed', `${result.failureCount} sign-in(s) were not imported (users ${result.errors.map((e) => e.index).join(', ')})`);
+    const uids = result.errors.map((e) => (users[e.index] ? users[e.index].uid : `#${e.index}`)).join(', ');
+    throw new MigrationError('import-failed', `${result.failureCount} sign-in(s) were not imported (${uids}). The target must be cleared before another try.`);
   }
 }
 
@@ -115,7 +134,12 @@ async function verifyMigration(db, auth, plan) {
 
 async function writeMigration(db, auth, plan) {
   if (plan.blockers.length > 0) throw new MigrationError('blocked', 'The plan has blockers; nothing was written.');
-  const existing = await findExisting(db, auth, plan);
+  let existing;
+  try {
+    existing = await findExisting(db, auth, plan);
+  } catch (err) {
+    throw new MigrationError('precheck-failed', `The target could not be checked (${err.code || err.name}); nothing was written.`);
+  }
   if (existing.length > 0) {
     throw new MigrationError('target-not-empty', 'The target already holds planned documents or sign-ins; nothing was written.', existing);
   }
@@ -131,10 +155,18 @@ async function writeMigration(db, auth, plan) {
     }
     await importSignIns(auth, plan.users);
   } catch (err) {
+    if (err instanceof MigrationError) throw err;
     throw new MigrationError('write-failed', `The write failed part-way (${err.code || err.name}); the target must be cleared before another try.`);
   }
-  const differences = await verifyMigration(db, auth, plan);
-  if (differences.length > 0) throw new MigrationError('verify-failed', `${differences.length} difference(s) between the plan and the target after writing.`, differences);
+  let differences;
+  try {
+    differences = await verifyMigration(db, auth, plan);
+  } catch (err) {
+    throw new MigrationError('verify-incomplete', `Everything was written but could not be read back to check (${err.code || err.name}). The target must be cleared before another try.`);
+  }
+  if (differences.length > 0) {
+    throw new MigrationError('verify-failed', `${differences.length} difference(s) between the plan and the target after writing. The target must be cleared before another try.`, differences);
+  }
 }
 
 module.exports = { writeMigration, verifyMigration, MigrationError };

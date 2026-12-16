@@ -331,3 +331,96 @@ test('a migrated house-account withdrawal and its stray deposit are each reversi
   assert.equal(await bal('manager-1'), house0);
   assert.deepEqual((await runReconcile({ db: dst }, BANK)).mismatches, []);
 });
+
+// A target database that fails every read after its first two commits (the whole write).
+function unreadableAfterWrite(db) {
+  let commits = 0;
+  return new Proxy(db, {
+    get(t, p) {
+      if (p === 'batch') {
+        return () => {
+          const b = t.batch();
+          const commit = b.commit.bind(b);
+          b.commit = async () => { commits += 1; return commit(); };
+          return b;
+        };
+      }
+      if (p === 'getAll') return (...a) => (commits >= 2 ? Promise.reject(Object.assign(new Error('read-back failed'), { code: 14 })) : t.getAll(...a));
+      const v = t[p];
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+}
+
+test('a read-back that fails after a complete write is verify-incomplete, exit 1, and says to clear the target', async () => {
+  assert.equal(await run({ ...OPTIONS, write: true }, deps({ openTarget: () => ({ db: unreadableAfterWrite(dst), auth }) })), 1);
+  const text = lines.join('\n');
+  assert.match(text, /verify-incomplete/);
+  assert.match(text, /cleared/);
+  assert.doesNotMatch(text, /Could not run/);
+  assert.ok((await dst.doc(`banks/${BANK}`).get()).exists); // the write really was complete
+});
+
+test('a verify-failed message says what to do with the target', async () => {
+  const tampered = new Proxy(auth, {
+    get(t, p) {
+      if (p === 'importUsers') return async (u) => { const r = await t.importUsers(u); await t.setCustomUserClaims(u[0].uid, {}); return r; };
+      const v = t[p];
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+  await run({ ...OPTIONS, write: true }, deps({ openTarget: () => ({ db: dst, auth: tampered }) }));
+  assert.match(lines.join('\n'), /verify-failed.*cleared/);
+});
+
+test('a planned email or Google identity already in the target under another UID refuses the write', async () => {
+  const cases = [
+    ['email', { uid: 'other-1', email: 'member-1@example.com' }, 'member-1@example.com'],
+    ['provider uid', { uid: 'other-2', email: 'x@example.com', providerData: [{ uid: 'g-member-2', providerId: 'google.com', email: 'x@example.com' }] }, 'x@example.com'],
+  ];
+  for (const [name, record, secret] of cases) {
+    // eslint-disable-next-line no-await-in-loop
+    await resetTarget(); await resetAuth(); lines = [];
+    fs.rmSync(reportDir, { recursive: true, force: true });
+    // eslint-disable-next-line no-await-in-loop
+    await auth.importUsers([record]);
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await run({ ...OPTIONS, write: true }, deps()), 1, name);
+    const text = lines.join('\n');
+    assert.match(text, /target-not-empty/, name);
+    assert.match(text, new RegExp(record.uid), name);
+    assert.doesNotMatch(text, new RegExp(secret.replace('.', '\\.')), name);
+    // eslint-disable-next-line no-await-in-loop
+    assert.deepEqual(await dump(dst), {}, name);
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal((await auth.listUsers()).users.length, 1, name);
+  }
+});
+
+test('failed sign-in imports keep their count and UIDs in the message', async () => {
+  const failing = new Proxy(auth, {
+    get(t, p) {
+      if (p === 'importUsers') return async () => ({ failureCount: 1, successCount: 2, errors: [{ index: 1, error: { message: 'x' } }] });
+      const v = t[p];
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+  assert.equal(await run({ ...OPTIONS, write: true }, deps({ openTarget: () => ({ db: dst, auth: failing }) })), 1);
+  assert.match(lines.join('\n'), /import-failed.*1 sign-in.*member-1.*cleared/);
+});
+
+test('collections and system documents that are not copied are listed by name, and not copied', async () => {
+  await src.doc('job_logs/j1').set({ n: 1 });
+  await src.doc('system/other').set({ n: 1 });
+  const read = await readSource(readOnly(src), readOnly(auth));
+  assert.deepEqual(read.notCopied, { collections: ['job_logs'], systemDocuments: ['other'] });
+  assert.equal(await run({ ...OPTIONS, write: true }, deps()), 0);
+  assert.match(lines.join('\n'), /Not copied: collections job_logs; system documents other/);
+  assert.equal((await dst.doc('job_logs/j1').get()).exists, false);
+  assert.deepEqual((await dst.listCollections()).map((c) => c.id).sort(), ['banks', 'users']);
+});
+
+test('the console names the house and manager accounts', async () => {
+  await run(OPTIONS, deps());
+  assert.match(lines.join('\n'), /House account manager-1; manager manager-1/);
+});

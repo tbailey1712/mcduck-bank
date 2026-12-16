@@ -24,6 +24,7 @@ function renderReport(r) {
   out.push(...section('COUNTS', Object.entries(r.counts).map(([k, v]) => `${k}: ${v}`)));
   const s = r.settings;
   out.push(...section('SETTINGS', [
+    `house account ${s.houseUid}, managers ${s.managerUids.join(', ')}`,
     `rate ${s.ratePercent}%, benchmark ${s.benchmarkPercent}%, premium ${s.premiumPercent}%, registration ${s.allowNewUsers ? 'open' : 'closed'}`,
   ]));
   out.push(...section('ACCOUNTS: old balance, new balance, difference in cents', r.accounts.map((a) => (
@@ -32,6 +33,10 @@ function renderReport(r) {
   out.push(...section('ROUNDED ROWS: amounts that were not whole cents', [
     ...r.roundedRows.map((x) => `${x.id} (${x.type}, account ${x.uid}): ${x.legacyAmount} became ${x.cents} cents`),
     ...r.roundedRequests.map((x) => `request ${x.id} (account ${x.uid}): ${x.legacyAmount} became ${x.cents} cents`),
+  ]));
+  out.push(...section('NOT COPIED: top-level collections and system documents that were left behind', [
+    ...r.notCopied.collections.map((n) => `collection ${n}`),
+    ...r.notCopied.systemDocuments.map((n) => `system document ${n}`),
   ]));
   out.push(...section('DROPPED FIELDS: names not recognised, with how many documents had each', Object.entries(r.droppedFields).flatMap(
     ([collection, fields]) => Object.entries(fields).map(([name, n]) => `${collection}.${name}: ${n}`),

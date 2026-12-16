@@ -67,6 +67,7 @@ function parseArgs(argv) {
   if (seen.benchmark !== undefined) {
     if (!/^\d{1,2}(\.\d{1,2})?$/.test(seen.benchmark)) throw new UsageError('--benchmark must be a percent with at most two decimals.');
     benchmarkPercent = Number(seen.benchmark);
+    if (benchmarkPercent > 25) throw new UsageError('--benchmark must be from 0 to 25.');
   }
   return {
     from: seen.from,
@@ -121,6 +122,10 @@ async function run(options, deps) {
   const c = plan.report.counts;
   log(`${options.write ? 'WRITE' : 'DRY RUN'}: bank ${options.bankId}, ${options.from} to ${options.to}`);
   log(`Counts: ${c.accounts} accounts, ${c.transactions} transactions, ${c.requests} requests, ${c.auditLogs} audit logs, ${c.interestReservations} interest reservations, ${c.signInsImported} sign-ins to import, ${c.roundedRows} rounded rows, ${c.needsReview} accounts to review`);
+  log(`House account ${options.houseUid}; manager ${options.managerUid}`);
+  const left = plan.report.notCopied;
+  const notCopied = [left.collections.length ? `collections ${left.collections.join(', ')}` : null, left.systemDocuments.length ? `system documents ${left.systemDocuments.join(', ')}` : null].filter(Boolean);
+  if (notCopied.length) log(`Not copied: ${notCopied.join('; ')}`);
   for (const line of plan.report.blockers) log(`BLOCKER: ${line}`);
   for (const line of plan.report.warnings) log(`WARNING: ${line}`);
   log(`${c.blockers} blockers, ${c.warnings} warnings. Report: ${file}`);
@@ -132,9 +137,10 @@ async function run(options, deps) {
   try {
     await writeMigration(target.db, target.auth, plan);
   } catch (err) {
-    if (!(err instanceof MigrationError)) throw err;
-    log(`FAILED (${err.code}): ${err.message}`);
-    for (const line of err.details) log(`  ${line}`);
+    // Once a write may have started, no failure is "could not run": the target may be full.
+    const known = err instanceof MigrationError;
+    log(known ? `FAILED (${err.code}): ${err.message}` : `FAILED (unexpected ${String((err && err.code) || (err && err.name) || 'error')}): the target may hold a partial write and must be cleared before another try.`);
+    for (const line of known ? err.details : []) log(`  ${line}`);
     return 1;
   }
   log('Written and verified: every document and sign-in was read back and matches the plan.');

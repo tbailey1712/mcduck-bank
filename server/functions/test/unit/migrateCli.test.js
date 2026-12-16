@@ -36,6 +36,8 @@ const refusals = [
   ['an upper-case spelling of production', swap('--to', 'McDuck-Bank-2025')],
   ['a benchmark with three decimals', swap('--benchmark', '4.145')],
   ['a benchmark that is not a number', swap('--benchmark', 'high')],
+  ['a benchmark above 25', swap('--benchmark', '25.01')],
+  ['a benchmark of 30', swap('--benchmark', '30')],
   ['a manager that is an email address', swap('--manager', 'someone@example.com')],
   ['a bank id with a slash', swap('--bank', 'a/b')],
 ];
