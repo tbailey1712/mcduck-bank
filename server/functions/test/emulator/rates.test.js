@@ -316,10 +316,15 @@ test('a premium change fetches nothing', async () => {
 
 test('a premium that gives the rate and premium in force proposes nothing and clears a pending one', async () => {
   const old = await propose(4.39);
-  const res = await settings({ premiumPercent: -2.14 });
-  assert.deepEqual(res, {});
-  assert.equal((await changes()).find((c) => c.id === old).status, 'superseded');
+  await bankRef(db, BANK).update({ interest_benchmark_percent: 4.39 }); // the stored figure catches up
+  await rejectRateChange(ctx, manager(), { key: nextKey(), rateChangeId: old });
+  const next = await propose(4.64);
+  await bankRef(db, BANK).update({ interest_premium_percent: -2.14, interest_rate_annual_percent: 2.5 });
+  push.sent.length = 0;
+  assert.deepEqual(await settings({ premiumPercent: -2.14 }), {}); // pending benchmark 4.64 - 2.14 = 2.5, in force
+  assert.equal((await changes()).find((c) => c.id === next).status, 'superseded');
   assert.equal((await pending()).length, 0);
+  assert.equal(push.sent.length, 0);
 });
 
 test('the rate check keeps the premium of a pending change', async () => {
@@ -399,11 +404,98 @@ test('a premium change needs a usable stored benchmark', async () => {
   assert.equal((await changes()).length, 0);
 });
 
-test('a bank with no usable rate fails the check', async () => {
-  await bankRef(db, BANK).update({ interest_rate_annual_percent: 'x' });
+const COMPLETE_FAIL = [{
+  to: 'managers',
+  msg: {
+    title: 'Rate check failed',
+    body: 'The rate check could not be completed, so no change was proposed.',
+    data: { type: 'rate_check_failed' },
+  },
+}];
+
+test('a failure after the Fed figure was read is reported, not thrown', async () => {
   ctx.fetch = fed(4.39);
-  await assert.rejects(check(), code('failed-precondition'));
+  await bankRef(db, BANK).update({ interest_rate_annual_percent: 'x' });
+  const res = await check();
+  assert.deepEqual(res, { outcome: 'failed', failed: [{ code: 'failed-precondition' }], messages: COMPLETE_FAIL });
   assert.equal((await changes()).length, 0);
+  await assert.rejects(forEachBank(ctx, 'rate_check', (bankId) => runRateCheck(ctx, bankId)), /rate_check failed for 1 bank/);
+  assert.deepEqual(push.sent.map((p) => p.msg.body), [COMPLETE_FAIL[0].msg.body]);
+});
+
+test('a malformed pending proposal fails the check, can be rejected, and cannot be approved', async () => {
+  const id = await propose(4.39);
+  await rateChangesCol(db, BANK).doc(id).update({ proposed_rate_percent: 'x' });
+  ctx.fetch = fed(4.64);
+  assert.equal((await check()).outcome, 'failed');
+  await assert.rejects(approve(id), code('internal'));
+  assert.deepEqual(await reject(id), { rateChangeId: id, status: 'rejected' });
+  assert.equal((await check()).outcome, 'proposed');
+});
+
+test('rejecting and the registration toggle work when the interest settings are unusable', async () => {
+  const id = await propose(4.39);
+  await bankRef(db, BANK).update({ interest_rate_annual_percent: 'x', interest_premium_percent: null });
+  await settings({ allowNewUsers: false });
+  assert.equal((await bank()).allow_new_users, false);
+  assert.deepEqual(await reject(id), { rateChangeId: id, status: 'rejected' });
+  await assert.rejects(settings({ premiumPercent: 1 }), code('failed-precondition'));
+});
+
+test('a premium change uses the pending proposal\'s benchmark, else the stored one', async () => {
+  await propose(4.39); // stored benchmark stays 4.14
+  const res = await settings({ premiumPercent: -1 });
+  const rc = (await changes()).find((c) => c.id === res.rateChangeId);
+  assert.deepEqual([rc.benchmark_percent, rc.premium_percent, rc.proposed_rate_percent], [4.39, -1, 3.39]);
+  assert.equal((await pending()).length, 1);
+});
+
+test('re-entering the premium of the pending proposal keeps it, with no new push', async () => {
+  const first = await settings({ premiumPercent: -1 });
+  ctx.fetch = fed(4.39);
+  const checked = await check(); // pending is now (4.39, -1)
+  push.sent.length = 0;
+  const again = await settings({ premiumPercent: -1 });
+  assert.equal(again.rateChangeId, checked.rateChangeId);
+  assert.notEqual(again.rateChangeId, first.rateChangeId);
+  assert.equal((await changes()).length, 2);
+  assert.equal(push.sent.length, 0);
+});
+
+test('approving a change that leaves the rate the same does not tell the members', async () => {
+  await bankRef(db, BANK).update({ interest_rate_annual_percent: 0, interest_premium_percent: -5 });
+  const { rateChangeId } = await settings({ premiumPercent: -6 }); // 4.14 - 6 is below zero: rate stays 0
+  push.sent.length = 0;
+  await approve(rateChangeId);
+  const b = await bank();
+  assert.deepEqual([b.interest_rate_annual_percent, b.interest_premium_percent], [0, -6]);
+  assert.equal(push.sent.length, 0);
+});
+
+test('an approval racing a check that supersedes it: one wins, the rate is never the superseded one', async () => {
+  for (let i = 0; i < 6; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await resetDb();
+    // eslint-disable-next-line no-await-in-loop
+    await seedBank(db);
+    // eslint-disable-next-line no-await-in-loop
+    const old = await propose(4.39); // 2.25
+    ctx.fetch = fed(4.64); // 2.50
+    // eslint-disable-next-line no-await-in-loop
+    const [approval] = await Promise.allSettled([approve(old), check()]);
+    // eslint-disable-next-line no-await-in-loop
+    const rows = await changes();
+    // eslint-disable-next-line no-await-in-loop
+    const rate = (await bank()).interest_rate_annual_percent;
+    const oldRow = rows.find((c) => c.id === old);
+    if (approval.status === 'fulfilled') {
+      assert.deepEqual([oldRow.status, rate], ['approved', 2.25]);
+    } else {
+      assert.equal(approval.reason.code, 'failed-precondition');
+      assert.deepEqual([oldRow.status, rate], ['superseded', 2]);
+    }
+    assert.equal(rows.filter((c) => c.status === 'pending').length, 1);
+  }
 });
 
 test('members and other banks\' managers are refused', async () => {

@@ -56,7 +56,8 @@ async function fetchBenchmarkPercent(fetch, now, timeoutMs = FETCH_LIMIT_MS) {
   try {
     json = await Promise.race([work, timeout]);
   } catch (err) {
-    throw benchmarkError('benchmark-unavailable', String((err && err.message) || ''));
+    const causeCode = err && err.cause && err.cause.code;
+    throw benchmarkError('benchmark-unavailable', `${String((err && err.message) || '')}${causeCode ? ` (${causeCode})` : ''}`);
   } finally {
     clearTimeout(timer);
   }
@@ -74,20 +75,28 @@ async function fetchBenchmarkPercent(fetch, now, timeoutMs = FETCH_LIMIT_MS) {
   return bp / 100;
 }
 
-// What the bank document holds, as bp. Anything unusable fails before anything is written.
-function readBank(snap, where) {
+// What the bank document holds, as bp; a value that is unusable is null. Callers
+// that depend on a value check it with requireRates, so settings that do not use
+// the rates still work when the rates are broken.
+function readBank(snap) {
   if (!snap.exists) throw new HttpsError('not-found', 'Bank not found.');
   const b = snap.data();
   const rateBp = toBp(b.interest_rate_annual_percent);
   const premiumBp = toBp(b.interest_premium_percent);
   const benchmarkBp = toBp(b.interest_benchmark_percent);
-  if (rateBp === null || rateBp < 0 || premiumBp === null) {
+  return {
+    rateBp: rateBp !== null && rateBp >= 0 ? rateBp : null,
+    premiumBp,
+    benchmarkBp: benchmarkBp !== null && benchmarkBp >= 0 ? benchmarkBp : null,
+    allowNewUsers: b.allow_new_users,
+  };
+}
+
+function requireRates(state, where) {
+  if (state.rateBp === null || state.premiumBp === null) {
     console.error(`Rates: ${where} has an unusable rate or premium`);
     throw new HttpsError('failed-precondition', 'The interest settings of this bank are not valid.');
   }
-  return {
-    rateBp, premiumBp, benchmarkBp: benchmarkBp !== null && benchmarkBp >= 0 ? benchmarkBp : null, allowNewUsers: b.allow_new_users,
-  };
 }
 
 function readChange(snap, where) {
@@ -110,9 +119,10 @@ function readChange(snap, where) {
 // The bank, and the pending proposal if there is one, read before anything is
 // written. The pointer on private/settings is written by every change to the
 // pending proposal, so two simultaneous transactions cannot both create one.
-async function readState(txn, db, bankId, where) {
+async function readState(txn, db, bankId, where, withPending = true) {
   const [bankSnap, settingsSnap] = await txn.getAll(bankRef(db, bankId), settingsRef(db, bankId));
-  const state = { ...readBank(bankSnap, where), pending: null };
+  const state = { ...readBank(bankSnap), pending: null };
+  if (!withPending) return state;
   const pointer = settingsSnap.exists ? settingsSnap.data().pending_rate_change_id : null;
   if (typeof pointer === 'string' && pointer !== '') {
     const snap = await txn.get(rateChangesCol(db, bankId).doc(pointer));
@@ -200,26 +210,46 @@ async function runRateCheck(ctx, bankId) {
     };
   }
   let decided;
-  await db.runTransaction(async (txn) => {
-    decided = null; // the work may run more than once
-    const state = await readState(txn, db, bankId, `bank ${bankId} rate check`);
-    // A premium waiting for approval is kept: the check only moves the benchmark.
-    const premiumBp = state.pending ? state.pending.premiumBp : state.premiumBp;
-    decided = writeProposal(txn, ctx, bankId, CHECK_ACTOR, state, { benchmarkBp, premiumBp });
-  });
+  try {
+    await db.runTransaction(async (txn) => {
+      decided = null; // the work may run more than once
+      const where = `bank ${bankId} rate check`;
+      const state = await readState(txn, db, bankId, where);
+      requireRates(state, where);
+      // A premium waiting for approval is kept: the check only moves the benchmark.
+      const premiumBp = state.pending ? state.pending.premiumBp : state.premiumBp;
+      decided = writeProposal(txn, ctx, bankId, CHECK_ACTOR, state, { benchmarkBp, premiumBp });
+    });
+  } catch (err) {
+    logFailure(`Rate check: bank ${bankId}`, err);
+    return {
+      outcome: 'failed',
+      failed: [{ code: String((err && err.code) || 'unknown') }],
+      messages: [{
+        to: 'managers',
+        msg: {
+          title: 'Rate check failed',
+          body: 'The rate check could not be completed, so no change was proposed.',
+          data: { type: 'rate_check_failed' },
+        },
+      }],
+    };
+  }
   const out = { outcome: decided.rateChangeId ? 'proposed' : 'unchanged', messages: decided.message ? [decided.message] : [] };
   if (decided.rateChangeId) out.rateChangeId = decided.rateChangeId;
   return out;
 }
 
-// Loads the stored proposal, which must still be pending. Only this copy is ever used.
-async function readPending(txn, db, bankId, rateChangeId, where) {
+// Loads the stored proposal, which must still be pending. Only this copy is ever
+// used. A rejection does not need its figures, so a malformed proposal can be cleared.
+async function readPending(txn, db, bankId, rateChangeId, where, { parse }) {
   const ref = rateChangesCol(db, bankId).doc(rateChangeId);
   const [snap, bankSnap, settingsSnap] = await txn.getAll(ref, bankRef(db, bankId), settingsRef(db, bankId));
   if (!snap.exists) throw new HttpsError('not-found', 'Rate change not found.');
-  const change = readChange(snap, where);
-  if (change.status !== 'pending') throw new HttpsError('failed-precondition', 'This rate change has already been decided or replaced.');
-  return { ref, change, bank: readBank(bankSnap, where), settingsSnap };
+  if (snap.data().status !== 'pending') throw new HttpsError('failed-precondition', 'This rate change has already been decided or replaced.');
+  return {
+    ref, change: parse ? readChange(snap, where) : null, bank: parse ? readBank(bankSnap) : null, settingsSnap,
+  };
 }
 
 const clearPointer = (txn, db, bankId, settingsSnap, id) => {
@@ -239,7 +269,7 @@ async function approveRateChange(ctx, auth, data) {
     bankId: caller.bankId, key, action: 'approveRateChange', actorUid: caller.uid, input: { rate_change_id: rateChangeId },
   }, async (txn) => {
     const { ref, change, bank, settingsSnap } = await readPending(
-      txn, db, caller.bankId, rateChangeId, `bank ${caller.bankId} approval ${key}`,
+      txn, db, caller.bankId, rateChangeId, `bank ${caller.bankId} approval ${key}`, { parse: true },
     );
     txn.update(bankRef(db, caller.bankId), {
       interest_rate_annual_percent: change.proposedBp / 100,
@@ -253,13 +283,13 @@ async function approveRateChange(ctx, auth, data) {
       actorUid: caller.uid,
       refId: rateChangeId,
       details: {
-        from_rate_percent: bank.rateBp / 100,
+        from_rate_percent: bank.rateBp === null ? null : bank.rateBp / 100,
         to_rate_percent: change.proposedBp / 100,
         benchmark_percent: change.benchmarkBp / 100,
         premium_percent: change.premiumBp / 100,
       },
     });
-    pushed = change.proposedBp;
+    pushed = change.proposedBp === bank.rateBp ? null : change.proposedBp;
     return { rateChangeId, status: 'approved' };
   });
 
@@ -282,13 +312,13 @@ async function rejectRateChange(ctx, auth, data) {
   const result = await runOperation(db, {
     bankId: caller.bankId, key, action: 'rejectRateChange', actorUid: caller.uid, input: { rate_change_id: rateChangeId },
   }, async (txn) => {
-    const { ref, change, settingsSnap } = await readPending(
-      txn, db, caller.bankId, rateChangeId, `bank ${caller.bankId} rejection ${key}`,
+    const { ref, settingsSnap } = await readPending(
+      txn, db, caller.bankId, rateChangeId, `bank ${caller.bankId} rejection ${key}`, { parse: false },
     );
     txn.update(ref, { status: 'rejected', decided_by: caller.uid, decided_at: Timestamp.fromDate(ctx.now()) });
     clearPointer(txn, db, caller.bankId, settingsSnap, rateChangeId);
     writeAudit(txn, db, caller.bankId, {
-      action: 'rate_change.reject', actorUid: caller.uid, refId: rateChangeId, details: asPercents(change),
+      action: 'rate_change.reject', actorUid: caller.uid, refId: rateChangeId, details: null,
     });
     return { rateChangeId, status: 'rejected' };
   });
@@ -304,7 +334,7 @@ function requirePremiumBp(value) {
   return bp;
 }
 
-// The premium (a proposal, using the bank's stored benchmark) and the registration
+// The premium (a proposal, using the newest known Fed figure) and the registration
 // toggle (applied at once). With both, one transaction handles both.
 async function updateBankSettings(ctx, auth, data) {
   const caller = requireManager(auth);
@@ -328,10 +358,15 @@ async function updateBankSettings(ctx, auth, data) {
   }, async (txn) => {
     message = null; // the work may run more than once
     const where = `bank ${caller.bankId} settings ${key}`;
-    const state = await readState(txn, db, caller.bankId, where);
-    if (premiumBp !== undefined && state.benchmarkBp === null) {
-      console.error(`Rates: ${where} has no usable stored benchmark`);
-      throw new HttpsError('failed-precondition', 'The bank has no usable Fed rate on record.');
+    const state = await readState(txn, db, caller.bankId, where, premiumBp !== undefined);
+    // The newest known Fed figure: a pending proposal's, otherwise the stored one.
+    const benchmarkBp = state.pending ? state.pending.benchmarkBp : state.benchmarkBp;
+    if (premiumBp !== undefined) {
+      requireRates(state, where);
+      if (benchmarkBp === null) {
+        console.error(`Rates: ${where} has no usable stored benchmark`);
+        throw new HttpsError('failed-precondition', 'The bank has no usable Fed rate on record.');
+      }
     }
     const out = {};
     if (input.allow_new_users !== undefined && state.allowNewUsers !== input.allow_new_users) {
@@ -341,7 +376,7 @@ async function updateBankSettings(ctx, auth, data) {
       });
     }
     if (premiumBp !== undefined) {
-      const proposal = writeProposal(txn, ctx, caller.bankId, caller.uid, state, { benchmarkBp: state.benchmarkBp, premiumBp });
+      const proposal = writeProposal(txn, ctx, caller.bankId, caller.uid, state, { benchmarkBp, premiumBp });
       if (proposal.rateChangeId) out.rateChangeId = proposal.rateChangeId;
       message = proposal.message;
     }

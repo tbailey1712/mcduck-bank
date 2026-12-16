@@ -64,3 +64,31 @@ test('no reply within the limit rejects', async () => {
 test('a body that never finishes also times out', async () => {
   await rejects(async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }), 50);
 });
+
+test('the real default limit is 10 seconds, for the reply and for the body', async () => {
+  const real = global.setTimeout;
+  const timers = [];
+  global.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return 0; };
+  try {
+    const slowReply = fetchBenchmarkPercent(() => new Promise(() => {}), NOW).then(() => 'ok', (e) => e.code);
+    assert.deepEqual(timers.map((t) => t.ms), [10000]);
+    timers[0].fn();
+    assert.equal(await slowReply, 'benchmark-unavailable');
+    const slowBody = fetchBenchmarkPercent(async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }), NOW)
+      .then(() => 'ok', (e) => e.code);
+    assert.deepEqual(timers.map((t) => t.ms), [10000, 10000]);
+    await new Promise((r) => { real(r, 0); }); // the reply arrives; only the body is outstanding
+    timers[1].fn();
+    assert.equal(await slowBody, 'benchmark-unavailable');
+  } finally {
+    global.setTimeout = real;
+  }
+});
+
+test('the cause code of a failed request is kept in the message', async () => {
+  const cause = Object.assign(new Error('getaddrinfo'), { code: 'ENOTFOUND' });
+  await assert.rejects(
+    fetchBenchmarkPercent(async () => { throw new TypeError('fetch failed', { cause }); }, NOW),
+    (e) => e.code === 'benchmark-unavailable' && /ENOTFOUND/.test(e.message),
+  );
+});
