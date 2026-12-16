@@ -31,13 +31,10 @@ async function sendMessages(ctx, queued) {
   const limit = ctx.pushTimeoutMs === undefined ? 10000 : ctx.pushTimeoutMs;
   let timer;
   const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), limit); });
-  const sending = (async () => {
-    for (const { bankId, to, uid, msg } of queued) {
-      // eslint-disable-next-line no-await-in-loop
-      await notify(() => (to === 'user' ? ctx.push.toUser(bankId, uid, msg) : ctx.push.toManagers(bankId, msg)));
-    }
-    return 'done';
-  })();
+  // All at once: one stuck push must not silence the ones behind it. notify never rejects.
+  const sending = Promise.all(queued.map(({ bankId, to, uid, msg }) => notify(
+    () => (to === 'user' ? ctx.push.toUser(bankId, uid, msg) : ctx.push.toManagers(bankId, msg)),
+  ))).then(() => 'done');
   const outcome = await Promise.race([sending, timeout]);
   clearTimeout(timer);
   if (outcome === 'timeout') console.error(`Jobs: pushes did not finish within ${limit} ms`);

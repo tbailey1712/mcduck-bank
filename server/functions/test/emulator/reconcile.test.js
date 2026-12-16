@@ -134,7 +134,8 @@ test('a transfer committed between the account read and the ledger read is not a
       key: `mid-key-${String(n).padStart(8, '0')}`, uid, type: 'deposit', amountCents: 250, description: 'x',
     }).then(() => 'committed', () => 'failed');
     deposit.catch(() => {});
-    // Plain reads lock the account and block the deposit; the time limit turns that into a failure.
+    // A read-write transaction takes the lock and would block the deposit; plain reads take none and
+    // would give false mismatches. The time limit turns a blocked deposit into a failure.
     const outcome = await Promise.race([deposit, new Promise((r) => { setTimeout(() => r('blocked'), 3000).unref(); })]);
     if (outcome !== 'committed') throw new Error(`the deposit did not commit during the read: ${outcome}`);
   };

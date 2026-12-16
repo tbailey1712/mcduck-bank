@@ -222,6 +222,19 @@ test('a push that never resolves changes nothing: all banks paid, all logs writt
   assert.match(console.error.mock.calls.map((c) => String(c.arguments[0])).join('\n'), /pushes did not finish within 100 ms/);
 });
 
+test('one push that never resolves does not keep the others from being sent', async () => {
+  const reached = [];
+  ctx.push = {
+    toUser: (bankId, uid) => {
+      reached.push(uid);
+      return uid === 'member-1' ? new Promise(() => {}) : Promise.resolve();
+    },
+  };
+  ctx.pushTimeoutMs = 200;
+  await job();
+  assert.deepEqual(reached.sort(), ['member-1', 'member-2']);
+});
+
 test('pushes are sent only after every bank is paid and logged', async () => {
   await seedBank(db, { bankId: 'bank-2', accounts: { 'house-2': 0, 'kid-2': 12000 } });
   const seen = [];
