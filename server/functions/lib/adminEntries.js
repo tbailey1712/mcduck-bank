@@ -7,7 +7,8 @@ const {
 } = require('./caller');
 const { runOperation } = require('./operation');
 const { postTransfer, withdrawalLegs } = require('./ledger');
-const { isSafe, broken, logFailure } = require('./errors');
+const { isSafe, broken } = require('./errors');
+const { notify, strip, houseUidOf } = require('./handlers');
 const { formatCents } = require('./money');
 const { ADMIN_ENTRY_TYPES } = require('./types');
 const {
@@ -20,19 +21,6 @@ const {
 const LABELS = {
   deposit: 'Deposit', withdrawal: 'Withdrawal', service_charge: 'Service charge', interest: 'Interest',
 };
-
-async function notify(send) {
-  try { await send(); } catch (err) { logFailure('Push', err); }
-}
-
-const strip = ({ replayed, ...rest }) => rest; // eslint-disable-line no-unused-vars
-
-async function houseUidOf(txn, db, bankId, where) {
-  const snap = await txn.get(settingsRef(db, bankId));
-  const houseUid = snap.exists ? snap.data().house_account_uid : undefined;
-  if (typeof houseUid !== 'string' || houseUid === '') throw broken(`${where}: the bank has no house account`);
-  return houseUid;
-}
 
 async function adminCreateTransaction(ctx, auth, data) {
   const caller = requireManager(auth);
@@ -124,6 +112,9 @@ async function reverseTransaction(ctx, auth, data) {
     if (found.empty) throw new HttpsError('not-found', 'Entry not found.');
     const docs = found.docs.slice().sort((a, b) => (a.id < b.id ? -1 : 1));
     const rows = docs.map((doc) => ({ id: doc.id, ...readRow(doc, where) }));
+    if (new Set(rows.map((r) => r.user_id)).size !== rows.length) {
+      throw new HttpsError('failed-precondition', 'This transfer has two entries on the same account and cannot be reversed here.');
+    }
 
     // Reads first: the request the rows came from, the house, and the account names.
     const requestId = rows.map((r) => r.request_id).find((id) => typeof id === 'string' && id !== '');
@@ -133,12 +124,19 @@ async function reverseTransaction(ctx, auth, data) {
     const acctSnaps = rest.slice(0, rows.length);
     const reqSnap = reqRef ? rest[rows.length] : null;
     const houseUid = settingsSnap.exists ? settingsSnap.data().house_account_uid : undefined;
+    if (requestId && !reqSnap.exists) {
+      console.error(`Reversal: bank ${caller.bankId} request ${requestId} named by transfer ${transferId} is missing; reversing anyway`);
+    }
+    // The house counter-leg goes last, so the audit entry's target is the member.
+    const ordered = rows.length > 1
+      ? [...rows.filter((r) => r.user_id !== houseUid), ...rows.filter((r) => r.user_id === houseUid)]
+      : rows;
     const names = new Map(acctSnaps.map((s, i) => [rows[i].user_id, s.exists && typeof s.data().displayName === 'string' ? s.data().displayName : '']));
 
     const posted = await postTransfer(txn, db, {
       bankId: caller.bankId,
       transferId: key,
-      legs: rows.map((r) => ({
+      legs: ordered.map((r) => ({
         uid: r.user_id,
         type: 'reversal',
         direction: r.direction === 'credit' ? 'debit' : 'credit',
@@ -149,6 +147,7 @@ async function reverseTransaction(ctx, auth, data) {
       actorUid: caller.uid,
       now: ctx.now(),
       reverses: transferId,
+      requestId: requestId || null,
       skipFundsCheck: true,
       auditAction: 'transaction.reverse',
     });

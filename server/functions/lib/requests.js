@@ -8,17 +8,13 @@ const {
 const { runOperation } = require('./operation');
 const { postTransfer, withdrawalLegs } = require('./ledger');
 const { writeAudit } = require('./audit');
-const { isSafe, broken, logFailure } = require('./errors');
+const { isSafe, broken } = require('./errors');
+const { notify, strip, houseUidFrom } = require('./handlers');
 const { formatCents } = require('./money');
 const { accountRef, requestsCol, settingsRef } = require('./paths');
 
 // Handlers for withdrawal requests. A pending request holds its amount in the
 // owner's held_cents; only approval moves money, and only through postTransfer.
-
-// Pushes go out after the transaction commits, never on a replay, and never fail the call.
-async function notify(send) {
-  try { await send(); } catch (err) { logFailure('Push', err); }
-}
 
 // `where` names the bank, request and account for the server log.
 function readAccount(snap, where) {
@@ -41,8 +37,6 @@ function readRequest(snap, where) {
 const requirePending = (r) => {
   if (r.status !== 'pending') throw new HttpsError('failed-precondition', 'This request has already been decided.');
 };
-
-const strip = ({ replayed, ...rest }) => rest; // eslint-disable-line no-unused-vars
 
 async function createWithdrawalRequest(ctx, auth, data) {
   const caller = requireMember(auth);
@@ -141,8 +135,7 @@ async function approveWithdrawalRequest(ctx, auth, data) {
     const [reqSnap, settingsSnap] = await txn.getAll(reqRef, settingsRef(db, caller.bankId));
     const request = readRequest(reqSnap, `bank ${caller.bankId} request ${requestId}`);
     requirePending(request);
-    const houseUid = settingsSnap.exists ? settingsSnap.data().house_account_uid : undefined;
-    if (typeof houseUid !== 'string' || houseUid === '') throw broken(`bank ${caller.bankId} request ${requestId}: the bank has no house account`);
+    const houseUid = houseUidFrom(settingsSnap, `bank ${caller.bankId} request ${requestId}`);
     const amountCents = request.amount_cents; // only the stored copy is used
     const posted = await postTransfer(txn, db, {
       bankId: caller.bankId,

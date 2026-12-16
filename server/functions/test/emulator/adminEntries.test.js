@@ -365,3 +365,67 @@ test('a failing push does not fail the entry or the reversal', async () => {
   await reverse(d.transferId);
   assert.deepEqual(await balances(), [0, 10000, 5000]);
 });
+
+// Reversal leftovers from Task 5
+
+const legacyRow = (id, uid, direction, type, transferId, extra = {}) => ledgerCol(db, BANK).doc(id).set({
+  timestamp: new Date('2025-01-01T12:00:00Z'),
+  business_date: '2025-01-01',
+  request_id: null,
+  reverses: null,
+  reversed_by: null,
+  created_by: 'manager-1',
+  user_id: uid,
+  amount_cents: 400,
+  direction,
+  transaction_type: type,
+  description: 'Old',
+  transfer_id: transferId,
+  balance_after_cents: 0,
+  ...extra,
+});
+
+test('a transfer with two rows on one account is failed-precondition, not internal', async () => {
+  await legacyRow('dup-a', 'member-1', 'debit', 'withdrawal', 'dup-t');
+  await legacyRow('dup-b', 'member-1', 'credit', 'deposit', 'dup-t');
+  await assert.rejects(reverse('dup-t'), (e) => e.code === 'failed-precondition' && /same account/i.test(e.message));
+  assert.equal(await rowCount(), 2 + 2);
+  assert.deepEqual(await balances(), [0, 10000, 5000]);
+});
+
+test('the audit entry targets the member even when the house row sorts first', async () => {
+  await legacyRow('old-a', 'manager-1', 'credit', 'deposit', 'old-pair'); // house first by id
+  await legacyRow('old-b', 'member-1', 'debit', 'withdrawal', 'old-pair');
+  await accountRef(db, BANK, 'member-1').update({ balance_cents: 9600 });
+  await accountRef(db, BANK, 'manager-1').update({ balance_cents: 400 });
+  push.sent.length = 0;
+  const res = await reverse('old-pair');
+  const [a] = await audits('transaction.reverse');
+  assert.equal(a.target_uid, 'member-1');
+  assert.deepEqual(a.details.legs.map((l) => l.uid), ['member-1', 'manager-1']);
+  assert.deepEqual((await rowsOf(res.transferId)).map((r) => r.user_id), ['member-1', 'manager-1']);
+  assert.deepEqual(await balances(), [0, 10000, 5000]);
+  assert.deepEqual(push.sent.map((p) => p.uid), ['member-1']);
+});
+
+test('a reversal of a request-linked transfer names the request in rows and audit', async () => {
+  const { requestId } = await createWithdrawalRequest(ctx, member(), { key: nextKey(), amountCents: 2500, description: 'Bike' });
+  const { transferId } = await approveWithdrawalRequest(ctx, manager(), { key: nextKey(), requestId });
+  const res = await reverse(transferId, 'Changed mind');
+  assert.ok((await rowsOf(res.transferId)).every((r) => r.request_id === requestId));
+  const [a] = await audits('transaction.reverse');
+  assert.equal(a.details.request_id, requestId);
+});
+
+test('a missing request document does not stop the reversal, and the server logs it', async () => {
+  await legacyRow('gone-a', 'member-1', 'debit', 'withdrawal', 'gone-t', { request_id: 'gone-req' });
+  await legacyRow('gone-b', 'manager-1', 'credit', 'deposit', 'gone-t', { request_id: 'gone-req' });
+  await accountRef(db, BANK, 'member-1').update({ balance_cents: 9600 });
+  await accountRef(db, BANK, 'manager-1').update({ balance_cents: 400 });
+  const res = await reverse('gone-t');
+  assert.deepEqual(await balances(), [0, 10000, 5000]);
+  assert.equal((await requestsCol(db, BANK).doc('gone-req').get()).exists, false);
+  const logged = console.error.mock.calls.map((c) => String(c.arguments[0]));
+  assert.ok(logged.some((m) => m.includes(BANK) && m.includes('gone-req') && m.includes('gone-t')), logged.join('|'));
+  assert.ok(res.transferId);
+});
