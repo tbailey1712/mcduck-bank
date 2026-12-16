@@ -25,17 +25,35 @@ service cloud.firestore {
     }
 
     // Profile fields an owner may change. Not email (statements go there), not balances.
+    // A limit applies only to a field being changed, so an old value that is now over its
+    // limit cannot block an unrelated edit.
+    function profileLimits(changed) {
+      return (!changed.hasAny(['displayName'])
+          || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 100))
+        && (!changed.hasAny(['mobile'])
+          || request.resource.data.get('mobile', null) == null
+          || (request.resource.data.mobile is string && request.resource.data.mobile.size() <= 40))
+        && (!changed.hasAny(['photoURL'])
+          || request.resource.data.get('photoURL', null) == null
+          || (request.resource.data.photoURL is string && request.resource.data.photoURL.size() <= 2048));
+    }
     function onlyProfileFields() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly([
         'displayName', 'mobile', 'preferences', 'updatedAt',
         'notification_preferences', 'notifications', 'photoURL'
-      ]);
+      ]) && profileLimits(changed);
     }
     function validDevice() {
       return request.resource.data.keys().hasOnly(['token', 'platform', 'updated_at'])
         && request.resource.data.get('token', null) is string
         && request.resource.data.token.size() > 0
-        && request.resource.data.token.size() <= 4096;
+        && request.resource.data.token.size() <= 4096
+        && (!('platform' in request.resource.data)
+          || (request.resource.data.platform is string && request.resource.data.platform.size() <= 20))
+        && (!('updated_at' in request.resource.data)
+          || request.resource.data.updated_at is timestamp
+          || request.resource.data.updated_at is number);
     }
 
     match /banks/{bankId} {

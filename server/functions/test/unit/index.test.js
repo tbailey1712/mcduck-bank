@@ -71,3 +71,11 @@ test('the email key is bound to the two statement functions only', () => {
     assert.deepEqual(secrets, NEEDS_SECRET.includes(name) ? ['SENDGRID_API_KEY'] : [], name);
   }
 });
+
+test('a deploy never uploads secrets, tests, logs, dependencies or git data', () => {
+  const firebase = require('../../../firebase.json'); // eslint-disable-line global-require
+  const [codebase] = firebase.functions;
+  for (const pattern of ['.secret.local', '.env.demo-mcduck', 'test/**', '**/*.log', 'node_modules', '.git']) {
+    assert.ok(codebase.ignore.includes(pattern), pattern);
+  }
+});

@@ -2,7 +2,9 @@
 const { test, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const { HttpsError } = require('firebase-functions/v2/https');
-const { runCall, lazyEmailSender, emulatorMessaging } = require('../../lib/wiring');
+const {
+  runCall, lazyEmailSender, emulatorMessaging, inEmulator,
+} = require('../../lib/wiring');
 
 const code = (c) => (e) => e.code === c;
 let logged;
@@ -103,4 +105,16 @@ test('a sender that cannot be built fails the send, and is tried again next time
 
 test('the emulator messaging stand-in fails every send without a network', async () => {
   await assert.rejects(emulatorMessaging.sendEach([{ token: 't' }]), code('messaging/emulator'));
+});
+
+// Emulator mode is only possible where the emulator is: Cloud Run always sets K_CONFIGURATION,
+// so a FUNCTIONS_EMULATOR line that slips into a deployed environment changes nothing.
+
+test('emulator mode: the emulator, deployed, and deployed with FUNCTIONS_EMULATOR=true', () => {
+  assert.equal(inEmulator({ FUNCTIONS_EMULATOR: 'true' }), true);
+  assert.equal(inEmulator({ K_CONFIGURATION: 'createAccount' }), false);
+  assert.equal(inEmulator({ FUNCTIONS_EMULATOR: 'true', K_CONFIGURATION: 'createAccount' }), false);
+  assert.equal(inEmulator({ FUNCTIONS_EMULATOR: 'true', K_CONFIGURATION: '' }), false);
+  assert.equal(inEmulator({}), false);
+  assert.equal(inEmulator({ FUNCTIONS_EMULATOR: 'false' }), false);
 });

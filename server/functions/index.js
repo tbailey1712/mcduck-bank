@@ -11,7 +11,7 @@ const { getFirestore } = require('firebase-admin/firestore');
 const { getAuth } = require('firebase-admin/auth');
 const { getMessaging } = require('firebase-admin/messaging');
 
-const { runCall, lazyEmailSender, emulatorMessaging } = require('./lib/wiring');
+const { runCall, lazyEmailSender, emulatorMessaging, inEmulator } = require('./lib/wiring');
 const { forEachBank } = require('./lib/jobs');
 const { createPusher } = require('./lib/push');
 const { createEmailSender } = require('./lib/email');
@@ -33,7 +33,6 @@ const FROM_EMAIL = defineString('FROM_EMAIL');
 const DEFAULT_BANK_ID = defineString('DEFAULT_BANK_ID');
 
 const BASE = { region: 'us-central1', memory: '256MiB' };
-const emulator = () => process.env.FUNCTIONS_EMULATOR === 'true';
 
 // A new ctx per call. Parameter values are read when used, never at load.
 function makeCtx() {
@@ -42,10 +41,10 @@ function makeCtx() {
   return {
     db,
     auth: getAuth(app),
-    push: createPusher({ db, messaging: emulator() ? emulatorMessaging : getMessaging(app) }),
+    push: createPusher({ db, messaging: inEmulator() ? emulatorMessaging : getMessaging(app) }),
     now: () => new Date(),
     sendEmail: lazyEmailSender({
-      emulator: emulator(),
+      emulator: inEmulator(),
       build: () => createEmailSender({ apiKey: SENDGRID_API_KEY.value(), from: FROM_EMAIL.value() }),
     }),
     get defaultBankId() { return DEFAULT_BANK_ID.value(); },

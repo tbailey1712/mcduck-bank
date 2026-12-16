@@ -5,9 +5,22 @@ const { settingsRef } = require('./paths');
 
 // Helpers shared by requests.js, adminEntries.js and jobs.js.
 
+const PUSH_LIMIT_MS = 5000;
+
 // Pushes go out after the transaction commits, never on a replay, and never fail the call.
-async function notify(send) {
-  try { await send(); } catch (err) { logFailure('Push', err); }
+// A push that has not finished within `limitMs` is given up on (and logged), so a stuck one
+// cannot hold the caller's reply after the money has moved.
+async function notify(send, limitMs = PUSH_LIMIT_MS) {
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), limitMs); });
+  try {
+    const outcome = await Promise.race([Promise.resolve().then(send).then(() => 'done'), timeout]);
+    if (outcome === 'timeout') console.error(`Push did not finish within ${limitMs} ms`);
+  } catch (err) {
+    logFailure('Push', err);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // The stored result without the replay marker.

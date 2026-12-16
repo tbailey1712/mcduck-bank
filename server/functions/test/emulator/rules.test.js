@@ -239,3 +239,54 @@ test('a row with no user_id is readable by managers only', async () => {
   await assertSucceeds(dbFor('manager').doc(`${B}/transactions/orphan`).get());
   await assertFails(dbFor('owner').doc(`${B}/transactions/orphan`).get());
 });
+
+// Limits on what an owner can write. A field is checked only when it changes, so an
+// old value that is now too long never blocks an unrelated edit.
+
+const acct = `${B}/accounts/member-1`;
+const text = (n) => 'x'.repeat(n);
+test('displayName: a string up to 100 characters', async () => {
+  const db = dbFor('owner');
+  await assertSucceeds(db.doc(acct).update({ displayName: text(100) }));
+  await assertFails(db.doc(acct).update({ displayName: text(101) }));
+  await assertFails(db.doc(acct).update({ displayName: 5 }));
+  await assertFails(db.doc(acct).update({ displayName: null }));
+});
+test('mobile: a string or null, up to 40 characters', async () => {
+  const db = dbFor('owner');
+  await assertSucceeds(db.doc(acct).update({ mobile: text(40) }));
+  await assertSucceeds(db.doc(acct).update({ mobile: null }));
+  await assertFails(db.doc(acct).update({ mobile: text(41) }));
+  await assertFails(db.doc(acct).update({ mobile: 5551234 }));
+});
+test('photoURL: a string or null, up to 2048 characters', async () => {
+  const db = dbFor('owner');
+  await assertSucceeds(db.doc(acct).update({ photoURL: text(2048) }));
+  await assertSucceeds(db.doc(acct).update({ photoURL: null }));
+  await assertFails(db.doc(acct).update({ photoURL: text(2049) }));
+  await assertFails(db.doc(acct).update({ photoURL: 5 }));
+});
+test('a value already over its limit does not block an edit to another field', async () => {
+  await seed((db) => db.doc(`${B}/accounts/member-1`).update({ displayName: text(500), mobile: text(500), photoURL: text(5000) }));
+  const db = dbFor('owner');
+  await assertSucceeds(db.doc(acct).update({ preferences: { theme: 'light' } }));
+  await assertSucceeds(db.doc(acct).update({ displayName: text(500), updatedAt: 2 })); // unchanged, so not checked
+  await assertFails(db.doc(acct).update({ displayName: text(501) })); // changed, so checked
+  await seed((d) => d.doc(acct).update({ displayName: 'member-1', mobile: null, photoURL: null }));
+});
+test('device platform: a string up to 20 characters', async () => {
+  const db = dbFor('owner');
+  await assertSucceeds(db.doc(device(fresh('dev'))).set({ token: 'abc', platform: text(20) }));
+  await assertFails(db.doc(device(fresh('dev'))).set({ token: 'abc', platform: text(21) }));
+  await assertFails(db.doc(device(fresh('dev'))).set({ token: 'abc', platform: 5 }));
+  await assertFails(db.doc(device(fresh('dev'))).set({ token: 'abc', platform: null }));
+});
+test('device updated_at: a timestamp or a number', async () => {
+  const db = dbFor('owner');
+  const { Timestamp } = require('firebase/firestore'); // eslint-disable-line global-require
+  await assertSucceeds(db.doc(device(fresh('dev'))).set({ token: 'abc', updated_at: Timestamp.now() }));
+  await assertSucceeds(db.doc(device(fresh('dev'))).set({ token: 'abc', updated_at: 12345 }));
+  await assertFails(db.doc(device(fresh('dev'))).set({ token: 'abc', updated_at: 'yesterday' }));
+  await assertFails(db.doc(device(fresh('dev'))).set({ token: 'abc', updated_at: true }));
+  await assertFails(db.doc(device(fresh('dev'))).set({ token: 'abc', updated_at: null }));
+});

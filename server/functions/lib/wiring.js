@@ -58,4 +58,12 @@ const emulatorMessaging = {
   sendEach: async () => { throw Object.assign(new Error('Push is not sent from the emulator'), { code: 'messaging/emulator' }); },
 };
 
-module.exports = { runCall, lazyEmailSender, emulatorMessaging };
+// Emulator mode swaps in stand-ins that drop every email and push, so it must be impossible
+// in a deployed function. Cloud Run always sets K_CONFIGURATION (and firebase-tools reserves
+// it); the emulator does not. A stray FUNCTIONS_EMULATOR line in a deployed environment
+// therefore changes nothing.
+const inEmulator = (env = process.env) => env.FUNCTIONS_EMULATOR === 'true' && env.K_CONFIGURATION === undefined;
+
+module.exports = {
+  runCall, lazyEmailSender, emulatorMessaging, inEmulator,
+};

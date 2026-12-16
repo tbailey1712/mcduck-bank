@@ -1,6 +1,7 @@
 'use strict';
 // The real callables, behind the Functions emulator, driven by the Firebase client SDK
 // the way the Swift app will drive them. rateCheck is never invoked: it would reach the real Fed site.
+const fs = require('node:fs');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { initializeApp, deleteApp } = require('firebase/app');
@@ -15,6 +16,10 @@ const {
   adminDb, adminAuth, resetDb, resetAuth, seedBank,
 } = require('../helpers');
 
+if (process.env.E2E_ISOLATED !== '1' || !process.env.E2E_LOG) {
+  throw new Error('Run this through "npm run test:e2e": it isolates the run from any real login.');
+}
+
 setLogLevel('silent'); // denied reads are expected here; the SDK would log each one
 
 const BANK = 'bank-1'; // DEFAULT_BANK_ID in .env.demo-mcduck
@@ -23,6 +28,17 @@ const hostPort = (name, fallback) => {
   const [host, port] = (process.env[name] || fallback).split(':');
   return [host, Number(port)];
 };
+
+// What the emulators have printed so far (the runner copies every line here).
+const emulatorLog = () => fs.readFileSync(process.env.E2E_LOG, 'utf8');
+async function logShows(from, pattern, ms = 5000) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (pattern.test(emulatorLog().slice(from))) return true;
+    await new Promise((r) => setTimeout(r, 50)); // eslint-disable-line no-await-in-loop
+  }
+  return false;
+}
 
 const apps = [];
 let keyCount = 0;
@@ -139,10 +155,13 @@ test('createAccount then token refresh gives access', async () => {
 test('a push failure in the emulator does not fail the call', async () => {
   const uid = member.uid();
   await setDoc(doc(member.db, `${accountPath(uid)}/devices/phone-1`), { token: 'fake-token-for-test', platform: 'ios', updated_at: 1 });
+  const from = emulatorLog().length;
   const res = await manager.call('adminCreateTransaction', {
     key: key(), uid, type: 'deposit', amountCents: 100, description: 'Bonus',
   });
   assert.ok(res);
+  // The push was attempted (and failed in the stand-in), not skipped.
+  assert.ok(await logShows(from, /Push: send failed: messaging\/emulator/), 'no push attempt in the emulator log');
   await waitFor(member.db, accountPath(uid), (a) => a.balance_cents === 7600);
   assert.equal((await adminDb().doc(`${accountPath(uid)}/devices/phone-1`).get()).exists, true);
 });
@@ -151,4 +170,62 @@ test('statements in the emulator send no email and still count as sent', async (
   const res = await manager.call('sendStatements', { key: key() });
   assert.deepEqual(res.failed, []);
   assert.equal(res.sent, 3); // manager, member and newcomer all have an address
+});
+
+test('the other seven callables each work once through the wire', async () => {
+  const uid = member.uid();
+  const codeOf = async (promise) => { try { await promise; } catch (err) { return err.code; } return 'no error'; };
+
+  // cancel and reject
+  const a = await member.call('createWithdrawalRequest', { key: key(), amountCents: 500, description: 'Cancel me' });
+  assert.deepEqual(await member.call('cancelWithdrawalRequest', { key: key(), requestId: a.requestId }), { requestId: a.requestId, status: 'cancelled' });
+  const b = await member.call('createWithdrawalRequest', { key: key(), amountCents: 500, description: 'Reject me' });
+  assert.deepEqual(
+    await manager.call('rejectWithdrawalRequest', { key: key(), requestId: b.requestId, reason: 'Not now' }),
+    { requestId: b.requestId, status: 'rejected' },
+  );
+  const held = (await adminDb().doc(accountPath(uid)).get()).data();
+  assert.equal(held.held_cents, 0);
+
+  // reverse
+  const entry = await manager.call('adminCreateTransaction', {
+    key: key(), uid, type: 'deposit', amountCents: 300, description: 'Oops',
+  });
+  const before = (await adminDb().doc(accountPath(uid)).get()).data().balance_cents;
+  const reversed = await manager.call('reverseTransaction', { key: key(), transferId: entry.transferId, reason: 'Entered by mistake' });
+  assert.ok(reversed.transferId);
+  assert.equal((await adminDb().doc(accountPath(uid)).get()).data().balance_cents, before - 300);
+
+  // bank settings and rate changes
+  const proposed = await manager.call('updateBankSettings', { key: key(), premiumPercent: -1 });
+  assert.ok(proposed.rateChangeId);
+  await manager.call('approveRateChange', { key: key(), rateChangeId: proposed.rateChangeId });
+  let bank = (await adminDb().doc(`banks/${BANK}`).get()).data();
+  assert.equal(bank.interest_premium_percent, -1);
+  assert.equal(bank.interest_rate_annual_percent, 3.14);
+  const second = await manager.call('updateBankSettings', { key: key(), premiumPercent: -1.5, allowNewUsers: false });
+  await manager.call('rejectRateChange', { key: key(), rateChangeId: second.rateChangeId });
+  bank = (await adminDb().doc(`banks/${BANK}`).get()).data();
+  assert.equal(bank.interest_premium_percent, -1);
+  assert.equal(bank.allow_new_users, false);
+  assert.equal((await adminDb().doc(`banks/${BANK}/rate_changes/${second.rateChangeId}`).get()).data().status, 'rejected');
+
+  // promotion
+  const promotee = await signUp('promotee', 'promotee@example.com');
+  assert.equal(await codeOf(promotee.call('createAccount', {})), 'functions/failed-precondition'); // registration is closed now
+  assert.equal(await codeOf(manager.call('setupAdmin', { key: key(), uid: 'nobody-here' })), 'functions/not-found');
+  await manager.call('updateBankSettings', { key: key(), allowNewUsers: true });
+  await promotee.call('createAccount', {});
+  assert.deepEqual(await manager.call('setupAdmin', { key: key(), uid: promotee.uid() }), { uid: promotee.uid(), role: 'manager' });
+  assert.deepEqual((await adminAuth().getUser(promotee.uid())).customClaims, { bank_id: BANK, role: 'manager' });
+});
+
+test('the run was isolated and the emulators reported no contact with a real service', () => {
+  assert.equal(process.env.FIREBASE_TOKEN, undefined);
+  assert.match(process.env.XDG_CONFIG_HOME, /mcduck-e2e-/);
+  assert.match(process.env.CLOUDSDK_CONFIG, /mcduck-e2e-/);
+  assert.equal(fs.existsSync(process.env.GOOGLE_APPLICATION_CREDENTIALS), false);
+  const log = emulatorLog();
+  assert.doesNotMatch(log, /Google API requested/);
+  assert.doesNotMatch(log, /Application Default Credentials detected/);
 });
