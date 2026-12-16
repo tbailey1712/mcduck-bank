@@ -79,6 +79,7 @@ async function postTransfer(txn, db, {
     throw new HttpsError('invalid-argument', 'The date must be a real date, not in the future.');
   }
 
+  const where = `bank ${bankId}${requestId ? ` request ${requestId}` : ''} transfer ${transferId}`;
   const refs = checked.map((leg) => accountRef(db, bankId, leg.uid));
   const snaps = await txn.getAll(...refs);
 
@@ -86,13 +87,13 @@ async function postTransfer(txn, db, {
   const plan = checked.map((leg, i) => {
     if (!snaps[i].exists) throw new HttpsError('not-found', 'Account not found.');
     const { balance_cents: balance, held_cents: held } = snaps[i].data();
-    if (!isSafe(balance) || !isSafe(held)) throw broken(`bank ${bankId} transfer ${transferId}: stored balance or hold for ${leg.uid} is not a whole number of cents`);
-    if (held < 0) throw broken(`bank ${bankId} transfer ${transferId}: stored hold for ${leg.uid} is negative`);
+    if (!isSafe(balance) || !isSafe(held)) throw broken(`${where}: stored balance or hold for ${leg.uid} is not a whole number of cents`);
+    if (held < 0) throw broken(`${where}: stored hold for ${leg.uid} is negative`);
     const release = releaseHold && releaseHold.uid === leg.uid ? releaseHold.cents : 0;
-    if (release > held) throw broken(`bank ${bankId} transfer ${transferId}: cannot release ${release} of ${held} held for ${leg.uid}`);
+    if (release > held) throw broken(`${where}: cannot release ${release} of ${held} held for ${leg.uid}`);
     const heldAfter = held - release;
     const balanceAfter = leg.direction === 'credit' ? balance + leg.amountCents : balance - leg.amountCents;
-    if (!isSafe(balanceAfter)) throw broken(`bank ${bankId} transfer ${transferId}: balance for ${leg.uid} would leave the safe range`);
+    if (!isSafe(balanceAfter)) throw broken(`${where}: balance for ${leg.uid} would leave the safe range`);
     if (leg.direction === 'debit' && !skipFundsCheck && leg.amountCents > balance - heldAfter) {
       throw new HttpsError('failed-precondition', 'Not enough available balance.');
     }

@@ -230,7 +230,10 @@ test('approve is refused when a reversal left too little', async () => {
 test('approve refuses a hold smaller than the request or a missing house setting', async () => {
   const { requestId } = await create(2500);
   await accountRef(db, BANK, 'member-1').update({ held_cents: 100 });
+  logged.length = 0;
   await assert.rejects(approve(requestId), code('internal'));
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], new RegExp(`bank bank-1 request ${requestId} transfer .*: cannot release 2500 of 100`));
   await accountRef(db, BANK, 'member-1').update({ held_cents: 2500 });
   await settingsRef(db, BANK).set({ manager_uids: ['manager-1'] });
   await assert.rejects(approve(requestId), code('internal'));
