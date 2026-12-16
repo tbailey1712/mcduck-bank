@@ -257,6 +257,7 @@ test('rejection changes nothing on the bank document', async () => {
   assert.deepEqual([rc.status, rc.decided_by], ['rejected', 'manager-1']);
   const [audit] = await audits('rate_change.reject');
   assert.deepEqual([audit.actor_uid, audit.ref_id], ['manager-1', id]);
+  assert.deepEqual(audit.details, { benchmark_percent: 4.39, premium_percent: -2.14, proposed_rate_percent: 2.25 });
   assert.equal(push.sent.length, 0);
   await assert.rejects(approve(id), code('failed-precondition'));
   await assert.rejects(reject(id), code('failed-precondition'));
@@ -324,6 +325,15 @@ test('a premium that gives the rate and premium in force proposes nothing and cl
   assert.deepEqual(await settings({ premiumPercent: -2.14 }), {}); // pending benchmark 4.64 - 2.14 = 2.5, in force
   assert.equal((await changes()).find((c) => c.id === next).status, 'superseded');
   assert.equal((await pending()).length, 0);
+  assert.equal(push.sent.length, 0);
+});
+
+test('the premium already in a pending proposal leaves that proposal pending, with no push', async () => {
+  const id = await propose(4.39); // 4.39 / -2.14 -> 2.25, while -2.14 is in force
+  push.sent.length = 0;
+  assert.deepEqual(await settings({ premiumPercent: -2.14 }), { rateChangeId: id });
+  assert.deepEqual((await pending()).map((c) => c.id), [id]);
+  assert.equal((await changes()).length, 1);
   assert.equal(push.sent.length, 0);
 });
 
@@ -430,6 +440,7 @@ test('a malformed pending proposal fails the check, can be rejected, and cannot 
   assert.equal((await check()).outcome, 'failed');
   await assert.rejects(approve(id), code('internal'));
   assert.deepEqual(await reject(id), { rateChangeId: id, status: 'rejected' });
+  assert.equal((await audits('rate_change.reject'))[0].details, null);
   assert.equal((await check()).outcome, 'proposed');
 });
 

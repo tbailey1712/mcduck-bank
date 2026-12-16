@@ -99,7 +99,8 @@ function requireRates(state, where) {
   }
 }
 
-function readChange(snap, where) {
+// The stored figures of a proposal as bp, or null when any of them is unusable.
+function parseChange(snap) {
   const c = snap.data();
   const out = {
     id: snap.id,
@@ -109,7 +110,13 @@ function readChange(snap, where) {
     proposedBp: toBp(c.proposed_rate_percent),
     currentBp: toBp(c.current_rate_percent),
   };
-  if ([out.benchmarkBp, out.premiumBp, out.proposedBp, out.currentBp].includes(null) || out.proposedBp < 0 || out.benchmarkBp < 0) {
+  if ([out.benchmarkBp, out.premiumBp, out.proposedBp, out.currentBp].includes(null) || out.proposedBp < 0 || out.benchmarkBp < 0) return null;
+  return out;
+}
+
+function readChange(snap, where) {
+  const out = parseChange(snap);
+  if (!out) {
     console.error(`Rates: ${where} rate change ${snap.id} is malformed`);
     throw new HttpsError('internal', 'The server could not complete this request.');
   }
@@ -241,14 +248,15 @@ async function runRateCheck(ctx, bankId) {
 }
 
 // Loads the stored proposal, which must still be pending. Only this copy is ever
-// used. A rejection does not need its figures, so a malformed proposal can be cleared.
+// used. A rejection does not need its figures, so a malformed proposal can be cleared
+// (its `change` is then null).
 async function readPending(txn, db, bankId, rateChangeId, where, { parse }) {
   const ref = rateChangesCol(db, bankId).doc(rateChangeId);
   const [snap, bankSnap, settingsSnap] = await txn.getAll(ref, bankRef(db, bankId), settingsRef(db, bankId));
   if (!snap.exists) throw new HttpsError('not-found', 'Rate change not found.');
   if (snap.data().status !== 'pending') throw new HttpsError('failed-precondition', 'This rate change has already been decided or replaced.');
   return {
-    ref, change: parse ? readChange(snap, where) : null, bank: parse ? readBank(bankSnap) : null, settingsSnap,
+    ref, change: parse ? readChange(snap, where) : parseChange(snap), bank: parse ? readBank(bankSnap) : null, settingsSnap,
   };
 }
 
@@ -312,13 +320,13 @@ async function rejectRateChange(ctx, auth, data) {
   const result = await runOperation(db, {
     bankId: caller.bankId, key, action: 'rejectRateChange', actorUid: caller.uid, input: { rate_change_id: rateChangeId },
   }, async (txn) => {
-    const { ref, settingsSnap } = await readPending(
+    const { ref, change, settingsSnap } = await readPending(
       txn, db, caller.bankId, rateChangeId, `bank ${caller.bankId} rejection ${key}`, { parse: false },
     );
     txn.update(ref, { status: 'rejected', decided_by: caller.uid, decided_at: Timestamp.fromDate(ctx.now()) });
     clearPointer(txn, db, caller.bankId, settingsSnap, rateChangeId);
     writeAudit(txn, db, caller.bankId, {
-      action: 'rate_change.reject', actorUid: caller.uid, refId: rateChangeId, details: null,
+      action: 'rate_change.reject', actorUid: caller.uid, refId: rateChangeId, details: change ? asPercents(change) : null,
     });
     return { rateChangeId, status: 'rejected' };
   });
