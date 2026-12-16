@@ -77,7 +77,7 @@ test('requiredText trims and refuses empty or non-strings', () => {
 test('requireId accepts safe ids and refuses anything that could form a path', () => {
   assert.equal(requireId('request-1_A'), 'request-1_A');
   assert.equal(requireId('a'.repeat(128)).length, 128);
-  for (const v of [undefined, null, 5, '', 'a/b', '..', '.', 'a'.repeat(129), 'a b']) {
+  for (const v of [undefined, null, 5, '', 'a/b', '..', '.', 'a'.repeat(129), 'a b', '__name__', '__a__', '____']) {
     assert.throws(() => requireId(v), code('invalid-argument'), String(v));
   }
 });

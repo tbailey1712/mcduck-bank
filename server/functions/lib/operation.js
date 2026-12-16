@@ -13,7 +13,13 @@ function assertJsonSafe(value, where, path = '') {
     return;
   }
   if (Array.isArray(value)) {
-    value.forEach((v, i) => assertJsonSafe(v, where, `${path}[${i}]`));
+    for (let i = 0; i < value.length; i += 1) {
+      const at = `${path}[${i}]`;
+      if (!(i in value)) throw bad(`array hole at ${at}`);
+      // Firestore cannot store an array directly inside an array.
+      if (Array.isArray(value[i])) throw new TypeError(`${where} is not JSON-safe at ${at}: array inside an array`);
+      assertJsonSafe(value[i], where, at);
+    }
     return;
   }
   if (typeof value === 'object') {
@@ -33,12 +39,15 @@ function canonical(value) {
   return JSON.stringify(value);
 }
 
-// Runs work(txn) at most once per (bank, key). A replay returns the stored
-// result with replayed: true and never calls work. work must do its reads
+// Commits the writes of work(txn) at most once per (bank, key). A replay returns
+// the stored result with replayed: true and never calls work. Firestore may run
+// work several times on contention, so it must have no effects outside txn:
+// pushes and emails belong after runOperation returns. work must do its reads
 // before its writes and return a JSON-safe object.
 async function runOperation(db, { bankId, key, action, actorUid, input }, work) {
   assertJsonSafe(input, 'input');
   const wanted = canonical(input);
+  const stored = JSON.parse(JSON.stringify(input)); // work may change `input`
   const ref = operationRef(db, bankId, key);
 
   return db.runTransaction(async (txn) => {
@@ -57,7 +66,7 @@ async function runOperation(db, { bankId, key, action, actorUid, input }, work) 
     assertJsonSafe(result, 'result');
     if ('replayed' in result) throw new TypeError('result may not use the key "replayed"');
     txn.create(ref, {
-      action, actor_uid: actorUid, input, result, created_at: FieldValue.serverTimestamp(),
+      action, actor_uid: actorUid, input: stored, result, created_at: FieldValue.serverTimestamp(),
     });
     return { ...result, replayed: false };
   });

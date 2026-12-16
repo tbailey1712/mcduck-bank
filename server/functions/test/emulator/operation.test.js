@@ -111,6 +111,41 @@ test('a non-object result is refused', async () => {
   await assert.rejects(runOperation(db, base, async () => 5), TypeError);
 });
 
+test('guards on the shape of the result', async () => {
+  const db = adminDb();
+  for (const result of [null, [1], [], 'x']) {
+    await assert.rejects(runOperation(db, base, async () => result), /work must return an object/);
+  }
+  await assert.rejects(runOperation(db, base, async () => ({ replayed: false })), /replayed/);
+  await assert.rejects(runOperation(db, base, async () => ({ replayed: undefined })), TypeError);
+  assert.equal((await operationRef(db, 'bank-1', KEY).get()).exists, false);
+});
+
+test('array holes are refused in input and result', async () => {
+  const db = adminDb();
+  // eslint-disable-next-line no-sparse-arrays
+  const holey = [1, , 3];
+  await assert.rejects(runOperation(db, { ...base, input: { list: holey } }, async () => ({})), /list\[1\]/);
+  await assert.rejects(runOperation(db, base, async () => ({ list: new Array(2) })), /result is not JSON-safe/);
+});
+
+test('an array directly inside an array is refused, naming the path', async () => {
+  const db = adminDb();
+  await assert.rejects(runOperation(db, { ...base, input: { grid: [[1], [2]] } }, async () => ({})), /input.*\.grid\[0\]/);
+  await assert.rejects(runOperation(db, base, async () => ({ a: [1, [2]] })), /result.*\.a\[1\]/);
+  assert.equal((await runOperation(db, base, async () => ({ a: [{ b: [1] }] }))).replayed, false);
+});
+
+test('work that changes its input does not break a correct retry', async () => {
+  const db = adminDb();
+  const input = { amount_cents: 100, note: 'x' };
+  await runOperation(db, { ...base, input }, async () => { input.amount_cents = 999; return { ok: true }; });
+  const stored = (await operationRef(db, 'bank-1', KEY).get()).data().input;
+  assert.deepEqual(stored, { amount_cents: 100, note: 'x' });
+  const again = await runOperation(db, base, async () => ({ ok: false }));
+  assert.deepEqual(again, { ok: true, replayed: true });
+});
+
 test('writeAudit commits with the operation and rolls back with it', async () => {
   const db = adminDb();
   const entry = { action: 'test', actorUid: 'member-1', targetUid: 'member-2', refId: 'ref-1', details: { amount_cents: 100 } };

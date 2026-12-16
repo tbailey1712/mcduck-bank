@@ -55,9 +55,11 @@ function requiredText(value, max = 500) {
   return text;
 }
 
-// For request, transfer, rate-change and user IDs from a caller; can never form another path.
+// For request, transfer, rate-change and user IDs from a caller; can never form another path
+// or a reserved Firestore id.
 function requireId(value) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value)
+    || /^__.*__$/.test(value)) { // Firestore reserves ids like __name__
     throw new HttpsError('invalid-argument', 'Invalid id.');
   }
   return value;
