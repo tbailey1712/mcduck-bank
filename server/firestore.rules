@@ -1,8 +1,84 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if false;
+
+    // Membership and role come from the two claims the server sets on a sign-in.
+    // Nothing here passes `resource` as a parameter: that breaks list queries.
+    function signedIn() {
+      return request.auth != null;
     }
+    function inBank(bankId) {
+      return signedIn()
+        && request.auth.token.get('bank_id', null) == bankId
+        && request.auth.token.get('role', null) in ['member', 'manager'];
+    }
+    function isManager(bankId) {
+      return inBank(bankId) && request.auth.token.role == 'manager';
+    }
+    // The uid in the path.
+    function isUser(bankId, uid) {
+      return inBank(bankId) && request.auth.uid == uid;
+    }
+    // The user_id on the document being read.
+    function ownsRow(bankId) {
+      return inBank(bankId) && resource.data.get('user_id', null) == request.auth.uid;
+    }
+
+    // Profile fields an owner may change. Not email (statements go there), not balances.
+    function onlyProfileFields() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        'displayName', 'mobile', 'preferences', 'updatedAt',
+        'notification_preferences', 'notifications', 'photoURL'
+      ]);
+    }
+    function validDevice() {
+      return request.resource.data.keys().hasOnly(['token', 'platform', 'updated_at'])
+        && request.resource.data.get('token', null) is string
+        && request.resource.data.token.size() > 0
+        && request.resource.data.token.size() <= 4096;
+    }
+
+    match /banks/{bankId} {
+      allow read: if inBank(bankId);
+
+      match /private/settings {
+        allow read: if isManager(bankId);
+      }
+
+      match /accounts/{uid} {
+        allow get: if isUser(bankId, uid) || isManager(bankId);
+        allow list: if isManager(bankId);
+        allow update: if isUser(bankId, uid) && onlyProfileFields();
+
+        match /devices/{deviceId} {
+          allow read: if isUser(bankId, uid);
+          allow create, update: if isUser(bankId, uid) && validDevice();
+          allow delete: if isUser(bankId, uid);
+        }
+      }
+
+      match /transactions/{id} {
+        allow read: if isManager(bankId) || ownsRow(bankId);
+      }
+      match /withdrawal_tasks/{id} {
+        allow read: if isManager(bankId) || ownsRow(bankId);
+      }
+      match /rate_changes/{id} {
+        allow read: if inBank(bankId);
+      }
+      match /audit_logs/{id} {
+        allow read: if isManager(bankId);
+      }
+      match /job_logs/{id} {
+        allow read: if isManager(bankId);
+      }
+      // operations: server only; no rule, so denied.
+    }
+
+    match /users/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Everything else, including collection-group queries, is denied by default.
   }
 }
