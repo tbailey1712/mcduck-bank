@@ -8,6 +8,9 @@ const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 const { getAuth } = require('firebase-admin/auth');
 const { initializeTestEnvironment } = require('@firebase/rules-unit-testing');
 
+const { assertCents } = require('../lib/money');
+const { businessDateOf } = require('../lib/dates');
+
 const PROJECT_ID = 'demo-mcduck';
 
 function requireHost(name) {
@@ -55,7 +58,8 @@ async function rulesEnv() {
 }
 
 // Writes a bank, its private settings, accounts, and an opening deposit row for
-// every non-zero balance so balances reconcile with the ledger.
+// every non-zero balance (a debit withdrawal row for a negative one) so
+// balances reconcile with the ledger.
 async function seedBank(
   db,
   {
@@ -68,11 +72,10 @@ async function seedBank(
   } = {},
 ) {
   requireHost('FIRESTORE_EMULATOR_HOST');
+  for (const cents of Object.values(accounts)) assertCents(cents);
   const bank = db.collection('banks').doc(bankId);
   const now = Timestamp.now();
-  const businessDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(
-    now.toDate(),
-  );
+  const businessDate = businessDateOf(now.toDate());
   await bank.set({
     name: 'Test Bank',
     allow_new_users: true,
@@ -95,9 +98,9 @@ async function seedBank(
       const id = `opening-${uid}`;
       await bank.collection('transactions').doc(id).set({
         user_id: uid,
-        amount_cents: cents,
-        direction: 'credit',
-        transaction_type: 'deposit',
+        amount_cents: Math.abs(cents),
+        direction: cents > 0 ? 'credit' : 'debit',
+        transaction_type: cents > 0 ? 'deposit' : 'withdrawal',
         description: 'Opening balance',
         timestamp: now,
         business_date: businessDate,

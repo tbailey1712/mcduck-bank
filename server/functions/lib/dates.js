@@ -12,6 +12,9 @@ const fmt = new Intl.DateTimeFormat('en-US', {
 });
 
 function centralParts(date) {
+  if (!(date instanceof Date) || !Number.isFinite(date.getTime())) {
+    throw new TypeError('Expected a valid Date');
+  }
   const p = {};
   for (const { type, value } of fmt.formatToParts(date)) p[type] = value;
   return { year: Number(p.year), month: Number(p.month), day: Number(p.day), hour: Number(p.hour) };
@@ -44,6 +47,10 @@ function centralMonthStart(year, month) {
 
 // The Central-time calendar month as a half-open range: [start, end).
 function monthRange(year, month) {
+  if (!Number.isInteger(year)) throw new RangeError(`year must be an integer, got ${year}`);
+  if (!Number.isInteger(month) || month < 1 || month > 12) {
+    throw new RangeError(`month must be an integer from 1 to 12, got ${month}`);
+  }
   return { start: centralMonthStart(year, month), end: centralMonthStart(year, month + 1) };
 }
 
@@ -54,13 +61,14 @@ function previousMonth(now) {
 
 // A real calendar date, not later than today in Central time.
 function isValidBusinessDate(text, now) {
+  const today = businessDateOf(now);
   if (typeof text !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
   const [y, m, d] = text.split('-').map(Number);
   const check = new Date(Date.UTC(y, m - 1, d));
   if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) {
     return false;
   }
-  return text <= businessDateOf(now);
+  return text <= today;
 }
 
 module.exports = { businessDateOf, isValidBusinessDate, monthKey, monthRange, previousMonth };

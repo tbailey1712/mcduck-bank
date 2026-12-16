@@ -40,3 +40,20 @@ test('isValidBusinessDate', () => {
   assert.equal(isValidBusinessDate('2026-2-3', now), false);
   assert.equal(isValidBusinessDate(20261216, now), false);
 });
+
+test('date functions reject anything but a valid Date', () => {
+  const bad = [{ seconds: 1797400000, nanoseconds: 0, toDate() {} }, null, undefined, new Date('nope'), '2026-12-16', 1797400000000];
+  for (const b of bad) {
+    assert.throws(() => businessDateOf(b), TypeError);
+    assert.throws(() => monthKey(b), TypeError);
+    assert.throws(() => previousMonth(b), TypeError);
+    assert.throws(() => isValidBusinessDate('2026-12-16', b), TypeError);
+  }
+});
+
+test('monthRange rejects a bad year or month', () => {
+  for (const m of [0, 13, 1.5, '12', NaN, undefined]) {
+    assert.throws(() => monthRange(2026, m), /month/);
+  }
+  assert.throws(() => monthRange(2026.5, 1), /year/);
+});

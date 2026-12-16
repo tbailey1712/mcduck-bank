@@ -38,3 +38,12 @@ test('assertCents accepts safe integers only', () => {
     assert.throws(() => assertCents(bad));
   }
 });
+
+test('dollarsToCents result must be a safe integer', () => {
+  assert.throws(() => dollarsToCents(1e14));
+});
+
+test('monthlyInterestCents rejects a negative rate', () => {
+  assert.throws(() => monthlyInterestCents(100, -1), RangeError);
+  assert.equal(monthlyInterestCents(100000, 0), 0);
+});
