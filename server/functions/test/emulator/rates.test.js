@@ -68,7 +68,7 @@ test('proposes benchmark plus premium to two decimals', async () => {
     to: 'managers',
     msg: {
       title: 'Rate change to approve',
-      body: '2.00% to 2.25%. Fed rate 4.39%, premium -2.14%.',
+      body: '2.00% to 2.25%. Fed rate 4.39%, Fed funds premium -2.14%.',
       data: { type: 'rate_change_proposed', rate_change_id: rc.id },
     },
   }]);
@@ -80,7 +80,7 @@ test('the job tells the managers and logs the check', async () => {
   ctx.fetch = fed(4.39);
   await forEachBank(ctx, 'rate_check', (bankId) => runRateCheck(ctx, bankId));
   assert.deepEqual(push.sent.map((p) => [p.kind, p.msg.title, p.msg.body]), [
-    ['toManagers', 'Rate change to approve', '2.00% to 2.25%. Fed rate 4.39%, premium -2.14%.'],
+    ['toManagers', 'Rate change to approve', '2.00% to 2.25%. Fed rate 4.39%, Fed funds premium -2.14%.'],
   ]);
   const [log] = (await jobLogsCol(db, BANK).get()).docs.map((d) => d.data());
   assert.deepEqual([log.job, log.status, log.result.outcome], ['rate_check', 'ok', 'proposed']);
@@ -101,7 +101,7 @@ test('a proposal never goes below zero', async () => {
   assert.equal(res.outcome, 'proposed');
   assert.equal(rc.proposed_rate_percent, 0);
   assert.equal(rc.premium_percent, -2.14);
-  assert.match(res.messages[0].msg.body, /^2\.00% to 0\.00%\. Fed rate 1\.00%, premium -2\.14%\.$/);
+  assert.match(res.messages[0].msg.body, /^2\.00% to 0\.00%\. Fed rate 1\.00%, Fed funds premium -2\.14%\.$/);
   // Already at zero and still below it: nothing to propose.
   await rejectRateChange(ctx, manager(), { key: nextKey(), rateChangeId: rc.id });
   await bankRef(db, BANK).update({ interest_rate_annual_percent: 0 });
@@ -302,7 +302,7 @@ test('a premium change creates a proposal and leaves the bank document alone', a
     ['pending', 4.14, -1.14, 3, 2, 'manager-1'],
   );
   assert.deepEqual(push.sent.map((p) => [p.kind, p.msg.title, p.msg.body]), [
-    ['toManagers', 'Rate change to approve', '2.00% to 3.00%. Fed rate 4.14%, premium -1.14%.'],
+    ['toManagers', 'Rate change to approve', '2.00% to 3.00%. Fed rate 4.14%, Fed funds premium -1.14%.'],
   ]);
   assert.equal((await audits('rate_change.propose')).length, 1);
   await approve(rc.id);
@@ -319,7 +319,7 @@ test('a premium change after a rejected proposal uses the newest Fed figure the 
   const [rc] = (await pending());
   assert.equal(rc.id, res.rateChangeId);
   assert.deepEqual([rc.benchmark_percent, rc.premium_percent, rc.proposed_rate_percent], [4.39, -2.39, 2]);
-  assert.equal(push.sent.at(-1).msg.body, '2.00% to 2.00%. Fed rate 4.39%, premium -2.39%.');
+  assert.equal(push.sent.at(-1).msg.body, '2.00% to 2.00%. Fed rate 4.39%, Fed funds premium -2.39%.');
 });
 
 test('every successful check stores the figure and its date, even when nothing is proposed', async () => {

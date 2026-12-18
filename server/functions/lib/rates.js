@@ -199,7 +199,7 @@ function writeProposal(txn, ctx, bankId, actor, state, { benchmarkBp, premiumBp 
       to: 'managers',
       msg: {
         title: 'Rate change to approve',
-        body: `${pct(state.rateBp)}% to ${pct(proposedBp)}%. Fed rate ${pct(benchmarkBp)}%, premium ${pct(premiumBp)}%.`,
+        body: `${pct(state.rateBp)}% to ${pct(proposedBp)}%. Fed rate ${pct(benchmarkBp)}%, Fed funds premium ${pct(premiumBp)}%.`,
         data: { type: 'rate_change_proposed', rate_change_id: ref.id },
       },
     },
@@ -357,7 +357,7 @@ async function rejectRateChange(ctx, auth, data) {
 function requirePremiumBp(value) {
   const bp = toBp(value);
   if (bp === null || Math.abs(bp) > MAX_PREMIUM_BP) {
-    throw new HttpsError('invalid-argument', 'The premium must be a number from -20 to 20 with at most two decimals.');
+    throw new HttpsError('invalid-argument', 'The Fed funds premium must be a number from -20 to 20 with at most two decimals.');
   }
   return bp;
 }
@@ -377,7 +377,7 @@ async function updateBankSettings(ctx, auth, data) {
     if (typeof data.allowNewUsers !== 'boolean') throw new HttpsError('invalid-argument', 'Registration must be on or off.');
     input.allow_new_users = data.allowNewUsers;
   }
-  if (Object.keys(input).length === 0) throw new HttpsError('invalid-argument', 'Give a premium or a registration setting.');
+  if (Object.keys(input).length === 0) throw new HttpsError('invalid-argument', 'Give a Fed funds premium or a registration setting.');
   const { db } = ctx;
   let message = null;
 

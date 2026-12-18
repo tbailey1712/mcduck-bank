@@ -25,7 +25,7 @@ function renderReport(r) {
   const s = r.settings;
   out.push(...section('SETTINGS', [
     `house account ${s.houseUid}, managers ${s.managerUids.join(', ')}`,
-    `rate ${s.ratePercent}%, benchmark ${s.benchmarkPercent}%, premium ${s.premiumPercent}%, registration ${s.allowNewUsers ? 'open' : 'closed'}`,
+    `rate ${s.ratePercent}%, benchmark ${s.benchmarkPercent}%, Fed funds premium ${s.premiumPercent}%, registration ${s.allowNewUsers ? 'open' : 'closed'}`,
   ]));
   out.push(...section('ACCOUNTS: old balance, new balance, difference in cents', r.accounts.map((a) => (
     `${a.uid} (${a.displayName}, ${a.email}): rows ${a.rowCount}, old ${dollars(a.oldDollars)}, new ${cents(a.newCents)}, held ${cents(a.heldCents)}, difference ${a.differenceCents}${a.needsReview ? ' NEEDS REVIEW' : ''}`
