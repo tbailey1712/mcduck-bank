@@ -96,7 +96,7 @@ struct SignedInView: View {
         self.reads = reads
         _home = State(initialValue: HomeModel(identity: identity, accountUid: identity.uid, reads: reads, calls: calls))
         _transactions = State(initialValue: TransactionsModel(identity: identity, accountUid: identity.uid, reads: reads))
-        _requests = State(initialValue: identity.role == .manager ? RequestsModel(identity: identity, reads: reads, calls: calls) : nil)
+        _requests = State(initialValue: identity.role == .manager ? RequestsModel(identity: identity, reads: reads, calls: Self.requestCalls(calls)) : nil)
         _customers = State(initialValue: identity.role == .manager ? CustomersModel(identity: identity, reads: reads) : nil)
         _profile = State(initialValue: ProfileModel(identity: identity, reads: reads, session: session,
                                                     notifications: PlaceholderNotificationStatus(), info: .current))
@@ -108,6 +108,14 @@ struct SignedInView: View {
            AppSection.sections(for: identity.role).contains(s) { first = s }
         #endif
         _selection = State(initialValue: first)
+    }
+
+    /// Screenshots only: `-requestsFailApprove` makes every approve answer `internal` (the call never reaches the server).
+    private static func requestCalls(_ calls: BankCalling) -> BankCalling {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-requestsFailApprove") { return ApproveFailsInternally(calls) }
+        #endif
+        return calls
     }
 
     var body: some View {

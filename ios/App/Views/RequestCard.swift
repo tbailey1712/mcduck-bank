@@ -13,6 +13,8 @@ struct DecisionButtons: View {
     let onReject: () -> Void
     /// Resends the kept decision (same key) without asking again.
     let onTryAgain: () -> Void
+    /// Asks to give up the kept decision ("Decide differently"); the view confirms first.
+    let onRelease: () -> Void
 
     private var locked: RequestsModel.Decision? { model.lockedDecision(for: id) }
     private var canTryAgain: Bool {
@@ -36,19 +38,30 @@ struct DecisionButtons: View {
             EmptyView()
         } else {
             let working = model.isWorking(id)
+            VStack(spacing: Theme.Spacing.gutterSm) {
             HStack(spacing: Theme.Spacing.gutterMd) {
                 Button(action: canTryAgain && locked == .rejected ? onTryAgain : onReject) {
                     label(canTryAgain && locked == .rejected ? "Try again" : "Reject", progress: working && locked == .rejected)
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 .disabled(!model.canReject(id))
-                .accessibilityLabel(rejectLabel)
+                .opacity(model.canReject(id) ? 1 : 0.4)
+                .accessibilityLabel(canTryAgain && locked == .rejected ? "Try again: \(rejectLabel)" : rejectLabel)
                 Button(action: canTryAgain && locked == .approved ? onTryAgain : onApprove) {
                     label(canTryAgain && locked == .approved ? "Try again" : "Approve", progress: working && locked == .approved)
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(!model.canApprove(id))
-                .accessibilityLabel(approveLabel)
+                .accessibilityLabel(canTryAgain && locked == .approved ? "Try again: \(approveLabel)" : approveLabel)
+            }
+            if model.canRelease(id) {
+                Button("Decide differently", action: onRelease)
+                    .buttonStyle(.plain)
+                    .textStyle(Theme.Typography.labelMd)
+                    .foregroundStyle(Theme.gold)
+                    .frame(minHeight: 44)
+                    .accessibilityHint("Gives up the earlier decision so you can choose again")
+            }
             }
         }
     }
@@ -87,6 +100,7 @@ struct RequestCard: View {
     let model: RequestsModel
     let onApprove: () -> Void
     let onReject: () -> Void
+    let onRelease: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -131,7 +145,7 @@ struct RequestCard: View {
                             approveLabel: RequestsModel.approveLabel(request, owner: owner),
                             rejectLabel: RequestsModel.rejectLabel(request, owner: owner),
                             onApprove: onApprove, onReject: onReject,
-                            onTryAgain: { retry() })
+                            onTryAgain: { retry() }, onRelease: onRelease)
             DecisionMessage(id: request.id, model: model)
         }
         .padding(Theme.Spacing.gutterLg)

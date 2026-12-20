@@ -370,13 +370,26 @@ final class EmulatorTests: XCTestCase {
     private func asManagerWithSamsRequest(cents: Int, description: String, _ body: (String) async throws -> Void) async throws {
         try await signIn("member-2")
         let id = try await calls.createWithdrawalRequest(key: .new(), amount: Cents(value: cents), description: description)
-        try signOutNow()
-        try await signIn("manager-1")
-        do { try await body(id) } catch {
-            try? await calls.rejectWithdrawalRequest(key: .new(), requestId: id, reason: nil)
+        // From here on the request exists and holds Sam's money: every path, including a failed sign-in, ends in a rejection
+        // attempt as Pat (refused, harmlessly, when the request was already decided).
+        func cleanUp() async {
+            if auth.currentUid != "manager-1" {
+                try? auth.signOut()
+                try? await auth.signInAsTestUser("manager-1")
+            }
+            do { try await calls.rejectWithdrawalRequest(key: .new(), requestId: id, reason: nil) }
+            catch let e as BankError { if case .refused = e {} else { XCTFail("cleanup could not reject \(id): \(e)") } }
+            catch { XCTFail("cleanup could not reject \(id): \(error)") }
+        }
+        do {
+            try signOutNow()
+            try await signIn("manager-1")
+            try await body(id)
+        } catch {
+            await cleanUp()
             throw error
         }
-        try? await calls.rejectWithdrawalRequest(key: .new(), requestId: id, reason: nil)   // refused when already decided: fine
+        await cleanUp()
     }
 
     /// Read-only: the seeded pending request for Robin and the seeded rate change both appear. Neither is decided here

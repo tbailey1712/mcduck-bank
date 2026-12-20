@@ -148,7 +148,7 @@ final class RequestsModelTests: XCTestCase {
         let low = account(balance: 1_500, held: 2_000)
         let r = request(cents: 2_000)
         XCTAssertTrue(RequestsModel.exceedsBalance(r, owner: low))
-        XCTAssertEqual(RequestsModel.exceedsBalanceText(owner: low), "Robin's balance is $15.00, less than this request. Approving it will be refused.")
+        XCTAssertEqual(RequestsModel.exceedsBalanceText(owner: low), "Robin's pending requests ($20.00) are more than the balance ($15.00), so the bank will refuse to approve this.")
         XCTAssertFalse(RequestsModel.exceedsBalance(r, owner: account(balance: 2_000)))   // exactly the balance is fine
         let (m, _, _) = loaded(requests: [r], accounts: [low])
         XCTAssertTrue(m.canApprove("req-1"))
@@ -365,7 +365,7 @@ final class RequestsModelTests: XCTestCase {
         let positive = RateChange(id: "y", status: .pending, currentPercent: 2, proposedPercent: Decimal(string: "5.5")!, benchmarkPercent: 4,
                                   premiumPercent: Decimal(string: "1.5")!, createdAt: t0)
         XCTAssertEqual(RequestsModel.figures(positive).fedFundsPremium, "1.50%")
-        XCTAssertEqual(RequestsModel.rateTakesEffectText, "Takes effect at the next interest run.")
+        XCTAssertEqual(RequestsModel.rateTakesEffectText, "If approved, the rate changes now. Interest is next paid at the monthly run.")
     }
 
     func test_approveRate_andRejectRate_followTheSameRules() async {
@@ -458,5 +458,184 @@ final class RequestsModelTests: XCTestCase {
         XCTAssertEqual(RequestsModel.approveLabel(request(), owner: account()), "Approve 20 dollars for Robin")
         XCTAssertEqual(RequestsModel.approveRateQuestion(rate()), "Approve a rate of 2.25% a year?")
         XCTAssertEqual(RequestsModel.rejectLabel(request(cents: 2_050), owner: account("member-2", "Sam")), "Reject 20 dollars and 50 cents for Sam")
+    }
+
+    // MARK: releasing a kept decision (fix round 1)
+
+    private let internalError = BankError.retryable(code: "internal", message: "The server could not complete this request.")
+
+    func test_internalOnApprove_withoutRelease_theOtherDecisionStaysImpossible() async {
+        let (m, _, calls) = loaded(rates: [rate()])
+        calls.enqueueError(.approveRateChange, internalError)
+        await m.approveRate(rate())
+        XCTAssertFalse(m.canReject("rc-1"))
+        await m.rejectRate(rate())
+        XCTAssertEqual(calls.calls.count, 1)
+    }
+
+    func test_internalOnApproveRate_release_thenRejectSendsOneRejectWithANewKey() async {
+        let (m, _, calls) = loaded(rates: [rate()])
+        calls.enqueueError(.approveRateChange, internalError)
+        await m.approveRate(rate())
+        XCTAssertTrue(m.canRelease("rc-1"))
+        m.releaseDecision("rc-1")
+        XCTAssertNil(m.lockedDecision(for: "rc-1"))
+        XCTAssertTrue(m.canApprove("rc-1"))
+        XCTAssertTrue(m.canReject("rc-1"))
+        XCTAssertNil(m.errors["rc-1"])
+        XCTAssertFalse(m.canRelease("rc-1"))
+        await m.rejectRate(rate())
+        guard calls.calls.count == 2 else { return XCTFail("expected two calls, got \(calls.calls)") }
+        guard case .approveRateChange(let k1, _) = calls.calls[0], case .rejectRateChange(let k2, "rc-1") = calls.calls[1] else {
+            return XCTFail("expected approve then reject, got \(calls.calls)")
+        }
+        XCTAssertNotEqual(k1, k2)
+        XCTAssertEqual(m.decision(for: "rc-1"), .rejected, "behaves as any decided card")
+        XCTAssertFalse(m.canApprove("rc-1"))
+        XCTAssertFalse(m.canReject("rc-1"))
+        XCTAssertEqual(m.badgeCount, 0)
+    }
+
+    func test_internalOnApproveWithdrawal_release_thenReject_sendsOneRejectWithANewKey() async {
+        let (m, _, calls) = loaded(requests: [request()], accounts: [account()])
+        calls.enqueueError(.approveWithdrawalRequest, internalError)
+        await m.approve(request())
+        m.releaseDecision("req-1")
+        await m.reject(request(), reason: nil)
+        XCTAssertEqual(calls.calls.count, 2)
+        let keys = calls.calls.compactMap { $0.key }
+        guard keys.count == 2 else { return XCTFail("expected two calls, got \(calls.calls)") }
+        XCTAssertNotEqual(keys[0], keys[1])
+        XCTAssertEqual(m.decision(for: "req-1"), .rejected)
+    }
+
+    func test_release_isOnlyOfferedAfterAFailedAttempt() async {
+        let (m, _, calls) = loaded(requests: [request()], accounts: [account()])
+        XCTAssertFalse(m.canRelease("req-1"), "nothing to release yet")
+        m.releaseDecision("req-1")
+        XCTAssertTrue(m.canApprove("req-1"))
+        calls.enqueueError(.approveWithdrawalRequest, BankError.offline)
+        await m.approve(request())
+        XCTAssertTrue(m.canRelease("req-1"))
+        await m.approve(request())      // succeeds on the same key
+        XCTAssertFalse(m.canRelease("req-1"))
+    }
+
+    func test_releaseWhileACallIsInFlight_doesNothing() async {
+        let (m, _, calls) = loaded(requests: [request()], accounts: [account()])
+        let held = calls.enqueuePending(.approveWithdrawalRequest)
+        let first = Task { @MainActor in await m.approve(self.request()) }
+        await held.waitUntilEntered()
+        XCTAssertFalse(m.canRelease("req-1"))
+        m.releaseDecision("req-1")
+        XCTAssertEqual(m.lockedDecision(for: "req-1"), .approved)
+        held.fail(internalError)
+        await first.value
+        XCTAssertEqual(m.lockedDecision(for: "req-1"), .approved, "the key survived")
+        XCTAssertFalse(m.canReject("req-1"))
+        await m.approve(request())
+        let keys = calls.calls.compactMap { $0.key }
+        guard keys.count == 2 else { return XCTFail("expected two calls, got \(calls.calls)") }
+        XCTAssertEqual(keys[0], keys[1])
+    }
+
+    func test_afterRelease_serverSaysAlreadyDecided_showsItsMessage() async {
+        let (m, _, calls) = loaded(requests: [request()], accounts: [account()])
+        calls.enqueueError(.approveWithdrawalRequest, internalError)
+        await m.approve(request())
+        m.releaseDecision("req-1")
+        calls.enqueueError(.rejectWithdrawalRequest, BankError.refused("This request has already been decided."))
+        await m.reject(request(), reason: nil)
+        XCTAssertEqual(m.errors["req-1"]?.message, "This request has already been decided.")
+        XCTAssertNil(m.decision(for: "req-1"))
+        XCTAssertEqual(ids(m), ["req-1"], "the listener decides when it leaves")
+    }
+
+    // MARK: pins found by review (these describe behaviour the code already had)
+
+    func test_eachCardHasItsOwnOwner() {
+        let sam = account("member-2", "Sam", balance: 5_000, held: 100)
+        let (m, _, _) = loaded(requests: [request("a", uid: "member-2", cents: 100, at: 1), request("b", uid: "member-1", at: 2)],
+                               accounts: [account(), sam])
+        guard case .loaded(let all) = m.items else { return XCTFail("not loaded") }
+        XCTAssertEqual(all.count, 2)
+        for item in all {
+            guard case .withdrawal(let r, let owner) = item else { return XCTFail("not a withdrawal") }
+            XCTAssertEqual(owner?.id, r.userId)
+            let expected = r.userId == "member-2" ? "Available $49.00 · Balance $50.00" : "Available $980.00 · Balance $1,000.00"
+            XCTAssertEqual(RequestsModel.ownerAmountsText(owner), expected)
+            XCTAssertEqual(RequestsModel.ownerName(owner), r.userId == "member-2" ? "Sam" : "Robin")
+        }
+    }
+
+    func test_beforeTheAccountsListenerDelivers_listIsLoading_notEmptyOrPartial() {
+        let (m, reads, _) = make()
+        m.start()
+        reads.pendingRequestsListeners.push(.loaded([request()]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        XCTAssertEqual(m.items, .loading)
+        XCTAssertEqual(m.badgeCount, 0)
+        reads.accountsListeners.push(.loaded([account()]))
+        XCTAssertEqual(ids(m), ["req-1"])
+    }
+
+    func test_deliveriesAfterStop_areIgnored_forAllThreeListeners() {
+        let (m, reads, _) = loaded(requests: [request()], accounts: [account()], rates: [rate()])
+        let before = m.items
+        m.stop()
+        reads.pendingRequestsListeners.pushToStopped(.loaded([]))
+        reads.accountsListeners.pushToStopped(.failed(.offline))
+        reads.pendingRateChangesListeners.pushToStopped(.loaded([rate("rc-9")]))
+        XCTAssertEqual(m.items, before)
+        XCTAssertEqual(m.badgeCount, 2)
+    }
+
+    func test_startAfterStop_doesNotShowTheOldListAsLoaded() {
+        let (m, _, _) = loaded(requests: [request()], accounts: [account()], rates: [rate()])
+        m.stop()
+        m.start()
+        XCTAssertEqual(m.items, .loading)
+    }
+
+    func test_aNonBankErrorThrow_isAnUnknownOutcome_keyKept() async {
+        let (m, _, calls) = loaded(requests: [request()], accounts: [account()])
+        calls.enqueueError(.approveWithdrawalRequest, FakeFailure())
+        await m.approve(request())
+        XCTAssertEqual(m.errors["req-1"]?.isRetryable, true)
+        XCTAssertEqual(m.lockedDecision(for: "req-1"), .approved)
+        XCTAssertTrue(m.canApprove("req-1"))
+        await m.approve(request())
+        let keys = calls.calls.compactMap { $0.key }
+        guard keys.count == 2 else { return XCTFail("expected two calls, got \(calls.calls)") }
+        XCTAssertEqual(keys[0], keys[1])
+    }
+
+    // MARK: server's rule for the over-balance note (ledger.js: refused when held > balance)
+
+    func test_noteIsTrueToTheServersRule_heldMoreThanBalance() {
+        // Two requests of $15 against $20: each is below the balance, together they are not.
+        let owner = account(balance: 2_000, held: 3_000)
+        let r = request(cents: 1_500)
+        XCTAssertTrue(RequestsModel.exceedsBalance(r, owner: owner))
+        XCTAssertEqual(RequestsModel.exceedsBalanceText(owner: owner),
+                       "Robin's pending requests ($30.00) are more than the balance ($20.00), so the bank will refuse to approve this.")
+        XCTAssertFalse(RequestsModel.exceedsBalance(r, owner: account(balance: 3_000, held: 3_000)), "held equal to balance is accepted")
+        XCTAssertTrue(RequestsModel.exceedsBalance(request(cents: 2_000), owner: account(balance: 1_500, held: 2_000)))
+    }
+
+    func test_proposedText_namesTheCentralDay() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        XCTAssertEqual(RequestsModel.proposedText(createdAt: now, now: now), "Proposed today")
+        XCTAssertEqual(RequestsModel.proposedText(createdAt: now.addingTimeInterval(-3 * 86_400), now: now), "Proposed Nov 11")
+    }
+
+    func test_decisionOfAnItemThatLeft_isForgotten() async {
+        let (m, reads, calls) = loaded(requests: [request()], accounts: [account()])
+        calls.enqueueError(.approveWithdrawalRequest, BankError.offline)
+        await m.approve(request())
+        XCTAssertTrue(m.canRelease("req-1"))
+        reads.pendingRequestsListeners.push(.loaded([]))
+        XCTAssertNil(m.errors["req-1"])
+        XCTAssertNil(m.lockedDecision(for: "req-1"))
     }
 }

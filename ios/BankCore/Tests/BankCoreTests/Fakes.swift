@@ -54,6 +54,7 @@ final class FakeChannel<T>: @unchecked Sendable {
     private var _stopped = 0
     private var _arguments: [String] = []
     private var last: Loadable<T>?
+    private var everStarted: [(Loadable<T>) -> Void] = []
 
     var startedCount: Int { lock.withLock { _started } }
     var stoppedCount: Int { lock.withLock { _stopped } }
@@ -71,12 +72,20 @@ final class FakeChannel<T>: @unchecked Sendable {
         }
         let replayValue: Loadable<T>? = lock.withLock {
             entries.append((id, handler, listener))
+            everStarted.append(handler)
             _started += 1
             _arguments.append(argument)
             return replay ? last : nil
         }
         if let v = replayValue { handler(v) }
         return listener
+    }
+
+    /// A late callback: delivers to every handler ever started, also those whose listener was stopped (a real listener can still
+    /// have a delivery in flight when `stop()` returns).
+    func pushToStopped(_ value: Loadable<T>) {
+        let handlers = lock.withLock { everStarted }
+        handlers.forEach { $0(value) }
     }
 
     /// Delivers to every active listener of this kind.

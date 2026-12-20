@@ -83,6 +83,10 @@ public final class RequestsModel {
         guard !started else { return }
         started = true
         generation += 1
+        // Whatever an earlier run left is not a complete list any more.
+        requests = .loading
+        accounts = .loading
+        rateChanges = .loading
         let gen = generation
         listeners = [
             reads.pendingRequests { [weak self] v in
@@ -163,6 +167,11 @@ public final class RequestsModel {
         }
         for id in decided.keys where !ids.contains(id) { decided[id] = nil }
         for id in retained.keys where ids.contains(id) { retained[id] = nil }   // it came back
+        // Nothing to keep for an item that is gone (and not being decided, not shown as stale).
+        for id in Set(errors.keys).union(attempts.keys) where !ids.contains(id) && retained[id] == nil && !working.contains(id) {
+            errors[id] = nil
+            attempts[id] = nil
+        }
         lastShown = Dictionary(now.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
     @ObservationIgnored private var lastShown: [String: Item] = [:]
@@ -184,12 +193,13 @@ public final class RequestsModel {
     /// True when the amount is more than the owner's balance (the server will refuse). False when the owner is unknown.
     nonisolated public static func exceedsBalance(_ request: WithdrawalRequest, owner: Account?) -> Bool {
         guard let owner else { return false }
-        return request.amount.value > owner.balance.value
+        // The server refuses when the owner's holds are more than the balance (ledger.js); the request is part of the holds.
+        return request.amount.value > owner.balance.value || owner.held.value > owner.balance.value
     }
 
-    /// "Robin's balance is $50.00, less than this request. The bank will refuse to approve it."
+    /// "Robin's pending requests ($30.00) are more than the balance ($20.00), so the bank will refuse to approve this."
     nonisolated public static func exceedsBalanceText(owner: Account) -> String {
-        "\(ownerName(owner))'s balance is \(Money.format(owner.balance)), less than this request. Approving it will be refused."
+        "\(ownerName(owner))'s pending requests (\(Money.format(owner.held))) are more than the balance (\(Money.format(owner.balance))), so the bank will refuse to approve this."
     }
 
     /// "Approve $20.00 for Robin?"
@@ -215,8 +225,15 @@ public final class RequestsModel {
                     proposedRate: Money.formatPercent(change.proposedPercent))
     }
 
-    /// Contract 7.1 and 2.10: a new rate is used from the next interest run; nothing says more.
-    public static let rateTakesEffectText = "Takes effect at the next interest run."
+    /// Contract 2.10 (the rate in force is set at once) and 7.2 (interest is paid by the monthly run).
+    public static let rateTakesEffectText = "If approved, the rate changes now. Interest is next paid at the monthly run."
+
+    /// "Proposed today" or "Proposed Dec 14", by the bank's Central-time calendar day.
+    nonisolated public static func proposedText(createdAt: Date, now: Date) -> String {
+        let day = CentralDate.string(from: createdAt)
+        if day == CentralDate.today(now: now) { return "Proposed today" }
+        return "Proposed " + (DisplayText.shortDate(businessDate: day) ?? day)
+    }
 
     /// Nil when the note may be sent; otherwise the server's own wording for a note that is too long.
     nonisolated public static func reasonProblem(_ reason: String) -> String? {
@@ -244,6 +261,21 @@ public final class RequestsModel {
 
     public func canApprove(_ id: String) -> Bool { canDecide(id) && (lockedDecision(for: id) ?? .approved) == .approved }
     public func canReject(_ id: String) -> Bool { canDecide(id) && (lockedDecision(for: id) ?? .rejected) == .rejected }
+
+    /// True after a failed attempt whose key is kept and nothing is in flight: the card then offers "Try again" and
+    /// "Decide differently". (After `internal` on an approve the other decision may be the only way forward; contract 2.6, 2.10.)
+    public func canRelease(_ id: String) -> Bool { attempts[id] != nil && !working.contains(id) && errors[id] != nil }
+
+    /// Drops the kept decision so both buttons work again; the next decision uses a new key. The earlier decision may already
+    /// have gone through: then the server refuses the new one ("already been decided") and nothing changes.
+    public func releaseDecision(_ id: String) {
+        guard canRelease(id) else { return }
+        attempts[id] = nil
+        errors[id] = nil
+    }
+
+    /// What the release confirmation says.
+    public static let releaseWarning = "The earlier decision may already have gone through. If it did, the bank will refuse the new one and nothing changes."
 
     /// The note of the decision whose key is kept, so "Try again" resends exactly what the first try sent.
     public func keptReason(for id: String) -> String? { attempts[id]?.reason }

@@ -160,4 +160,30 @@ final class FirstCreateTimesOut: BankCalling, @unchecked Sendable {
     }
     func setupAdmin(key: OperationKey, uid: String) async throws { try await inner.setupAdmin(key: key, uid: uid) }
 }
+
+/// Screenshots only: every `approveWithdrawalRequest` answers `internal` without reaching the server.
+final class ApproveFailsInternally: BankCalling, @unchecked Sendable {
+    private let inner: BankCalling
+    init(_ inner: BankCalling) { self.inner = inner }
+    func createAccount() async throws -> (bankId: String, created: Bool) { try await inner.createAccount() }
+    func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String { try await inner.createWithdrawalRequest(key: key, amount: amount, description: description) }
+    func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws { try await inner.cancelWithdrawalRequest(key: key, requestId: requestId) }
+    func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String {
+        throw BankError.retryable(code: "internal", message: "The server could not complete this request.")
+    }
+    func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws { try await inner.rejectWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
+    func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents {
+        try await inner.adminCreateTransaction(key: key, uid: uid, type: type, amount: amount, description: description, businessDate: businessDate)
+    }
+    func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] { try await inner.reverseTransaction(key: key, transferId: transferId, reason: reason) }
+    func approveRateChange(key: OperationKey, rateChangeId: String) async throws { try await inner.approveRateChange(key: key, rateChangeId: rateChangeId) }
+    func rejectRateChange(key: OperationKey, rateChangeId: String) async throws { try await inner.rejectRateChange(key: key, rateChangeId: rateChangeId) }
+    func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? {
+        try await inner.updateBankSettings(key: key, premiumPercent: premiumPercent, allowNewUsers: allowNewUsers)
+    }
+    func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult {
+        try await inner.sendStatements(key: key, uid: uid, year: year, month: month)
+    }
+    func setupAdmin(key: OperationKey, uid: String) async throws { try await inner.setupAdmin(key: key, uid: uid) }
+}
 #endif

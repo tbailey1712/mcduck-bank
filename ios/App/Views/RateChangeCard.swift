@@ -7,6 +7,7 @@ struct RateChangeCard: View {
     let model: RequestsModel
     let onApprove: () -> Void
     let onReject: () -> Void
+    let onRelease: () -> Void
 
     var body: some View {
         let f = RequestsModel.figures(change)
@@ -31,13 +32,13 @@ struct RateChangeCard: View {
             }
             .background(Theme.surfaceContainerLow, in: RoundedRectangle(cornerRadius: Theme.Radius.md))
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.md))
-            Text("\(DisplayText.sentText(createdAt: change.createdAt, now: Date()).replacingOccurrences(of: "Sent", with: "Proposed")). \(RequestsModel.rateTakesEffectText)")
+            Text("\(RequestsModel.proposedText(createdAt: change.createdAt, now: Date())). \(RequestsModel.rateTakesEffectText)")
                 .textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.onSurfaceVariant)
                 .fixedSize(horizontal: false, vertical: true)
             DecisionButtons(id: change.id, model: model,
                             approveLabel: "Approve the new rate of \(f.proposedRate) a year",
                             rejectLabel: "Reject the new rate of \(f.proposedRate) a year",
-                            onApprove: onApprove, onReject: onReject, onTryAgain: { retry() })
+                            onApprove: onApprove, onReject: onReject, onTryAgain: { retry() }, onRelease: onRelease)
             DecisionMessage(id: change.id, model: model)
         }
         .padding(Theme.Spacing.gutterLg)

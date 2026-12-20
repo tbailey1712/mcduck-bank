@@ -6,6 +6,10 @@ struct RequestsView: View {
     let model: RequestsModel
     @State private var approving: Approval?
     @State private var rejecting: RejectTarget?
+    @State private var releasing: String?
+    #if DEBUG
+    @State private var debugTriedApprove = false
+    #endif
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private struct RejectTarget: Identifiable {
@@ -75,6 +79,12 @@ struct RequestsView: View {
         } message: { approval in
             Text(approval.detail)
         }
+        .alert("Decide differently?", isPresented: releasingBinding) {
+            Button("Decide differently") { if let id = releasing { model.releaseDecision(id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(RequestsModel.releaseWarning)
+        }
         .sheet(item: $rejecting) { target in
             let request = target.request
             RejectNoteSheet(request: request, owner: target.owner,
@@ -98,6 +108,10 @@ struct RequestsView: View {
         Binding(get: { approving != nil }, set: { if !$0 { approving = nil } })
     }
 
+    private var releasingBinding: Binding<Bool> {
+        Binding(get: { releasing != nil }, set: { if !$0 { releasing = nil } })
+    }
+
     private var skeleton: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterMd) {
             HStack { SkeletonBar(width: 96, height: 20); Spacer(); SkeletonBar(width: 72, height: 20) }
@@ -118,11 +132,13 @@ struct RequestsView: View {
         case .withdrawal(let request, let owner):
             RequestCard(request: request, owner: owner, model: model,
                         onApprove: { approving = .withdrawal(request, owner) },
-                        onReject: { rejecting = RejectTarget(request: request, owner: owner) })
+                        onReject: { rejecting = RejectTarget(request: request, owner: owner) },
+                        onRelease: { releasing = request.id })
         case .rateChange(let change):
             RateChangeCard(change: change, model: model,
                            onApprove: { approving = .rate(change) },
-                           onReject: { let m = model; Task { await m.rejectRate(change) } })
+                           onReject: { let m = model; Task { await m.rejectRate(change) } },
+                           onRelease: { releasing = change.id })
         }
     }
 
@@ -137,8 +153,17 @@ struct RequestsView: View {
     #if DEBUG
     /// `-requestsApprove` / `-requestsReject` (screenshots only): open the confirmation or the note sheet for the first request.
     private func debugActions(_ value: Loadable<[RequestsModel.Item]>) {
-        guard case .loaded(let all) = value, approving == nil, rejecting == nil else { return }
+        guard case .loaded(let all) = value, approving == nil, rejecting == nil, releasing == nil else { return }
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("-requestsFailApprove") {      // the wrapped calls fail Approve with `internal`: show the kept decision
+            if !debugTriedApprove, let first = all.first(where: { if case .withdrawal = $0 { return true } else { return false } }),
+               case .withdrawal(let r, _) = first {
+                debugTriedApprove = true
+                let m = model
+                Task { await m.approve(r); if args.contains("-requestsRelease") { releasing = r.id } }
+            }
+            return
+        }
         for item in all {
             guard case .withdrawal(let r, let o) = item else { continue }
             if args.contains("-requestsApprove") { approving = .withdrawal(r, o) }
