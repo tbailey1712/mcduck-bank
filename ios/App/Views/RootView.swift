@@ -20,7 +20,7 @@ struct RootView: View {
                 FailureView(error: error, onRetry: retry, onSignOut: signOut)
             case .signedIn(let identity):
                 SignedInView(identity: identity, reads: FirebaseBankReads(bankId: identity.bankId), calls: calls,
-                             photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
+                             session: session, photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
                     .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)")
             }
         }
@@ -78,17 +78,20 @@ struct SignedInView: View {
     let photoURL: URL?
     let calls: BankCalling
     let onSignOut: () -> Void
+    @State private var profile: ProfileModel
     @State private var selection: AppSection
     @State private var home: HomeModel
     @State private var transactions: TransactionsModel
 
-    init(identity: Identity, reads: BankReading, calls: BankCalling, photoURL: URL?, onSignOut: @escaping () -> Void) {
+    init(identity: Identity, reads: BankReading, calls: BankCalling, session: SigningOut, photoURL: URL?, onSignOut: @escaping () -> Void) {
         self.identity = identity
         self.calls = calls
         self.photoURL = photoURL
         self.onSignOut = onSignOut
         _home = State(initialValue: HomeModel(identity: identity, accountUid: identity.uid, reads: reads, calls: calls))
         _transactions = State(initialValue: TransactionsModel(identity: identity, accountUid: identity.uid, reads: reads))
+        _profile = State(initialValue: ProfileModel(identity: identity, reads: reads, session: session,
+                                                    notifications: PlaceholderNotificationStatus(), info: .current))
         var first = AppSection.home
         #if DEBUG
         // `-startTab <section>` (screenshots only): open on that tab, for example `-startTab transactions`.
@@ -109,7 +112,7 @@ struct SignedInView: View {
         }
         .tint(Theme.gold)
         .onAppear { home.start() }
-        .onDisappear { home.stop(); transactions.stop() }
+        .onDisappear { home.stop(); transactions.stop(); profile.stop() }
     }
 
     @ViewBuilder private func content(for section: AppSection) -> some View {
@@ -118,7 +121,9 @@ struct SignedInView: View {
             HomeView(model: home, photoURL: photoURL, onSeeAll: { selection = .transactions })
         case .transactions:
             TransactionsView(model: transactions)
-        case .profile, .settings:
+        case .profile:
+            ProfileView(model: profile, photoURL: photoURL)
+        case .settings:
             PlaceholderSectionView(section: section, onSignOut: onSignOut)
         default:
             PlaceholderSectionView(section: section)

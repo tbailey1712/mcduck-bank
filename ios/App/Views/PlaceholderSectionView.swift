@@ -4,7 +4,7 @@ import BankCore
 /// Stands in for a section whose screen is a later task: each later task replaces one use of this view.
 struct PlaceholderSectionView: View {
     let section: AppSection
-    /// Until the Profile screen exists, the only way to sign out is here.
+    /// Until the Settings screen exists, the only way for a manager to sign out is here.
     var onSignOut: (() -> Void)?
 
     var body: some View {
