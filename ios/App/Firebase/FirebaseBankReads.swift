@@ -27,6 +27,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
             lock.lock(); defer { lock.unlock() }
             if stopped { r.remove() } else { registration = r }
         }
+        var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
         func stop() {
             lock.lock(); defer { lock.unlock() }
             stopped = true
@@ -46,9 +47,16 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         return v
     }
 
-    static func map(_ error: Error) -> BankError {
-        let ns = error as NSError
-        if ns.domain == FirestoreErrorDomain, let code = FirestoreErrorCode.Code(rawValue: ns.code) {
+    enum DocumentState: Equatable { case present, missing, offline }
+
+    /// A document that is not there but was answered from the cache means "no connection", not "does not exist".
+    static func documentState(exists: Bool, fromCache: Bool) -> DocumentState {
+        exists ? .present : (fromCache ? .offline : .missing)
+    }
+
+    /// Pure mapping of a Firestore error code (raw value) to what the person sees.
+    static func bankError(domain: String, code: Int) -> BankError {
+        if domain == FirestoreErrorDomain, let code = FirestoreErrorCode.Code(rawValue: code) {
             switch code {
             case .permissionDenied: return .refused("You do not have access to this.")
             case .unauthenticated: return .notSignedIn
@@ -61,8 +69,17 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         return .retryable(code: "unknown", message: "This could not be loaded.")
     }
 
-    private func onMain(_ work: @escaping () -> Void) {
-        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+    static func map(_ error: Error) -> BankError {
+        let ns = error as NSError
+        Logger(subsystem: "com.mcducklabs.mcduckbank", category: "reads")
+            .error("firestore error domain=\(ns.domain, privacy: .public) code=\(ns.code)")
+        return bankError(domain: ns.domain, code: ns.code)
+    }
+
+    /// Runs on the main thread, and not at all once the listener was stopped.
+    private static func deliver(_ handle: Registration, _ work: @escaping () -> Void) {
+        let run = { if !handle.isStopped { work() } }
+        if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
     }
 
     private func decodeAll<T>(_ snap: QuerySnapshot, _ one: (String, [String: Any]) throws -> T) -> [T] {
@@ -80,18 +97,23 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
     private func watchDoc<T>(_ ref: DocumentReference, missing: String, onChange: @escaping (Loadable<T>) -> Void,
                              decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
         let handle = Registration()
-        handle.set(ref.addSnapshotListener { [weak self] snap, error in
-            guard let self else { return }
+        let log = self.log
+        handle.set(ref.addSnapshotListener { snap, error in
             let value: Loadable<T>
             if let error { value = .failed(Self.map(error)) }
-            else if let snap, snap.exists, let data = snap.data() {
-                do { value = .loaded(try decode(snap.documentID, Self.plain(data))) }
-                catch let e as DecodeError {
-                    self.log.error("a document did not decode: \(e.path, privacy: .public) field \(e.field, privacy: .public)")
-                    value = .failed(.refused("This could not be read."))
-                } catch { value = .failed(.refused("This could not be read.")) }
-            } else { value = .failed(.refused(missing)) }
-            self.onMain { onChange(value) }
+            else if let snap {
+                switch Self.documentState(exists: snap.exists, fromCache: snap.metadata.isFromCache) {
+                case .offline: value = .failed(.offline)
+                case .missing: value = .failed(.refused(missing))
+                case .present:
+                    do { value = .loaded(try decode(snap.documentID, Self.plain(snap.data() ?? [:]))) }
+                    catch let e as DecodeError {
+                        log.error("a document did not decode: \(e.path, privacy: .public) field \(e.field, privacy: .public)")
+                        value = .failed(.refused("This could not be read."))
+                    } catch { value = .failed(.refused("This could not be read.")) }
+                }
+            } else { return }
+            Self.deliver(handle) { onChange(value) }
         })
         return handle
     }
@@ -99,20 +121,19 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
     private func watchQuery<T>(_ query: Query, onChange: @escaping (Loadable<[T]>) -> Void,
                                decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
         let handle = Registration()
-        handle.set(query.addSnapshotListener { [weak self] snap, error in
-            guard let self else { return }
+        handle.set(query.addSnapshotListener { snap, error in
             let value: Loadable<[T]>
             if let error { value = .failed(Self.map(error)) }
             else if let snap { value = .loaded(self.decodeAll(snap, decode)) }
             else { return }
-            self.onMain { onChange(value) }
+            Self.deliver(handle) { onChange(value) }
         })
         return handle
     }
 
     private func fetch<T>(_ query: Query, decode: (String, [String: Any]) throws -> T) async throws -> (items: [T], last: QueryDocumentSnapshot?, rawCount: Int) {
         let snap: QuerySnapshot
-        do { snap = try await query.getDocuments() } catch { throw Self.map(error) }
+        do { snap = try await query.getDocuments(source: .server) } catch { throw Self.map(error) }
         return (decodeAll(snap, decode), snap.documents.last, snap.documents.count)
     }
 
@@ -161,10 +182,11 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
     }
 
     func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
-        watchQuery(ledger(uid: uid).limit(to: limit), onChange: onChange) { try Decode.ledgerRow(id: $0, $1) }
+        watchQuery(ledger(uid: uid).limit(to: max(limit, 1)), onChange: onChange) { try Decode.ledgerRow(id: $0, $1) }
     }
 
     func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> (rows: [LedgerRow], next: LedgerCursor?) {
+        guard limit > 0 else { return ([], nil) }
         var q = ledger(uid: uid)
         if let after {
             guard let doc = after.token as? DocumentSnapshot else { throw BankError.refused("This page could not be loaded.") }
@@ -185,13 +207,14 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
 
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> (entries: [AuditEntry], next: AuditCursor?) {
         // No filter, so no composite index: native entries have created_at, migrated ones have timestamp.
+        guard limit > 0 else { return ([], nil) }
         var q = col("audit_logs").order(by: archive ? "timestamp" : "created_at", descending: true)
         if let after {
             guard let doc = after.token as? DocumentSnapshot else { throw BankError.refused("This page could not be loaded.") }
             q = q.start(afterDocument: doc)
         }
         let snap: QuerySnapshot
-        do { snap = try await q.limit(to: limit).getDocuments() } catch { throw Self.map(error) }
+        do { snap = try await q.limit(to: limit).getDocuments(source: .server) } catch { throw Self.map(error) }
         let entries = decodeAll(snap) { try Decode.audit(id: $0, $1) }
         return (entries, snap.documents.count == limit ? snap.documents.last.map { AuditCursor($0) } : nil)
     }

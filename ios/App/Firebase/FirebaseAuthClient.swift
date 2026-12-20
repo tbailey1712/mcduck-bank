@@ -64,7 +64,7 @@ final class FirebaseAuthClient: AuthClient, @unchecked Sendable {
     }
 
     func signOut() throws {
-        try Auth.auth().signOut()
+        do { try Auth.auth().signOut() } catch { throw BankError.retryable(code: "sign-out-failed", message: "Signing out did not work. Try again.") }
         GIDSignIn.sharedInstance.signOut()
     }
 
@@ -74,16 +74,19 @@ final class FirebaseAuthClient: AuthClient, @unchecked Sendable {
         let ns = error as NSError
         Logger(subsystem: "com.mcducklabs.mcduckbank", category: "auth").error("auth error domain=\(ns.domain, privacy: .public) code=\(ns.code)")
         if ns.domain == AuthErrorDomain, ns.code == AuthErrorCode.networkError.rawValue { return BankError.offline }
+        if ns.domain == AuthErrorDomain, [AuthErrorCode.userNotFound, .userDisabled, .userTokenExpired, .invalidUserToken]
+            .map(\.rawValue).contains(ns.code) { return BankError.notSignedIn }
         if ns.domain == NSURLErrorDomain, FirebaseBankCalls.offlineURLErrors.contains(ns.code) { return BankError.offline }
         return BankError.retryable(code: "unknown", message: "Sign-in did not work. Try again.")
     }
 
-    // MARK: emulator only
+    // MARK: emulator only (compiled out of Stage and Release)
 
     /// The fake Google identity for a test user. Emulator only.
     /// The emulator's Google sign-in accepts an unsigned JSON "ID token": its `sub` picks the user. The seed
     /// (server/functions/test/e2e/seed-app.js) links google.com with id == uid to manager-1, member-1 and member-2, so
     /// those sign in as the seeded users. Any other uid is a new Google user with that `sub` and no account.
+    #if DEBUG
     static func fakeGoogleToken(for uid: String) -> String {
         let people = ["manager-1": ("Pat", "pat@example.com"), "member-1": ("Robin", "robin@example.com"),
                       "member-2": ("Sam", "sam@example.com")]
@@ -100,4 +103,5 @@ final class FirebaseAuthClient: AuthClient, @unchecked Sendable {
         let credential = GoogleAuthProvider.credential(withIDToken: Self.fakeGoogleToken(for: uid), accessToken: "emulator-access-token")
         do { _ = try await Auth.auth().signIn(with: credential) } catch { throw Self.map(error) }
     }
+    #endif
 }

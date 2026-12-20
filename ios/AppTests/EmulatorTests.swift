@@ -47,17 +47,32 @@ final class EmulatorTests: XCTestCase {
         ]
         let status = SecItemAdd(query as CFDictionary, nil)
         if status == errSecSuccess || status == errSecDuplicateItem {
-            SecItemDelete(query as CFDictionary)
+            var del = query
+            del[kSecValueData as String] = nil
+            SecItemDelete(del as CFDictionary)
             return true
         }
         return false
     }
 
     override func setUpWithError() throws {
-        try XCTSkipUnless([9099, 8181, 5001].allSatisfy(Self.reachable(port:)),
-                          "Emulators are not running; use ios/scripts/with-emulators.sh")
-        try XCTSkipUnless(AppEnvironment.current == .emulator, "Needs -environment emulator")
-        try XCTSkipUnless(Self.keychainUsable(),
+        // Under with-emulators.sh a test that cannot run is a failure, never a skip, so a harness run cannot go
+        // green with nothing executed. (The Mac host cannot sign in at all; see keychainUsable.)
+        let required = ProcessInfo.processInfo.environment["REQUIRE_EMULATORS"] == "1"
+        let reachable = [9099, 8181, 5001].allSatisfy(Self.reachable(port:))
+        let isEmulator = AppEnvironment.current == .emulator
+        let keychain = Self.keychainUsable()
+        if required, !(reachable && isEmulator && keychain) {
+            #if os(macOS)
+            throw XCTSkip("Mac host: Firebase Auth has no keychain without a signing team; emulator tests run on the iPhone simulator.")
+            #else
+            XCTFail("REQUIRE_EMULATORS is set but the emulator tests cannot run (ports reachable: \(reachable), emulator environment: \(isEmulator), keychain: \(keychain))")
+            throw XCTSkip("cannot run")
+            #endif
+        }
+        try XCTSkipUnless(reachable, "Emulators are not running; use ios/scripts/with-emulators.sh")
+        try XCTSkipUnless(isEmulator, "Needs -environment emulator")
+        try XCTSkipUnless(keychain,
                           "Firebase Auth needs the data-protection keychain; this ad-hoc signed host has none (it needs a signing team). Runs on the simulator.")
         if FirebaseApp.app() == nil { McDuckBankApp.configureFirebase(for: .emulator) }
         auth = FirebaseAuthClient()

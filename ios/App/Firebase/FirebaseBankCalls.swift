@@ -37,10 +37,38 @@ final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
                under.domain == NSURLErrorDomain, offlineURLErrors.contains(under.code) {
                 return .offline
             }
-            return BankError.from(code: codeString(code), message: ns.localizedDescription)
+            return bankError(code: codeString(code), sdkMessage: ns.localizedDescription)
         }
         if ns.domain == NSURLErrorDomain, offlineURLErrors.contains(ns.code) { return .offline }
         return .retryable(code: "unknown", message: "Something went wrong. Please try again.")
+    }
+
+    /// The sentence the person may read for a code when the SDK, not the server, made the error text.
+    static func fallbackMessage(for code: String) -> String {
+        switch code {
+        case "deadline-exceeded": return "The request took too long. Send the same request again."
+        case "unavailable": return "The service is unavailable. Send the same request again."
+        case "aborted": return "The bank was busy. Send the same request again."
+        case "unauthenticated": return "Sign in first."
+        default: return "The server could not complete this request."
+        }
+    }
+
+    /// True when `message` is text the SDK makes itself: empty, the upper-case code name ("DEADLINE EXCEEDED"),
+    /// or a complaint about the reply's shape ("Response was not a dictionary."). Server sentences are never these.
+    static func isSDKText(_ message: String, code: String) -> Bool {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.hasPrefix("Response ") { return true }
+        return trimmed == code.replacingOccurrences(of: "-", with: " ").uppercased()
+    }
+
+    /// Pure: the BankError for a callable error code (hyphenated) and the text the SDK carried.
+    static func bankError(code: String, sdkMessage: String) -> BankError {
+        if sdkMessage.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("Response ") {
+            return .retryable(code: "internal", message: fallbackMessage(for: "internal"))
+        }
+        let message = isSDKText(sdkMessage, code: code) ? fallbackMessage(for: code) : sdkMessage
+        return BankError.from(code: code, message: message)
     }
 
     /// The hyphenated Firebase code string for a `FunctionsErrorCode`.

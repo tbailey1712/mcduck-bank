@@ -20,6 +20,7 @@ struct McDuckBankApp: App {
     static func configureFirebase(for environment: AppEnvironment) {
         switch environment {
         case .emulator:
+            #if DEBUG
             let options = FirebaseOptions(googleAppID: "1:000000000000:ios:0000000000000000", gcmSenderID: "000000000000")
             options.projectID = "demo-mcduck"
             // Non-secret placeholder for the emulator project demo-mcduck. Firebase only checks the
@@ -34,6 +35,9 @@ struct McDuckBankApp: App {
             settings.cacheSettings = MemoryCacheSettings()
             Firestore.firestore().settings = settings
             Functions.functions(region: "us-central1").useEmulator(withHost: "127.0.0.1", port: 5001)
+            #else
+            fatalError("The emulator environment exists only in Debug builds.")
+            #endif
         case .stage, .production:
             let name = environment.plistName ?? "GoogleService-Info"
             guard let path = Bundle.main.path(forResource: name, ofType: "plist"),

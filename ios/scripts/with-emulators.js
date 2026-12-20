@@ -73,7 +73,7 @@ async function main() {
   let signal = null;
   let current = null; // the foreground child (login probe, seed, command)
   let emulators = null; // the emulator process group we started
-  for (const name of ['SIGINT', 'SIGTERM']) {
+  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(name, () => { signal = signal || name; if (current) current.kill(name); });
   }
   const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
@@ -94,14 +94,19 @@ async function main() {
   };
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
+  let known = []; // emulator processes seen while they ran, in case the parent dies first
   const stopEmulators = async () => {
     if (!emulators) return;
     const pid = emulators.pid;
     let family = [pid];
     try { family = descendants(pid); } catch { /* keep the root only */ }
-    const exited = new Promise((r) => emulators.once('close', r));
-    try { process.kill(pid, 'SIGINT'); } catch { /* already gone */ }
-    await Promise.race([exited, sleep(30000)]);
+    family = [...new Set([...family, ...known])];
+    const gone = emulators.exitCode !== null || emulators.signalCode !== null;
+    if (!gone) {
+      const exited = new Promise((r) => emulators.once('close', r));
+      try { process.kill(pid, 'SIGINT'); } catch { /* already gone */ }
+      await Promise.race([exited, sleep(30000)]);
+    }
     const until = Date.now() + 10000;
     while (family.some(alive) && Date.now() < until) await sleep(200); // eslint-disable-line no-await-in-loop
     for (const p of family) if (alive(p)) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
@@ -110,7 +115,9 @@ async function main() {
 
   let result = 1;
   try {
-    if (await loginVisible(env, (c) => { current = c; })) {
+    const visible = await loginVisible(env, (c) => { current = c; });
+    if (signal) return exitCode(0, signal);
+    if (visible) {
       say('stopped: firebase-tools can still see a login with the isolated config. Nothing was started.');
       return 1;
     }
@@ -118,7 +125,7 @@ async function main() {
     if (signal) return exitCode(0, signal);
     require(path.join(E2E_DIR, 'prepare-secret')); // eslint-disable-line global-require, import/no-dynamic-require
 
-    const emuEnv = { ...env, ...HOSTS };
+    const emuEnv = { ...env, ...HOSTS, TEST_RUNNER_REQUIRE_EMULATORS: '1' };
     emulators = spawn('firebase', [
       'emulators:start', '--only', 'auth,firestore,functions', '--project', 'demo-mcduck',
     ], { cwd: SERVER_DIR, env: emuEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -126,7 +133,7 @@ async function main() {
     emulators.stdout.on('data', logOut);
     emulators.stderr.on('data', logOut);
     let died = false;
-    emulators.on('close', () => { died = true; });
+    emulators.on('exit', () => { died = true; });
 
     const until = Date.now() + 240000;
     while (!/All emulators ready/.test(fs.readFileSync(env.E2E_LOG, 'utf8'))) {
@@ -135,6 +142,7 @@ async function main() {
         if (died) say(fs.readFileSync(env.E2E_LOG, 'utf8').split('\n').slice(-30).join('\n'));
         return signal ? exitCode(0, signal) : 1;
       }
+      try { known = descendants(emulators.pid); } catch { /* ignore */ }
       await sleep(250); // eslint-disable-line no-await-in-loop
     }
     say('emulators ready; seeding');
