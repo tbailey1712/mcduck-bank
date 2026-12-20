@@ -1,0 +1,273 @@
+import Foundation
+@testable import BankCore
+
+// Test fakes for the two protocols every screen is written against.
+//
+// FakeBankReading
+//   let reading = FakeBankReading()
+//   let l = reading.account(uid: "member-1") { value in ... }   // code under test starts a listener
+//   reading.accountListeners.push(.loaded(account))             // test pushes to every active listener of that kind
+//   reading.accountListeners.activeCount / .startedCount / .stoppedCount / .arguments (what each start was given)
+//   Channels: accountListeners, accountsListeners, bankListeners, settingsListeners, requestsListeners,
+//   pendingRequestsListeners, pendingRateChangesListeners, recentRowsListeners.
+//   A stopped listener no longer receives pushes. Pushing before a start is remembered and delivered on start only
+//   if you call `push(_, replay: true)`; by default a new listener gets nothing until pushed (as with a real
+//   first snapshot).
+//   Async pages: set `rowsPageResult`, `rowsResult`, `auditPageResult` (Result values); the last arguments seen are in
+//   `rowsPageCalls`, `rowsCalls`, `auditPageCalls`. Cursors made by `fakeCursor(_:)` hold an Int.
+//
+// FakeBankCalling
+//   let calling = FakeBankCalling()
+//   calling.enqueue(.createWithdrawalRequest, "req-1")          // next call returns this
+//   calling.enqueueError(.approveWithdrawalRequest, BankError.refused("..."))   // next call throws this
+//   calling.calls                                               // [FakeCall], in order, each with its arguments
+//   calling.calls.compactMap { $0.key }                         // keys sent
+//   With nothing queued a call succeeds with an empty default ("" / Cents 0 / [] / nil / Void).
+//   Results are consumed one per call, per method.
+
+final class FakeListener: Listening, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _stopped = false
+    private let onStop: () -> Void
+    init(onStop: @escaping () -> Void) { self.onStop = onStop }
+    var isStopped: Bool { lock.withLock { _stopped } }
+    func stop() {
+        let first = lock.withLock { () -> Bool in
+            if _stopped { return false }
+            _stopped = true
+            return true
+        }
+        if first { onStop() }
+    }
+}
+
+/// All listeners of one kind (for example every `account(uid:)` listener).
+final class FakeChannel<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [(id: Int, handler: (Loadable<T>) -> Void, listener: FakeListener)] = []
+    private var nextId = 0
+    private var _started = 0
+    private var _stopped = 0
+    private var _arguments: [String] = []
+    private var last: Loadable<T>?
+
+    var startedCount: Int { lock.withLock { _started } }
+    var stoppedCount: Int { lock.withLock { _stopped } }
+    var activeCount: Int { lock.withLock { entries.count } }
+    var arguments: [String] { lock.withLock { _arguments } }
+
+    func start(_ argument: String = "", replay: Bool = false, _ handler: @escaping (Loadable<T>) -> Void) -> Listening {
+        let id: Int = lock.withLock { nextId += 1; return nextId }
+        let listener = FakeListener { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                self.entries.removeAll { $0.id == id }
+                self._stopped += 1
+            }
+        }
+        let replayValue: Loadable<T>? = lock.withLock {
+            entries.append((id, handler, listener))
+            _started += 1
+            _arguments.append(argument)
+            return replay ? last : nil
+        }
+        if let v = replayValue { handler(v) }
+        return listener
+    }
+
+    /// Delivers to every active listener of this kind.
+    func push(_ value: Loadable<T>) {
+        let handlers: [(Loadable<T>) -> Void] = lock.withLock {
+            last = value
+            return entries.map { $0.handler }
+        }
+        handlers.forEach { $0(value) }
+    }
+}
+
+struct FakeFailure: Error {}
+
+final class FakeBankReading: BankReading, @unchecked Sendable {
+    let accountListeners = FakeChannel<Account>()
+    let accountsListeners = FakeChannel<[Account]>()
+    let bankListeners = FakeChannel<Bank>()
+    let settingsListeners = FakeChannel<BankSettings>()
+    let requestsListeners = FakeChannel<[WithdrawalRequest]>()
+    let pendingRequestsListeners = FakeChannel<[WithdrawalRequest]>()
+    let pendingRateChangesListeners = FakeChannel<[RateChange]>()
+    let recentRowsListeners = FakeChannel<[LedgerRow]>()
+
+    private let lock = NSLock()
+    private var _rowsPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = .success((rows: [], next: nil))
+    private var _rowsResult: Result<[LedgerRow], Error> = .success([])
+    private var _auditPageResult: Result<(entries: [AuditEntry], next: AuditCursor?), Error> = .success((entries: [], next: nil))
+    private var _rowsPageCalls: [(uid: String, after: Int?, limit: Int)] = []
+    private var _rowsCalls: [(uid: String, transferId: String)] = []
+    private var _auditPageCalls: [(archive: Bool, after: Int?, limit: Int)] = []
+
+    var rowsPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> {
+        get { lock.withLock { _rowsPageResult } } set { lock.withLock { _rowsPageResult = newValue } }
+    }
+    var rowsResult: Result<[LedgerRow], Error> {
+        get { lock.withLock { _rowsResult } } set { lock.withLock { _rowsResult = newValue } }
+    }
+    var auditPageResult: Result<(entries: [AuditEntry], next: AuditCursor?), Error> {
+        get { lock.withLock { _auditPageResult } } set { lock.withLock { _auditPageResult = newValue } }
+    }
+    var rowsPageCalls: [(uid: String, after: Int?, limit: Int)] { lock.withLock { _rowsPageCalls } }
+    var rowsCalls: [(uid: String, transferId: String)] { lock.withLock { _rowsCalls } }
+    var auditPageCalls: [(archive: Bool, after: Int?, limit: Int)] { lock.withLock { _auditPageCalls } }
+
+    static func fakeCursor(_ index: Int) -> LedgerCursor { LedgerCursor(index) }
+    static func fakeAuditCursor(_ index: Int) -> AuditCursor { AuditCursor(index) }
+
+    func account(uid: String, onChange: @escaping (Loadable<Account>) -> Void) -> Listening {
+        accountListeners.start(uid, onChange)
+    }
+    func accounts(onChange: @escaping (Loadable<[Account]>) -> Void) -> Listening { accountsListeners.start(onChange) }
+    func bank(onChange: @escaping (Loadable<Bank>) -> Void) -> Listening { bankListeners.start(onChange) }
+    func settings(onChange: @escaping (Loadable<BankSettings>) -> Void) -> Listening { settingsListeners.start(onChange) }
+    func requests(uid: String, status: RequestStatus, onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening {
+        requestsListeners.start("\(uid)/\(status.rawValue)", onChange)
+    }
+    func pendingRequests(onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening {
+        pendingRequestsListeners.start(onChange)
+    }
+    func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening {
+        pendingRateChangesListeners.start(onChange)
+    }
+    func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
+        recentRowsListeners.start("\(uid)/\(limit)", onChange)
+    }
+    func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> (rows: [LedgerRow], next: LedgerCursor?) {
+        let r: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = lock.withLock {
+            _rowsPageCalls.append((uid, after?.token as? Int, limit))
+            return _rowsPageResult
+        }
+        return try r.get()
+    }
+    func rows(uid: String, transferId: String) async throws -> [LedgerRow] {
+        let r: Result<[LedgerRow], Error> = lock.withLock {
+            _rowsCalls.append((uid, transferId))
+            return _rowsResult
+        }
+        return try r.get()
+    }
+    func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> (entries: [AuditEntry], next: AuditCursor?) {
+        let r: Result<(entries: [AuditEntry], next: AuditCursor?), Error> = lock.withLock {
+            _auditPageCalls.append((archive, after?.token as? Int, limit))
+            return _auditPageResult
+        }
+        return try r.get()
+    }
+}
+
+extension FakeChannel {
+    func start(_ handler: @escaping (Loadable<T>) -> Void) -> Listening { start("", handler) }
+}
+
+enum FakeMethod: String {
+    case createAccount, createWithdrawalRequest, cancelWithdrawalRequest, approveWithdrawalRequest
+    case rejectWithdrawalRequest, adminCreateTransaction, reverseTransaction, approveRateChange
+    case rejectRateChange, updateBankSettings, sendStatements, setupAdmin
+}
+
+enum FakeCall: Equatable {
+    case createAccount
+    case createWithdrawalRequest(key: OperationKey, amount: Cents, description: String)
+    case cancelWithdrawalRequest(key: OperationKey, requestId: String)
+    case approveWithdrawalRequest(key: OperationKey, requestId: String)
+    case rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?)
+    case adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?)
+    case reverseTransaction(key: OperationKey, transferId: String, reason: String)
+    case approveRateChange(key: OperationKey, rateChangeId: String)
+    case rejectRateChange(key: OperationKey, rateChangeId: String)
+    case updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?)
+    case sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?)
+    case setupAdmin(key: OperationKey, uid: String)
+
+    /// The idempotency key, for every call except createAccount.
+    var key: OperationKey? {
+        switch self {
+        case .createAccount: return nil
+        case .createWithdrawalRequest(let k, _, _), .cancelWithdrawalRequest(let k, _),
+             .approveWithdrawalRequest(let k, _), .rejectWithdrawalRequest(let k, _, _),
+             .adminCreateTransaction(let k, _, _, _, _, _), .reverseTransaction(let k, _, _),
+             .approveRateChange(let k, _), .rejectRateChange(let k, _), .updateBankSettings(let k, _, _),
+             .sendStatements(let k, _, _, _), .setupAdmin(let k, _):
+            return k
+        }
+    }
+}
+
+final class FakeBankCalling: BankCalling, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls: [FakeCall] = []
+    private var queues: [FakeMethod: [Result<Any, Error>]] = [:]
+
+    var calls: [FakeCall] { lock.withLock { _calls } }
+
+    func enqueue(_ method: FakeMethod, _ value: Any) {
+        lock.withLock { queues[method, default: []].append(.success(value)) }
+    }
+    func enqueueError(_ method: FakeMethod, _ error: Error) {
+        lock.withLock { queues[method, default: []].append(.failure(error)) }
+    }
+
+    private func record(_ call: FakeCall, _ method: FakeMethod) -> Result<Any, Error>? {
+        lock.withLock {
+            _calls.append(call)
+            guard var q = queues[method], !q.isEmpty else { return nil }
+            let first = q.removeFirst()
+            queues[method] = q
+            return first
+        }
+    }
+    private func result<T>(_ call: FakeCall, _ method: FakeMethod, default fallback: T) throws -> T {
+        guard let r = record(call, method) else { return fallback }
+        switch r {
+        case .failure(let e): throw e
+        case .success(let v):
+            guard let typed = v as? T else { preconditionFailure("queued \(v) for \(method), expected \(T.self)") }
+            return typed
+        }
+    }
+
+    func createAccount() async throws -> (bankId: String, created: Bool) {
+        try result(.createAccount, .createAccount, default: (bankId: "bank-1", created: false))
+    }
+    func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
+        try result(.createWithdrawalRequest(key: key, amount: amount, description: description), .createWithdrawalRequest, default: key.value)
+    }
+    func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws {
+        try result(.cancelWithdrawalRequest(key: key, requestId: requestId), .cancelWithdrawalRequest, default: ())
+    }
+    func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String {
+        try result(.approveWithdrawalRequest(key: key, requestId: requestId), .approveWithdrawalRequest, default: key.value)
+    }
+    func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws {
+        try result(.rejectWithdrawalRequest(key: key, requestId: requestId, reason: reason), .rejectWithdrawalRequest, default: ())
+    }
+    func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents {
+        try result(.adminCreateTransaction(key: key, uid: uid, type: type, amount: amount, description: description, businessDate: businessDate), .adminCreateTransaction, default: Cents(value: 0))
+    }
+    func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] {
+        try result(.reverseTransaction(key: key, transferId: transferId, reason: reason), .reverseTransaction, default: [String]())
+    }
+    func approveRateChange(key: OperationKey, rateChangeId: String) async throws {
+        try result(.approveRateChange(key: key, rateChangeId: rateChangeId), .approveRateChange, default: ())
+    }
+    func rejectRateChange(key: OperationKey, rateChangeId: String) async throws {
+        try result(.rejectRateChange(key: key, rateChangeId: rateChangeId), .rejectRateChange, default: ())
+    }
+    func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? {
+        try result(.updateBankSettings(key: key, premiumPercent: premiumPercent, allowNewUsers: allowNewUsers), .updateBankSettings, default: String?.none)
+    }
+    func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult {
+        try result(.sendStatements(key: key, uid: uid, year: year, month: month), .sendStatements,
+                   default: StatementsResult(year: year ?? 2026, month: month ?? 12, sent: 0, skipped: 0))
+    }
+    func setupAdmin(key: OperationKey, uid: String) async throws {
+        try result(.setupAdmin(key: key, uid: uid), .setupAdmin, default: ())
+    }
+}

@@ -1,0 +1,20 @@
+import Foundation
+
+public protocol BankCalling: Sendable {
+    func createAccount() async throws -> (bankId: String, created: Bool)
+    func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String
+    func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws
+    /// returns the transferId
+    func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String
+    func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws
+    /// returns the balance after
+    func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents
+    /// returns negativeUids
+    func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String]
+    func approveRateChange(key: OperationKey, rateChangeId: String) async throws
+    func rejectRateChange(key: OperationKey, rateChangeId: String) async throws
+    /// returns the rateChangeId, if a proposal was made. Send the premium as a JSON number built from the Decimal, never a Double.
+    func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String?
+    func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult
+    func setupAdmin(key: OperationKey, uid: String) async throws
+}

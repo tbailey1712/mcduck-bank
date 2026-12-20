@@ -1,0 +1,151 @@
+import Foundation
+
+public enum Role: String, Sendable { case member, manager }
+public enum EntryType: String, Sendable {
+    case deposit, interest, withdrawal
+    case serviceCharge = "service_charge"
+    case bankfee, reversal
+}
+public enum RequestStatus: String, Sendable { case pending, approved, rejected, cancelled }
+public enum RateChangeStatus: String, Sendable { case pending, approved, rejected, superseded }
+
+public struct Account: Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let email: String
+    public let balance: Cents
+    public let held: Cents
+    public var available: Cents { Cents(value: balance.value - held.value) }
+    public init(id: String, displayName: String, email: String, balance: Cents, held: Cents) {
+        self.id = id; self.displayName = displayName; self.email = email
+        self.balance = balance; self.held = held
+    }
+}
+
+public struct LedgerRow: Equatable, Sendable {
+    public let id: String
+    public let userId: String
+    public let amount: Cents
+    public let direction: Direction
+    public let type: EntryType?
+    public let rawType: String
+    public let description: String
+    public let timestamp: Date
+    public let businessDate: String
+    public let transferId: String
+    public let balanceAfter: Cents?
+    public let requestId: String?
+    public let reverses: String?
+    public let reversedBy: String?
+    public init(id: String, userId: String, amount: Cents, direction: Direction, type: EntryType?,
+                rawType: String, description: String, timestamp: Date, businessDate: String,
+                transferId: String, balanceAfter: Cents?, requestId: String?, reverses: String?,
+                reversedBy: String?) {
+        self.id = id; self.userId = userId; self.amount = amount; self.direction = direction
+        self.type = type; self.rawType = rawType; self.description = description
+        self.timestamp = timestamp; self.businessDate = businessDate; self.transferId = transferId
+        self.balanceAfter = balanceAfter; self.requestId = requestId; self.reverses = reverses
+        self.reversedBy = reversedBy
+    }
+}
+
+public struct WithdrawalRequest: Equatable, Sendable {
+    public let id: String
+    public let userId: String
+    public let amount: Cents
+    public let description: String
+    public let status: RequestStatus
+    public let createdAt: Date
+    public let reason: String?
+    public let transferId: String?
+    public let reversedByTransferId: String?
+    public init(id: String, userId: String, amount: Cents, description: String, status: RequestStatus,
+                createdAt: Date, reason: String?, transferId: String?, reversedByTransferId: String?) {
+        self.id = id; self.userId = userId; self.amount = amount; self.description = description
+        self.status = status; self.createdAt = createdAt; self.reason = reason
+        self.transferId = transferId; self.reversedByTransferId = reversedByTransferId
+    }
+}
+
+public struct RateChange: Equatable, Sendable {
+    public let id: String
+    public let status: RateChangeStatus
+    public let currentPercent: Decimal
+    public let proposedPercent: Decimal
+    public let benchmarkPercent: Decimal
+    public let premiumPercent: Decimal
+    public let createdAt: Date
+    public init(id: String, status: RateChangeStatus, currentPercent: Decimal, proposedPercent: Decimal,
+                benchmarkPercent: Decimal, premiumPercent: Decimal, createdAt: Date) {
+        self.id = id; self.status = status; self.currentPercent = currentPercent
+        self.proposedPercent = proposedPercent; self.benchmarkPercent = benchmarkPercent
+        self.premiumPercent = premiumPercent; self.createdAt = createdAt
+    }
+}
+
+public struct Bank: Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let allowNewUsers: Bool
+    public let ratePercent: Decimal
+    public let premiumPercent: Decimal
+    public let benchmarkPercent: Decimal
+    public init(id: String, name: String, allowNewUsers: Bool, ratePercent: Decimal,
+                premiumPercent: Decimal, benchmarkPercent: Decimal) {
+        self.id = id; self.name = name; self.allowNewUsers = allowNewUsers
+        self.ratePercent = ratePercent; self.premiumPercent = premiumPercent
+        self.benchmarkPercent = benchmarkPercent
+    }
+}
+
+public struct BankSettings: Equatable, Sendable {
+    public let houseAccountUid: String
+    public let managerUids: [String]
+    public let pendingRateChangeId: String?
+    public let latestBenchmarkPercent: Decimal?
+    public let latestBenchmarkDate: String?
+    public init(houseAccountUid: String, managerUids: [String], pendingRateChangeId: String?,
+                latestBenchmarkPercent: Decimal?, latestBenchmarkDate: String?) {
+        self.houseAccountUid = houseAccountUid; self.managerUids = managerUids
+        self.pendingRateChangeId = pendingRateChangeId
+        self.latestBenchmarkPercent = latestBenchmarkPercent
+        self.latestBenchmarkDate = latestBenchmarkDate
+    }
+}
+
+public struct AuditEntry: Equatable, Sendable {
+    public let id: String
+    public let at: Date
+    public let actorUid: String?
+    public let action: String
+    public let targetUid: String?
+    /// Raw fallback (the action or event type); the readable sentence comes later.
+    public let summary: String
+    public init(id: String, at: Date, actorUid: String?, action: String, targetUid: String?, summary: String) {
+        self.id = id; self.at = at; self.actorUid = actorUid; self.action = action
+        self.targetUid = targetUid; self.summary = summary
+    }
+}
+
+public struct StatementFailure: Equatable, Sendable {
+    public let uid: String
+    public let code: String
+    public init(uid: String, code: String) { self.uid = uid; self.code = code }
+}
+
+public struct StatementsResult: Equatable, Sendable {
+    public let year: Int
+    public let month: Int
+    public let sent: Int
+    public let skipped: Int
+    public let sentUids: [String]
+    public let skippedUids: [String]
+    public let failed: [StatementFailure]
+    public let alreadyRequested: Bool
+    public init(year: Int, month: Int, sent: Int, skipped: Int, sentUids: [String] = [],
+                skippedUids: [String] = [], failed: [StatementFailure] = [], alreadyRequested: Bool = false) {
+        self.year = year; self.month = month; self.sent = sent; self.skipped = skipped
+        self.sentUids = sentUids; self.skippedUids = skippedUids; self.failed = failed
+        self.alreadyRequested = alreadyRequested
+    }
+}

@@ -1,0 +1,43 @@
+import XCTest
+@testable import BankCore
+
+final class BankErrorTests: XCTestCase {
+    func test_registrationClosed() {
+        XCTAssertEqual(BankError.from(code: "failed-precondition", message: "New accounts are not being accepted right now."), .registrationClosed)
+    }
+    func test_managersOnly() {
+        XCTAssertEqual(BankError.from(code: "permission-denied", message: "Only a manager can do this."), .managersOnly)
+    }
+    func test_notInABank() {
+        XCTAssertEqual(BankError.from(code: "permission-denied", message: "This account does not belong to a bank."), .notInABank)
+    }
+    func test_unauthenticated() {
+        XCTAssertEqual(BankError.from(code: "unauthenticated", message: "Sign in first."), .notSignedIn)
+    }
+    func test_abortedIsRetryableAndRemembersCode() {
+        let e = BankError.from(code: "aborted", message: "The bank was busy. Send the same request again.")
+        XCTAssertEqual(e, .retryable(code: "aborted", message: "The bank was busy. Send the same request again."))
+        XCTAssertTrue(e.isRetryable)
+        XCTAssertEqual(e.message, "The bank was busy. Send the same request again.")
+        for c in ["unavailable", "deadline-exceeded", "internal"] {
+            XCTAssertEqual(BankError.from(code: c, message: "m"), .retryable(code: c, message: "m"))
+        }
+    }
+    func test_refusedKeepsMessage() {
+        let e = BankError.from(code: "failed-precondition", message: "Not enough available balance.")
+        XCTAssertEqual(e, .refused("Not enough available balance."))
+        XCTAssertFalse(e.isRetryable)
+        XCTAssertEqual(e.message, "Not enough available balance.")
+        for c in ["not-found", "invalid-argument", "permission-denied"] {
+            XCTAssertEqual(BankError.from(code: c, message: "x"), .refused("x"))
+        }
+    }
+    func test_keyReused() {
+        XCTAssertEqual(BankError.from(code: "already-exists", message: "This request key was already used for a different request."), .keyReused)
+        XCTAssertEqual(BankError.from(code: "already-exists", message: "This request key was already used."), .refused("This request key was already used."))
+    }
+    func test_unknownCodeIsRefused() {
+        XCTAssertEqual(BankError.from(code: "data-loss", message: "x"), .refused("x"))
+        XCTAssertFalse(BankError.offline.message.isEmpty)
+    }
+}
