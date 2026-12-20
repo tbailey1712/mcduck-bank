@@ -120,6 +120,7 @@ class Context {
     this.blockers = [];
     this.warnings = [];
     this.attention = [];
+    this.skippedRequests = new Map(); // request id -> what the report lists
     this.dropped = {};
     this.commentsDropped = 0;
   }
@@ -168,7 +169,18 @@ function planRequests(c, requests, accounts) {
     if (!STATUSES.includes(data.status)) { bad('unknown status'); continue; }
     const cents = centsFrom(data.amount);
     if (cents === null) { bad('amount is not a positive number of whole cents or more'); continue; }
-    if (!isText(data.user_id) || !accounts.has(data.user_id)) { bad('belongs to no account'); continue; }
+    // Not a blocker: nothing in the new bank can own it, so it is left behind and listed.
+    if (!isText(data.user_id) || !accounts.has(data.user_id)) {
+      c.skippedRequests.set(id, {
+        id,
+        uid: isText(data.user_id) ? ref(data.user_id) : 'none',
+        status: data.status,
+        amountCents: cents,
+        createdAt: isTs(data.created_at) ? data.created_at.toDate().toISOString().slice(0, 10) : 'unknown',
+      });
+      c.flag(`request ${ref(id)} belongs to no account and was not copied`);
+      continue;
+    }
     if (!isTs(data.created_at)) { bad('has no created_at time'); continue; }
     if (data.description !== undefined && typeof data.description !== 'string') { bad('description is not text'); continue; }
     if (data.transaction_id !== undefined && !isText(data.transaction_id)) { bad('transaction_id is not text'); continue; }
@@ -250,7 +262,8 @@ function linkRequests(c, rows, requests) {
     const id = row.data.task_id;
     if (id === undefined) continue;
     const req = requests.get(id);
-    if (!req) c.warn(`transaction ${ref(row.id)} names request ${ref(id)}, which is missing; the link was dropped`);
+    if (!req && c.skippedRequests.has(id)) c.warn(`transaction ${ref(row.id)} names request ${ref(id)}, which belongs to no account and was not copied; the link was dropped`);
+    else if (!req) c.warn(`transaction ${ref(row.id)} names request ${ref(id)}, which is missing; the link was dropped`);
     else if (row.type !== 'withdrawal') c.warn(`transaction ${ref(row.id)} is a ${row.type} but names request ${ref(id)}; the link was dropped`);
     else if (req.uid !== row.uid) c.warn(`transaction ${ref(row.id)} names request ${ref(id)}, which belongs to a different account; the link was dropped`);
     else if (linked.has(id)) c.warn(`transactions ${ref(linked.get(id).id)} and ${ref(row.id)} both name request ${ref(id)}; only the first was linked`);
@@ -542,6 +555,7 @@ function buildReport(c, ctx) {
     bankName: options.bankName,
     generatedAt: options.now.toISOString(),
     blockers: c.blockers.slice(),
+    requestsSkipped: [...c.skippedRequests.values()].sort((x, y) => (x.id < y.id ? -1 : 1)),
     warnings: c.warnings.slice(),
     attention: c.attention.slice(),
     accounts: accountLines,
@@ -561,6 +575,7 @@ function buildReport(c, ctx) {
       accounts: accounts.size,
       transactions: rows.length,
       requests: requests.size,
+      requestsSkipped: c.skippedRequests.size,
       auditLogs: auditCount,
       interestReservations: interest.length,
       signInsImported: signIns.length,

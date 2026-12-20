@@ -121,7 +121,7 @@ async function run(options, deps) {
   const file = writeReport(dir, `migration-${options.bankId}-${stamp}.txt`, renderReport(plan.report));
   const c = plan.report.counts;
   log(`${options.write ? 'WRITE' : 'DRY RUN'}: bank ${options.bankId}, ${options.from} to ${options.to}`);
-  log(`Counts: ${c.accounts} accounts, ${c.transactions} transactions, ${c.requests} requests, ${c.auditLogs} audit logs, ${c.interestReservations} interest reservations, ${c.signInsImported} sign-ins to import, ${c.roundedRows} rounded rows, ${c.needsReview} accounts to review`);
+  log(`Counts: ${c.accounts} accounts, ${c.transactions} transactions, ${c.requests} requests, ${c.requestsSkipped} requests skipped, ${c.auditLogs} audit logs, ${c.interestReservations} interest reservations, ${c.signInsImported} sign-ins to import, ${c.roundedRows} rounded rows, ${c.needsReview} accounts to review`);
   log(`House account ${options.houseUid}; manager ${options.managerUid}`);
   const left = plan.report.notCopied;
   const notCopied = [left.collections.length ? `collections ${left.collections.join(', ')}` : null, left.systemDocuments.length ? `system documents ${left.systemDocuments.join(', ')}` : null].filter(Boolean);

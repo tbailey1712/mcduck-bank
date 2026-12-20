@@ -180,6 +180,23 @@ test('a write produces the planned documents, and reconcile finds no mismatch', 
   assert.deepEqual((await auth.getUser('manager-1')).customClaims, { bank_id: BANK, role: 'manager' });
 });
 
+test('a request of a user with no account is skipped, and the write, read-back and reconcile are clean', async () => {
+  await src.doc('withdrawal_tasks/req-stray').set({
+    user_id: 'nobody-1', amount: 1, status: 'approved', created_at: ts('2026-11-01T16:00:00Z'), transaction_id: 'gone-1', created_by: 'nobody-1',
+  });
+  await src.doc('transactions/wd-2').set({
+    user_id: 'member-1', transaction_type: 'withdrawal', amount: 1, timestamp: ts('2026-11-02T16:00:00Z'), task_id: 'req-stray',
+  });
+  assert.equal(await run({ ...OPTIONS, write: true }, deps()), 0);
+  assert.match(lines.join('\n'), /2 requests, 1 requests skipped/);
+  assert.match(lines.join('\n'), /WARNING: request req-stray belongs to no account and was not copied/);
+  assert.match(lines.join('\n'), /WARNING: transaction wd-2 names request req-stray/);
+  assert.equal((await dst.doc(`banks/${BANK}/withdrawal_tasks/req-stray`).get()).exists, false);
+  assert.equal((await dst.doc(`banks/${BANK}/transactions/wd-2`).get()).data().request_id, null);
+  assert.deepEqual(await verifyMigration(dst, auth, await planOf()), []);
+  assert.deepEqual((await runReconcile({ db: dst }, BANK)).mismatches, []);
+});
+
 test('on migrated settings a newer Fed figure dated before the migration day is still used by a premium change', async () => {
   assert.equal(await run({ ...OPTIONS, write: true }, deps()), 0); // stored benchmark 4.14, rate 2
   const ctx = {

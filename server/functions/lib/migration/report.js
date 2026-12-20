@@ -38,6 +38,9 @@ function renderReport(r) {
     ...r.notCopied.collections.map((n) => `collection ${n}`),
     ...r.notCopied.systemDocuments.map((n) => `system document ${n}`),
   ]));
+  out.push(...section('REQUESTS NOT COPIED: requests whose user has no account', r.requestsSkipped.map((x) => (
+    `request ${x.id} (user ${x.uid}): status ${x.status}, amount ${cents(x.amountCents)}, created ${x.createdAt}`
+  ))));
   out.push(...section('DROPPED FIELDS: names not recognised, with how many documents had each', Object.entries(r.droppedFields).flatMap(
     ([collection, fields]) => Object.entries(fields).map(([name, n]) => `${collection}.${name}: ${n}`),
   )));

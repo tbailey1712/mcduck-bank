@@ -321,6 +321,49 @@ test('audit logs are copied as they are under their own ids', () => {
   assert.deepEqual(doc(p, 'banks/bank-1/audit_logs/log-1').data, data);
 });
 
+test('a request whose user has no account is skipped, listed and warned about, not a blocker', () => {
+  const stray = (id, extra = {}) => ({ id, data: { user_id: 'nobody-1', amount: 1, status: 'approved', created_at: ts('2026-03-01T07:00:00Z'), transaction_id: 'gone-1', ...extra } });
+  const p = plan(source({
+    transactions: [row('t1', 'member-1', 'deposit', 5, '2026-03-01T07:00:00Z')],
+    requests: [stray('r1'), stray('r2', { user_id: undefined, status: 'pending', amount: 2.5 })],
+  }));
+  assert.deepEqual(p.blockers, []);
+  assert.equal(doc(p, 'banks/bank-1/withdrawal_tasks/r1'), undefined);
+  assert.equal(doc(p, 'banks/bank-1/withdrawal_tasks/r2'), undefined);
+  assert.equal(p.report.counts.requests, 0);
+  assert.equal(p.report.counts.requestsSkipped, 2);
+  assert.equal(p.report.counts.warnings, p.report.warnings.length);
+  assert.deepEqual(p.report.warnings.filter((w) => /request/.test(w)), ['request r1 belongs to no account and was not copied', 'request r2 belongs to no account and was not copied']);
+  assert.deepEqual(p.report.requestsSkipped, [
+    { id: 'r1', uid: 'nobody-1', status: 'approved', amountCents: 100, createdAt: '2026-03-01' },
+    { id: 'r2', uid: 'none', status: 'pending', amountCents: 250, createdAt: '2026-03-01' },
+  ]);
+  const text = renderReport(p.report);
+  assert.match(section(text, 'ATTENTION'), /request r1 belongs to no account and was not copied/);
+  assert.match(section(text, 'REQUESTS NOT COPIED'), /request r1 \(user nobody-1\): status approved, amount \$1\.00, created 2026-03-01/);
+  assert.match(section(text, 'COUNTS'), /requestsSkipped: 2/);
+  // A skipped pending request holds nothing, even above the balance.
+  assert.equal(doc(p, 'banks/bank-1/accounts/member-1').data.held_cents, 0);
+  assert.deepEqual(plan(source()).report.requestsSkipped, []);
+});
+
+test('a row of an existing account that names a skipped request is kept, unlinked, with a warning', () => {
+  const p = plan(source({
+    transactions: [
+      row('t1', 'member-1', 'deposit', 5, '2026-03-01T07:00:00Z'),
+      row('w1', 'member-1', 'withdrawal', 1, '2026-03-02T07:00:00Z', { task_id: 'r1' }),
+    ],
+    requests: [{ id: 'r1', data: { user_id: 'nobody-1', amount: 1, status: 'approved', created_at: ts('2026-03-01T07:00:00Z'), transaction_id: 'w1' } }],
+  }));
+  assert.deepEqual(p.blockers, []);
+  assert.equal(doc(p, 'banks/bank-1/transactions/w1').data.request_id, null);
+  assert.match(p.report.warnings.join('\n'), /transaction w1 names request r1, which belongs to no account and was not copied; the link was dropped/);
+  assert.doesNotMatch(p.report.warnings.join('\n'), /which is missing/);
+  assert.equal(doc(p, 'banks/bank-1/accounts/member-1').data.balance_cents, 400);
+  // A row whose own user has no account is still a blocker.
+  assert.match(blockerFor(source({ transactions: [row('t9', 'nobody-1', 'deposit', 1, '2026-03-01T07:00:00Z', { task_id: 'r1' })] })), /t9.*account/);
+});
+
 test('each blocker stops the plan and names the row', () => {
   const cases = [
     ['unknown type', { transactions: [row('t1', 'member-1', 'refund', 1, '2026-03-01T07:00:00Z')] }, /t1.*type/],
@@ -332,7 +375,6 @@ test('each blocker stops the plan and names the row', () => {
     ['missing timestamp', { transactions: [row('t1', 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z', { timestamp: undefined })] }, /t1.*timestamp/],
     ['future timestamp', { transactions: [row('t1', 'member-1', 'deposit', 1, '2027-03-01T07:00:00Z')] }, /t1.*future/],
     ['row with no account', { transactions: [row('t1', 'nobody-1', 'deposit', 1, '2026-03-01T07:00:00Z')] }, /t1.*account/],
-    ['request with no account', { requests: [{ id: 'r1', data: { user_id: 'nobody-1', amount: 1, status: 'pending', created_at: ts('2026-03-01T07:00:00Z') } }] }, /r1.*account/],
     ['request unknown status', { requests: [{ id: 'r1', data: { user_id: 'member-1', amount: 1, status: 'archived', created_at: ts('2026-03-01T07:00:00Z') } }] }, /r1.*status/],
     ['request bad amount', { requests: [{ id: 'r1', data: { user_id: 'member-1', amount: 'ten', status: 'pending', created_at: ts('2026-03-01T07:00:00Z') } }] }, /r1.*amount/],
     ['pending above balance', {
