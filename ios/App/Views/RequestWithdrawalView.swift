@@ -43,7 +43,7 @@ struct RequestWithdrawalView: View {
         }
         .task {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-requestSend") {   // screenshots only
+            if AppEnvironment.current == .emulator, ProcessInfo.processInfo.arguments.contains("-requestSend") {   // screenshots only
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 await model.send()
                 if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-requestThenEditAmount"),

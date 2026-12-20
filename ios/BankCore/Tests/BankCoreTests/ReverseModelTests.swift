@@ -288,6 +288,21 @@ final class ReverseModelTests: XCTestCase {
         XCTAssertEqual(make(row(type: .deposit, direction: .credit), houseUid: nil).0.scopeNotes, [])
     }
 
+    func test_scope_migratedMemberWithdrawal_isHedgedNeverStatedAsFact() async {
+        // Migration shares a transfer only when the old data linked a deposit; most migrated withdrawals are one leg.
+        let w = row(id: "wd-3", transferId: "migrated_wd-3")
+        let (m, calls) = make(w)
+        XCTAssertEqual(m.scopeNotes, ["If this withdrawal also paid the house account, that deposit is reversed too."])
+        m.reason = "Mistake"
+        _ = await m.send()
+        XCTAssertFalse(m.successSentence.contains("also reversed"), m.successSentence)
+        XCTAssertEqual(calls.calls.count, 1)
+    }
+
+    func test_scope_nativeMemberWithdrawal_staysDefinite() {
+        XCTAssertEqual(make(row()).0.scopeNotes, ["This also reverses the matching deposit in the house account (Pat)."])
+    }
+
     func test_ownerNotice() {
         let (m, _) = make()
         XCTAssertEqual(m.ownerNotice, "Robin will be notified and will see this reason in their transaction history.")

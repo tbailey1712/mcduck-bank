@@ -99,7 +99,7 @@ public final class ReverseModel {
             || (row.transferId.hasPrefix("migrated_") && row.transferId != "migrated_" + row.id))
         if houseLeg && (isHouseRow || houseUid == nil) { return .houseSideOfTwoLegs }
         if row.type == .withdrawal && !isHouseRow {
-            return houseUid == nil ? .maybeTwoLegs : .memberSideOfTwoLegs
+            return houseUid == nil || row.transferId.hasPrefix("migrated_") ? .maybeTwoLegs : .memberSideOfTwoLegs
         }
         return .single
     }
