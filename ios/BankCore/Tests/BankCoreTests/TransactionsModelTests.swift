@@ -344,4 +344,149 @@ final class TransactionsModelTests: XCTestCase {
         XCTAssertEqual(DisplayText.longDate(businessDate: "2026-11-19"), "Nov 19, 2026")
         XCTAssertNil(DisplayText.longDate(businessDate: "2026-13-19"))
     }
+
+    // MARK: - Fix round 1
+
+    func test_loadMore_whileARefreshIsInFlight_doesNothing_andPagingContinuesFromTheNewCursor() async {
+        let (m, reads) = make()
+        reads.enqueueRowsPage(.success((rows: [row("a1"), row("a2")], next: FakeBankReading.fakeCursor(1))))
+        reads.enqueueRowsPage(.success((rows: [row("new"), row("a1")], next: FakeBankReading.fakeCursor(5))))
+        reads.enqueueRowsPage(.success((rows: [row("b1")], next: nil)))
+        m.start()
+        await m.waitForLoad()
+        let gate = reads.holdNextRowsPage()
+        let refresh = Task { await m.refresh() }
+        await gate.waitUntilEntered()
+        await m.loadMore()                                   // must not read from the old cursor
+        XCTAssertEqual(reads.rowsPageCalls.count, 2, "no read while the reload is awaiting")
+        gate.release()
+        await refresh.value
+        XCTAssertEqual(ids(m), ["new", "a1"])
+        await m.loadMore()
+        XCTAssertEqual(reads.rowsPageCalls.map(\.after), [nil, nil, 5], "paging continues from the refreshed first page's cursor")
+        XCTAssertEqual(ids(m), ["new", "a1", "b1"])
+    }
+
+    func test_loadMore_whileARestartIsInFlight_doesNothing() async {
+        let (m, reads) = make()
+        reads.enqueueRowsPage(.success((rows: [row("a1"), row("a2")], next: FakeBankReading.fakeCursor(1))))
+        reads.enqueueRowsPage(.success((rows: [row("new")], next: nil)))
+        m.start()
+        await m.waitForLoad()
+        m.stop()
+        let gate = reads.holdNextRowsPage()
+        m.start()
+        await gate.waitUntilEntered()
+        await m.loadMore()
+        XCTAssertEqual(reads.rowsPageCalls.count, 2, "the old cursor is not used while the restart's first page is awaited")
+        gate.release()
+        await m.waitForLoad()
+        XCTAssertEqual(ids(m), ["new"])
+        XCTAssertFalse(m.hasMore)
+    }
+
+    func test_loadMore_startedBeforeARefresh_isDropped_andNextPageUsesTheRefreshedCursor() async {
+        let (m, reads) = make()
+        reads.enqueueRowsPage(.success((rows: [row("a1")], next: FakeBankReading.fakeCursor(1))))
+        reads.enqueueRowsPage(.success((rows: [row("stale")], next: FakeBankReading.fakeCursor(2))))
+        reads.enqueueRowsPage(.success((rows: [row("new")], next: FakeBankReading.fakeCursor(9))))
+        reads.enqueueRowsPage(.success((rows: [row("b1")], next: nil)))
+        m.start()
+        await m.waitForLoad()
+        let gate = reads.holdNextRowsPage()
+        let more = Task { await m.loadMore() }
+        await gate.waitUntilEntered()
+        await m.refresh()
+        gate.release()
+        await more.value
+        XCTAssertEqual(ids(m), ["new"])
+        await m.loadMore()
+        XCTAssertEqual(reads.rowsPageCalls.map(\.after), [nil, 1, nil, 9])
+        XCTAssertEqual(ids(m), ["new", "b1"])
+    }
+
+    func test_threePages_advanceTheCursorEachTime() async {
+        let (m, reads) = make()
+        reads.enqueueRowsPage(.success((rows: [row("a")], next: FakeBankReading.fakeCursor(1))))
+        reads.enqueueRowsPage(.success((rows: [row("b")], next: FakeBankReading.fakeCursor(2))))
+        reads.enqueueRowsPage(.success((rows: [row("c")], next: nil)))
+        m.start()
+        await m.waitForLoad()
+        await m.loadMore()
+        await m.loadMore()
+        XCTAssertEqual(reads.rowsPageCalls.map(\.after), [nil, 1, 2])
+        XCTAssertEqual(ids(m), ["a", "b", "c"])
+    }
+
+    func test_everyRead_usesTheAccountUid_notTheSignedInPersons() async {
+        let reads = FakeBankReading()
+        let m = TransactionsModel(identity: robin, accountUid: "member-9", reads: reads)   // robin is member-1
+        reads.enqueueRowsPage(.success((rows: [row("a")], next: FakeBankReading.fakeCursor(1))))
+        reads.enqueueRowsPage(.success((rows: [row("b")], next: nil)))
+        reads.enqueueRowsPage(.success((rows: [row("c")], next: nil)))
+        m.start()
+        await m.waitForLoad()
+        await m.loadMore()
+        await m.refresh()
+        XCTAssertEqual(reads.rowsPageCalls.map(\.uid), ["member-9", "member-9", "member-9"])
+    }
+
+    func test_detail_signAndColourFollowDirection_notType() {
+        let (m, _) = make()
+        let debitReversal = m.detail(for: row("r", .reversal, 5_000, .debit))
+        XCTAssertEqual(debitReversal.amountText, "-$50.00")
+        XCTAssertFalse(debitReversal.isCredit)
+        let creditWithdrawal = m.detail(for: row("w", .withdrawal, 5_000, .credit))
+        XCTAssertEqual(creditWithdrawal.amountText, "+$50.00")
+        XCTAssertTrue(creditWithdrawal.isCredit)
+    }
+
+    func test_refresh_resultAfterStop_isDropped() async {
+        let (m, reads) = make()
+        reads.enqueueRowsPage(.success((rows: [row("a")], next: nil)))
+        reads.enqueueRowsPage(.success((rows: [row("new")], next: nil)))
+        m.start()
+        await m.waitForLoad()
+        let gate = reads.holdNextRowsPage()
+        let task = Task { await m.refresh() }
+        await gate.waitUntilEntered()
+        m.stop()
+        gate.release()
+        await task.value
+        XCTAssertEqual(ids(m), ["a"], "a refresh that finishes after stop() changes nothing")
+    }
+
+    func test_refresh_clearsTheSkippedFlag_whenTheNewPagesHaveNoSkips() async {
+        let (m, reads) = make()
+        reads.enqueueRowsPage(.success((rows: [row("a")], next: nil)), skipped: 1)
+        reads.enqueueRowsPage(.success((rows: [row("a")], next: nil)), skipped: 0)
+        m.start()
+        await m.waitForLoad()
+        XCTAssertTrue(m.hasSkippedRows)
+        await m.refresh()
+        XCTAssertFalse(m.hasSkippedRows)
+    }
+
+    func test_unparseableBusinessDate_groupsByTheCentralPostingMonth() async {
+        let (m, reads) = make()
+        // 2026-12-01 03:00 UTC is still November 30 in Chicago.
+        let at = Date(timeIntervalSince1970: 1_796_094_000)
+        XCTAssertEqual(CentralDate.string(from: at), "2026-11-30")
+        reads.enqueueRowsPage(.success((rows: [
+            LedgerRow(id: "x", userId: "member-1", amount: Cents(value: 1), direction: .credit, type: .deposit, rawType: "deposit",
+                      description: "", timestamp: at, businessDate: "soon", transferId: "t", balanceAfter: nil,
+                      requestId: nil, reverses: nil, reversedBy: nil)], next: nil)))
+        m.start()
+        await m.waitForLoad()
+        guard case .loaded(let s) = m.sections else { return XCTFail("\(m.sections)") }
+        XCTAssertEqual(s.map(\.id), ["2026-11"])
+        XCTAssertEqual(s.map(\.title), ["November 2026"])
+    }
+
+    func test_descriptionThatRepeatsTheTitle_isShownOnce() {
+        XCTAssertNil(row("a", .interest, text: "Interest").historyDescription)
+        XCTAssertNil(row("a", .interest, text: " interest ").historyDescription)
+        XCTAssertEqual(row("a", .interest, text: "Monthly interest").historyDescription, "Monthly interest")
+        XCTAssertEqual(row("a", .interest, text: "Interest").spokenSummary, "Interest, plus 1 dollar, Dec 1")
+    }
 }

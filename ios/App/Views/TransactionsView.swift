@@ -5,16 +5,42 @@ import BankCore
 struct TransactionsView: View {
     let model: TransactionsModel
     @State private var selected: LedgerRow?
+    @State private var sentinelVisible = false
+    @State private var isRefreshing = false
+    #if DEBUG
+    @State private var debugDone = false
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    /// Pull to refresh does not exist on the Mac (and is awkward with a keyboard on iPad): a button, also Cmd-R.
+    private var showsRefreshButton: Bool {
+        #if os(macOS)
+        true
+        #else
+        sizeClass == .regular
+        #endif
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Spacing.section) {
-                    Text("Transactions")
-                        .textStyle(Theme.Typography.headlineLgMobile)
-                        .foregroundStyle(Theme.onSurface)
-                        .accessibilityAddTraits(.isHeader)
+                    HStack {
+                        Text("Transactions")
+                            .textStyle(Theme.Typography.headlineLgMobile)
+                            .foregroundStyle(Theme.onSurface)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        if showsRefreshButton {
+                            Button {
+                                isRefreshing = true
+                                Task { await model.refresh(); isRefreshing = false }
+                            } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                                .keyboardShortcut("r", modifiers: .command)
+                                .disabled(isRefreshing)
+                        }
+                    }
                     if let error = model.refreshError {
                         Text("Couldn't refresh. " + ErrorStateView.message(for: error))
                             .textStyle(Theme.Typography.labelSm)
@@ -27,9 +53,15 @@ struct TransactionsView: View {
                                         EmptyStateView(symbol: "list.bullet.rectangle.portrait", title: "No transactions yet",
                                                        message: "Your deposits, withdrawals, and monthly interest will appear here.")
                                     }) { sections in
-                        VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+                        // Lazy: a row's onAppear means it scrolled into view, so only the first page loads until then.
+                        LazyVStack(alignment: .leading, spacing: Theme.Spacing.section) {
                             ForEach(sections) { section in sectionView(section) }
                             footer.id("footer")
+                            // The next page is read when this reaches the screen (and again if a page leaves it still there).
+                            Color.clear.frame(height: 1)
+                                .onAppear { sentinelVisible = true; loadNext() }
+                                .onDisappear { sentinelVisible = false }
+                                .onChange(of: model.rowCount) { _, _ in if sentinelVisible { loadNext() } }
                         }
                     }
                 }
@@ -50,12 +82,17 @@ struct TransactionsView: View {
             }
             #if DEBUG
             .onChange(of: model.sections) { _, value in debugActions(value, proxy) }
+            // `-showRowCount` (screenshots only): how many rows are loaded, to show that paging is lazy.
+            .overlay(alignment: .topTrailing) {
+                if ProcessInfo.processInfo.arguments.contains("-showRowCount") {
+                    Text("\(model.rowCount) rows loaded").font(.caption2).padding(4).background(.black.opacity(0.7)).padding(.top, 48)
+                }
+            }
             #endif
         }
     }
 
     private func sectionView(_ section: MonthSection) -> some View {
-        let last = section.rows.last
         return VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) {
             Text(section.title)
                 .textStyle(Theme.Typography.labelMd)
@@ -67,11 +104,7 @@ struct TransactionsView: View {
                     Button { selected = row } label: { LedgerRowView(row: row, style: .history) }
                         .buttonStyle(.plain)
                         .accessibilityHint("Shows the details")
-                        .onAppear {
-                            // The last row of the last month asks for the next page.
-                            if row.id == last?.id, section.id == lastSectionId { Task { await model.loadMore() } }
-                        }
-                    if row.id != last?.id { Divider().overlay(Theme.outlineVariant) }
+                    if row.id != section.rows.last?.id { Divider().overlay(Theme.outlineVariant) }
                 }
             }
             .card()
@@ -79,9 +112,9 @@ struct TransactionsView: View {
         }
     }
 
-    private var lastSectionId: String? {
-        if case .loaded(let s) = model.sections { return s.last?.id }
-        return nil
+    private func loadNext() {
+        guard model.loadMoreError == nil else { return }   // after a failure only the Retry row asks again
+        Task { await model.loadMore() }
     }
 
     /// Under the list: a retry row after a failed page, a spinner while loading, "Load more", and, when some entries
@@ -127,7 +160,8 @@ struct TransactionsView: View {
         var index: Int?
         if args.contains("-openFirstEntry") { index = 0 }
         if let i = args.firstIndex(of: "-openEntry"), i + 1 < args.count { index = Int(args[i + 1]) }
-        if let index, selected == nil, rows.indices.contains(index) {
+        if let index, !debugDone, selected == nil, rows.indices.contains(index) {
+            debugDone = true
             Task { try? await Task.sleep(nanoseconds: 400_000_000); selected = rows[index] }
         }
         if args.contains("-scrollToEnd") {

@@ -64,7 +64,7 @@ struct LedgerRowView: View {
                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 if struck { ReversedTag() }
             }
-            if let text = row.descriptionText {
+            if let text = row.historyDescription {
                 Text(text)
                     .textStyle(Theme.Typography.bodyMd)
                     .foregroundStyle(Theme.onSurfaceVariant)

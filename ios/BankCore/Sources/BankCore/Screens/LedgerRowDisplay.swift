@@ -23,12 +23,19 @@ extension LedgerRow {
         return t.isEmpty ? nil : t
     }
 
+    /// The description for a list row: nil when blank or when it only repeats the type's name (the server stores the
+    /// name when no description was given).
+    public var historyDescription: String? {
+        guard let d = descriptionText, d.caseInsensitiveCompare(displayTitle) != .orderedSame else { return nil }
+        return d
+    }
+
     public var dateText: String { DisplayText.shortDate(businessDate: businessDate) ?? businessDate }
 
     /// What VoiceOver reads for the whole row: type, description, amount, date, and "reversed".
     public var spokenSummary: String {
         var parts = [displayTitle]
-        if let d = descriptionText { parts.append(d) }
+        if let d = historyDescription { parts.append(d) }
         parts.append((direction == .credit ? "plus " : "minus ") + DisplayText.spoken(amount))
         parts.append(dateText)
         if isReversed { parts.append("reversed") }

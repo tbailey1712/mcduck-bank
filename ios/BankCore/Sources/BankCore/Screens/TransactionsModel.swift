@@ -63,6 +63,11 @@ public final class TransactionsModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    /// A first page (start, retry, refresh) is awaited: the old cursor must not be used until it has arrived.
+    @ObservationIgnored private var isReloading = false
+
+    /// How many rows are loaded.
+    public var rowCount: Int { if case .loaded(let s) = sections { return s.reduce(0) { $0 + $1.rows.count } }; return 0 }
 
     public init(identity: Identity, accountUid: String, reads: BankReading) {
         self.identity = identity
@@ -76,6 +81,7 @@ public final class TransactionsModel {
         started = true
         generation += 1
         let gen = generation
+        isReloading = true
         loadTask = Task { [weak self] in await self?.loadFirstPage(gen) }
     }
 
@@ -85,6 +91,7 @@ public final class TransactionsModel {
         started = false
         generation += 1
         isLoadingMore = false
+        isReloading = false
         loadTask?.cancel()
     }
 
@@ -94,6 +101,7 @@ public final class TransactionsModel {
         generation += 1
         let gen = generation
         isLoadingMore = false
+        isReloading = true
         loadTask?.cancel()
         rows = []; seen = []; cursor = nil; hasMore = false; hasSkippedRows = false
         loadMoreError = nil; refreshError = nil
@@ -109,6 +117,7 @@ public final class TransactionsModel {
         generation += 1
         let gen = generation
         isLoadingMore = false
+        isReloading = true
         loadTask?.cancel()
         refreshError = nil
         do {
@@ -118,8 +127,10 @@ public final class TransactionsModel {
             append(page)
             loadMoreError = nil
             hasSkippedRows = page.skipped > 0
+            isReloading = false
         } catch {
             guard live(gen) else { return }
+            isReloading = false
             refreshError = Self.bankError(error)
         }
     }
@@ -127,7 +138,7 @@ public final class TransactionsModel {
     /// The next page, when the last row appears or "Load more" is pressed (also the retry after a failure).
     /// Does nothing while another load is running or when there is no next page.
     public func loadMore() async {
-        guard started, hasMore, !isLoadingMore, let after = cursor, case .loaded = sections else { return }
+        guard started, hasMore, !isLoadingMore, !isReloading, let after = cursor, case .loaded = sections else { return }
         isLoadingMore = true
         loadMoreError = nil
         let gen = generation
@@ -136,6 +147,8 @@ public final class TransactionsModel {
             guard live(gen) else { return }
             append(page)
             if page.skipped > 0 { hasSkippedRows = true }
+        } catch is CancellationError {
+            guard live(gen) else { return }
         } catch {
             guard live(gen) else { return }
             loadMoreError = Self.bankError(error)
@@ -189,8 +202,10 @@ public final class TransactionsModel {
             rows = []; seen = []
             hasSkippedRows = page.skipped > 0
             append(page)
+            isReloading = false
         } catch {
             guard !Task.isCancelled, live(gen) else { return }
+            isReloading = false
             sections = .failed(Self.bankError(error))
         }
     }
