@@ -144,4 +144,13 @@ final class DecodingTests: XCTestCase {
             XCTAssertEqual(($0 as? DecodeError)?.field, "direction")
         }
     }
+
+    func test_listSkipsBadDocumentAndReportsIt() {
+        let good = ["user_id": "m", "amount_cents": 5, "description": "x", "status": "pending", "created_at": date] as [String: Any]
+        var bad = good
+        bad["status"] = "weird"
+        let result = Decode.list([("a", good), ("b", bad), ("c", good)], Decode.request)
+        XCTAssertEqual(result.items.map(\.id), ["a", "c"])
+        XCTAssertEqual(result.skipped, [DecodeError(path: "withdrawal_tasks/b", field: "status")])
+    }
 }

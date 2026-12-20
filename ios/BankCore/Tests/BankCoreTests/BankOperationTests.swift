@@ -1,12 +1,11 @@
 import XCTest
 @testable import BankCore
-import class BankCore.Operation
 
-final class OperationTests: XCTestCase {
+final class BankOperationTests: XCTestCase {
     private let busy = BankError.retryable(code: "aborted", message: "busy")
 
-    private func op(_ calling: FakeBankCalling) -> Operation<String> {
-        Operation(delay: { _ in }) { key in
+    private func op(_ calling: FakeBankCalling) -> BankOperation<String> {
+        BankOperation(delay: { _ in }) { key in
             try await calling.createWithdrawalRequest(key: key, amount: Cents(value: 500), description: "Game")
         }
     }
@@ -59,7 +58,7 @@ final class OperationTests: XCTestCase {
 
     func test_concurrentSendsShareOneCall() async throws {
         let counter = Counter()
-        let o = Operation<Int>(delay: { _ in }) { _ in
+        let o = BankOperation<Int>(delay: { _ in }) { _ in
             await counter.bump()
             try await Task.sleep(nanoseconds: 50_000_000)
             return 7
@@ -73,7 +72,7 @@ final class OperationTests: XCTestCase {
     }
 
     func test_defaultDelaysAreHalfAndOneAndAHalfSecond() {
-        XCTAssertEqual(Operation<Int>.defaultDelays, [0.5, 1.5])
+        XCTAssertEqual(BankOperation<Int>.defaultDelays, [0.5, 1.5])
     }
 }
 

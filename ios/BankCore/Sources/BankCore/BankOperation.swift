@@ -8,7 +8,7 @@ public struct OperationKey: Hashable, Sendable {
 
 /// One user action. Holds its key for life, so every retry and every later `send()` reuses it.
 /// Concurrent `send()` calls share one in-flight attempt.
-public final class Operation<Output>: @unchecked Sendable {
+public final class BankOperation<Output>: @unchecked Sendable {
     public static var defaultDelays: [TimeInterval] { [0.5, 1.5] }
 
     public let key: OperationKey
@@ -18,7 +18,7 @@ public final class Operation<Output>: @unchecked Sendable {
     private let lock = NSLock()
     private var inFlight: Task<Output, Error>?
 
-    public init(delays: [TimeInterval] = Operation.defaultDelays,
+    public init(delays: [TimeInterval] = BankOperation.defaultDelays,
                 delay: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
                 _ run: @escaping (OperationKey) async throws -> Output) {
         self.key = .new()

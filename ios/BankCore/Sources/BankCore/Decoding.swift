@@ -11,6 +11,19 @@ public struct DecodeError: Error, Equatable {
 }
 
 public enum Decode {
+    /// Decodes each document on its own so one bad document cannot blank a whole list.
+    public static func list<T>(_ docs: [(id: String, data: [String: Any])],
+                               _ one: (String, [String: Any]) throws -> T) -> (items: [T], skipped: [DecodeError]) {
+        var items: [T] = []
+        var skipped: [DecodeError] = []
+        for doc in docs {
+            do { items.append(try one(doc.id, doc.data)) }
+            catch let e as DecodeError { skipped.append(e) }
+            catch { skipped.append(DecodeError(path: doc.id, field: "")) }
+        }
+        return (items, skipped)
+    }
+
     public static func account(id: String, _ d: [String: Any]) throws -> Account {
         let r = Reader(path: "accounts/\(id)", d)
         return Account(id: id, displayName: r.optString("displayName") ?? "", email: r.optString("email") ?? "",
