@@ -31,4 +31,16 @@ final class CentralDateTests: XCTestCase {
         XCTAssertFalse(CentralDate.isValidBusinessDate("not-a-date", now: now))
         XCTAssertFalse(CentralDate.isValidBusinessDate("2026-12-20 ", now: now))
     }
+
+    func testCentralMidnightBoundary() {
+        let f = ISO8601DateFormatter()
+        XCTAssertEqual(CentralDate.string(from: f.date(from: "2026-12-21T05:59:59Z")!), "2026-12-20")
+        XCTAssertEqual(CentralDate.string(from: f.date(from: "2026-12-21T06:00:00Z")!), "2026-12-21")
+        // Spring-forward and fall-back days
+        XCTAssertEqual(CentralDate.string(from: f.date(from: "2026-03-08T05:59:59Z")!), "2026-03-07")
+        XCTAssertEqual(CentralDate.string(from: f.date(from: "2026-03-08T06:00:00Z")!), "2026-03-08")
+        XCTAssertEqual(CentralDate.string(from: f.date(from: "2026-11-01T04:59:59Z")!), "2026-10-31")
+        XCTAssertEqual(CentralDate.string(from: f.date(from: "2026-11-01T05:00:00Z")!), "2026-11-01")
+        XCTAssertFalse(CentralDate.isValidBusinessDate("2026-12-20x", now: now))
+    }
 }

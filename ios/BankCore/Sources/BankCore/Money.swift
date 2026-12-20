@@ -3,6 +3,16 @@ import Foundation
 public struct Cents: Hashable, Comparable, Codable, Sendable {
     public let value: Int
     public init(value: Int) { self.value = value }
+
+    /// Encodes as a bare integer, the server's wire format.
+    public init(from decoder: Decoder) throws {
+        self.value = try decoder.singleValueContainer().decode(Int.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
     public static func < (lhs: Cents, rhs: Cents) -> Bool { lhs.value < rhs.value }
 }
 
@@ -24,8 +34,12 @@ public enum Money {
         if s.first == "$" { s = s.dropFirst() }
         if s.isEmpty { return .failure(negative ? .notANumber : .empty) }
 
-        let decimalSep = Character(locale.decimalSeparator ?? ".")
-        let groupSep = Character(locale.groupingSeparator ?? ",")
+        var decimalSep: Character = "."
+        var groupSep: Character = ","
+        if let d = locale.decimalSeparator, d.count == 1, let g = locale.groupingSeparator, g.count == 1, d != g {
+            decimalSep = Character(d)
+            groupSep = Character(g)
+        }
 
         let parts = s.split(separator: decimalSep, maxSplits: .max, omittingEmptySubsequences: false)
         guard parts.count <= 2 else { return .failure(.notANumber) }
@@ -50,9 +64,14 @@ public enum Money {
         if trimmed.count > 9 {
             return .failure(negative ? .notPositive : .tooLarge)
         } else if !trimmed.isEmpty {
-            dollars = Int(trimmed) ?? 0
+            guard let d = Int(trimmed) else { return .failure(.notANumber) }
+            dollars = d
         }
-        var fraction = Int(fracText) ?? 0
+        var fraction = 0
+        if !fracText.isEmpty {
+            guard let f = Int(fracText) else { return .failure(.notANumber) }
+            fraction = f
+        }
         if fracText.count == 1 { fraction *= 10 }
         let total = dollars * 100 + fraction
 
@@ -67,7 +86,16 @@ public enum Money {
 
     /// US style, independent of the device locale: "$1,234.56", "-$5.00".
     public static func format(_ cents: Cents) -> String {
-        let magnitude = cents.value.magnitude
+        let body = formatMagnitude(cents.value.magnitude)
+        return cents.value < 0 ? "-" + body : body
+    }
+
+    /// Precondition: `cents` is a positive row amount; the sign comes from `direction`.
+    public static func formatSigned(_ cents: Cents, direction: Direction) -> String {
+        (direction == .credit ? "+" : "-") + formatMagnitude(cents.value.magnitude)
+    }
+
+    private static func formatMagnitude(_ magnitude: UInt) -> String {
         let dollars = String(magnitude / 100)
         var grouped = ""
         for (i, ch) in dollars.reversed().enumerated() {
@@ -75,13 +103,7 @@ public enum Money {
             grouped.append(ch)
         }
         let cc = magnitude % 100
-        let body = "$" + String(grouped.reversed()) + "." + (cc < 10 ? "0" : "") + String(cc)
-        return cents.value < 0 ? "-" + body : body
-    }
-
-    public static func formatSigned(_ cents: Cents, direction: Direction) -> String {
-        let body = format(Cents(value: Int(cents.value.magnitude)))
-        return (direction == .credit ? "+" : "-") + body
+        return "$" + String(grouped.reversed()) + "." + (cc < 10 ? "0" : "") + String(cc)
     }
 
     public static func formatPercent(_ percent: Decimal) -> String {

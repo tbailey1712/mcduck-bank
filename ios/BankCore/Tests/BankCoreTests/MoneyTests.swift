@@ -41,6 +41,8 @@ final class MoneyTests: XCTestCase {
         XCTAssertEqual(cents("1.000", de), .success(Cents(value: 100_000)))
         XCTAssertEqual(cents("1.000,25", de), .success(Cents(value: 100_025)))
         XCTAssertEqual(cents("1,5.0", de), .failure(.notANumber))
+        XCTAssertEqual(cents("20.50", de), .failure(.notANumber))
+        XCTAssertEqual(cents("20,50"), .failure(.notANumber))
     }
 
     func testMaxAmount() {
@@ -56,14 +58,23 @@ final class MoneyTests: XCTestCase {
         XCTAssertEqual(Money.format(Cents(value: -123_456_789)), "-$1,234,567.89")
     }
 
-    func testFormatIgnoresDeviceLocale() {
-        // format takes no locale, so the output must be the same US style regardless of environment.
-        XCTAssertEqual(Money.format(Cents(value: 123_456)), "$1,234.56")
-    }
-
     func testFormatSigned() {
         XCTAssertEqual(Money.formatSigned(Cents(value: 2500), direction: .credit), "+$25.00")
         XCTAssertEqual(Money.formatSigned(Cents(value: 2000), direction: .debit), "-$20.00")
+    }
+
+    func testFormatExtremes() {
+        XCTAssertEqual(Money.format(Cents(value: Int.min)), "-$92,233,720,368,547,758.08")
+        XCTAssertEqual(Money.format(Cents(value: Int.max)), "$92,233,720,368,547,758.07")
+        XCTAssertEqual(Money.formatSigned(Cents(value: Int.min), direction: .debit), "-$92,233,720,368,547,758.08")
+        XCTAssertEqual(Money.formatSigned(Cents(value: Int.max), direction: .credit), "+$92,233,720,368,547,758.07")
+    }
+
+    func testCentsCodableIsBareInteger() throws {
+        XCTAssertEqual(try JSONDecoder().decode(Cents.self, from: Data("5".utf8)), Cents(value: 5))
+        XCTAssertThrowsError(try JSONDecoder().decode(Cents.self, from: Data("5.5".utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(Cents.self, from: Data("\"5\"".utf8)))
+        XCTAssertEqual(String(data: try JSONEncoder().encode(Cents(value: 5)), encoding: .utf8), "5")
     }
 
     func testFormatPercent() {
