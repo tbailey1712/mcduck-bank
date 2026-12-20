@@ -776,4 +776,78 @@ final class EmulatorTests: XCTestCase {
         XCTAssertEqual(replay.year, month.year)
         XCTAssertEqual(replay.month, month.month)
     }
+
+    // MARK: Activity (the model with the real adapters; read only)
+
+    /// Waits until the model has left `.loading`.
+    @MainActor
+    private func activityLoaded(_ model: ActivityModel) async {
+        let end = Date().addingTimeInterval(15)
+        while Date() < end {
+            if case .loading = model.days {} else { return }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTFail("the first page never arrived")
+    }
+
+    @MainActor
+    private func activityItems(_ model: ActivityModel) -> [ActivityItem] {
+        if case .loaded(let days) = model.days { return days.flatMap(\.items) }
+        return []
+    }
+
+    /// manager-1 pages through the whole log: the callables' entries first (newest first by created_at), then the six archive
+    /// entries the seed copies in the old bank's shape (by timestamp). No entry twice, the archive last, hasMore false at the end.
+    @MainActor
+    func test_manager_activityModel_pagesThroughNewEntriesThenTheArchive() async throws {
+        try await signIn("manager-1")
+        let model = ActivityModel(reads: reads)
+        model.start()
+        defer { model.stop() }
+        await activityLoaded(model)
+        guard case .loaded = model.days else { return XCTFail("\(model.days)") }
+        XCTAssertGreaterThan(model.entryCount, 0)
+        XCTAssertTrue(model.hasMore, "more than one page of new entries, then the archive")
+        var guardCount = 0
+        while model.hasMore, guardCount < 40 {
+            await model.loadMore()
+            XCTAssertNil(model.loadMoreError)
+            guardCount += 1
+        }
+        XCTAssertFalse(model.hasMore, "false only once the archive is exhausted too")
+        XCTAssertFalse(model.hasSkippedEntries)
+        let items = activityItems(model)
+        XCTAssertEqual(Set(items.map(\.id)).count, items.count, "no entry twice")
+        XCTAssertGreaterThan(items.count, 30 + 6, "at least a second page of new entries was read")
+        let archiveIds = ["archive-1", "archive-3", "archive-2", "archive-4", "archive-5", "archive-6"]   // newest timestamp first
+        XCTAssertEqual(items.suffix(6).map(\.id), archiveIds, "the archive comes last, in its own order")
+        XCTAssertFalse(items.dropLast(6).contains { $0.id.hasPrefix("archive-") })
+        // Names arrive from the accounts listener; the sentences are true to the seeded data.
+        let end = Date().addingTimeInterval(10)
+        while Date() < end, activityItems(model).last?.sentence.hasPrefix("Pat") != true { try? await Task.sleep(nanoseconds: 50_000_000) }
+        let sentences = Dictionary(uniqueKeysWithValues: activityItems(model).filter { $0.id.hasPrefix("archive-") }.map { ($0.id, $0.sentence) })
+        XCTAssertEqual(sentences["archive-1"], "Robin signed in.")
+        XCTAssertEqual(sentences["archive-2"], "Robin asked to withdraw $15.00: Movie tickets.")
+        XCTAssertEqual(sentences["archive-3"], "Pat approved Robin's withdrawal of $15.00.")
+        XCTAssertEqual(sentences["archive-4"], "Pat deposited $50.00 into Sam's account: Opening deposit.")
+        XCTAssertEqual(sentences["archive-5"], "Pat ran the monthly interest.")
+        XCTAssertEqual(sentences["archive-6"], "Pat signed in.")
+        XCTAssertFalse(model.namesUnavailable)
+        // Seeded callables' entries read as sentences too (the seed's deposit into Robin's account).
+        XCTAssertTrue(items.contains { $0.sentence == "Pat deposited $800.00 into Robin's account: Opening deposit." }, "\(items.prefix(5).map(\.sentence))")
+    }
+
+    /// A member is refused by the rules when reading the audit log: the model shows the error state, not an empty list.
+    @MainActor
+    func test_member_activityModel_isRefusedByTheRules_andShowsTheErrorState() async throws {
+        try await signIn("member-1")
+        let model = ActivityModel(reads: reads)
+        model.start()
+        defer { model.stop() }
+        await activityLoaded(model)
+        guard case .failed(let error) = model.days else { return XCTFail("expected the error state, got \(model.days)") }
+        XCTAssertNotEqual(error, .offline, "the rules refused it; this is not a connection problem")
+        XCTAssertFalse(model.isEmpty, "never \"No activity yet\" for a refused read")
+        XCTAssertEqual(model.entryCount, 0)
+    }
 }

@@ -209,17 +209,16 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         return rows.sorted { $0.id < $1.id }
     }
 
-    func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> (entries: [AuditEntry], next: AuditCursor?) {
+    func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
         // No filter, so no composite index: native entries have created_at, migrated ones have timestamp.
-        guard limit > 0 else { return ([], nil) }
+        guard limit > 0 else { return AuditPage(entries: [], next: nil) }
         var q = col("audit_logs").order(by: archive ? "timestamp" : "created_at", descending: true)
         if let after {
             guard let doc = after.token as? DocumentSnapshot else { throw BankError.refused("This page could not be loaded.") }
             q = q.start(afterDocument: doc)
         }
-        let snap: QuerySnapshot
-        do { snap = try await q.limit(to: limit).getDocuments(source: .server) } catch { throw Self.map(error) }
-        let entries = decodeAll(snap) { try Decode.audit(id: $0, $1) }
-        return (entries, snap.documents.count == limit ? snap.documents.last.map { AuditCursor($0) } : nil)
+        // The cursor is the last document read, even one that was skipped, so paging never stalls on a bad entry.
+        let page = try await fetch(q.limit(to: limit)) { try Decode.audit(id: $0, $1) }
+        return AuditPage(entries: page.items, next: page.rawCount == limit ? page.last.map { AuditCursor($0) } : nil, skipped: page.skipped)
     }
 }

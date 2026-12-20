@@ -90,16 +90,72 @@ public enum Decode {
     }
 
     /// Native entries have `created_at` and `action`; migrated ones have `timestamp` and `event_type`.
+    /// The details an entry carries are read leniently: a detail that is missing or malformed is simply absent, it never
+    /// makes the entry undecodable.
     public static func audit(id: String, _ d: [String: Any]) throws -> AuditEntry {
         let r = Reader(path: "audit_logs/\(id)", d)
         let at: Date
         if let t = r.optDate("created_at") { at = t }
         else if let t = r.optDate("timestamp") { at = t }
         else { throw DecodeError(path: r.path, field: "created_at") }
+        let native = r.optString("action") != nil
         let action = r.optString("action") ?? r.optString("event_type") ?? ""
+        let inner = d["details"] as? [String: Any] ?? [:]
+        var target = r.optString("target_uid") ?? (d["target"] as? [String: Any])?["target_id"] as? String
+        if target == nil, !native {
+            // The old app named the account in the details, not in `target`.
+            for key in ["account_affected", "account_edited", "customer_id"] {
+                if let t = inner[key] as? String, !t.isEmpty, t != "unknown" { target = t; break }
+            }
+        }
         return AuditEntry(id: id, at: at, actorUid: r.optString("actor_uid") ?? r.optString("user_id"), action: action,
-                          targetUid: r.optString("target_uid") ?? (d["target"] as? [String: Any])?["target_id"] as? String,
-                          summary: action)
+                          targetUid: target, summary: action,
+                          details: native ? nativeDetails(inner, target: target) : archiveDetails(inner))
+    }
+
+    private static func nativeDetails(_ d: [String: Any], target: String?) -> AuditDetails {
+        let r = Reader(path: "details", d)
+        var out = AuditDetails()
+        out.text = r.optString("description")
+        out.reason = r.optString("reason")
+        if let c = try? r.cents("amount_cents"), c.value >= 1 { out.amount = c }
+        out.rate = (try? r.optPercent("proposed_rate_percent")) ?? (try? r.optPercent("to_rate_percent")) ?? nil
+        out.previousRate = (try? r.optPercent("current_rate_percent")) ?? (try? r.optPercent("from_rate_percent")) ?? nil
+        if let b = d["allow_new_users"], Reader.isBool(b) { out.allowNewUsers = b as? Bool }
+        if let y = d["year"].flatMap(Reader.wholeNumber) { out.year = y }
+        if let m = d["month"].flatMap(Reader.wholeNumber), (1...12).contains(m) { out.month = m }
+        // A transfer: the leg on the target's account (the first leg when none matches).
+        if let legs = d["legs"] as? [[String: Any]], !legs.isEmpty {
+            let leg = legs.first(where: { $0["uid"] as? String == target }) ?? legs[0]
+            let l = Reader(path: "details.legs", leg)
+            if let c = try? l.cents("amount_cents"), c.value >= 1 { out.amount = c }
+            out.entryType = l.optString("type")
+            let text = l.optString("description")
+            if out.entryType == "reversal" { out.reason = text } else { out.text = text }
+        }
+        return out
+    }
+
+    /// Dollars from the old app to whole cents; nil when it is not a positive whole number of cents.
+    private static func oldCents(_ v: Any?) -> Cents? {
+        guard let v, let n = Reader.number(v), n.doubleValue.isFinite,
+              let dollars = Decimal(string: "\(n.doubleValue)") else { return nil }
+        var cents = dollars * 100
+        var whole = Decimal()
+        NSDecimalRound(&whole, &cents, 0, .plain)
+        guard whole == cents, whole >= 1, let i = Int(exactly: NSDecimalNumber(decimal: whole).int64Value) else { return nil }
+        return Cents(value: i)
+    }
+
+    private static func archiveDetails(_ d: [String: Any]) -> AuditDetails {
+        var out = AuditDetails()
+        let nested = (d["transaction_details"] as? [String: Any]) ?? (d["deleted_transaction"] as? [String: Any]) ?? [:]
+        out.amount = oldCents(d["amount"]) ?? oldCents(nested["amount"])
+        out.entryType = (nested["transaction_type"] as? String) ?? (d["transaction_type"] as? String)
+        out.text = (d["description"] as? String) ?? (nested["description"] as? String)
+        out.reason = d["rejection_reason"] as? String
+        out.functionName = d["function_name"] as? String
+        return out
     }
 }
 

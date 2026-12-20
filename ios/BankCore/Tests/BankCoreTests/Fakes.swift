@@ -14,6 +14,7 @@ import Foundation
 //   gets nothing until pushed (as with a real first snapshot). Pushes go to every active listener of the kind.
 //   Async pages: set `rowsPageResult`, `rowsResult`, `auditPageResult` (Result values); the last arguments seen are in
 //   `rowsPageCalls`, `rowsCalls`, `auditPageCalls`. Cursors made by `fakeCursor(_:)` hold an Int.
+//   Audit pages: `enqueueAuditPage(_)` (one per call, either source), `holdNextAuditPage()`; `auditPageCalls` records (archive, after, limit).
 //   Pages: `enqueueRowsPage(_, skipped:)` (one per call), `rowsPageSkipped`, `holdNextRowsPage()` (a Gate: the call waits).
 //
 // FakeBankCalling
@@ -116,7 +117,9 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     private var _rowsPageGates: [Gate] = []
     private var _rowsPageSkipped = 0
     private var _rowsResult: Result<[LedgerRow], Error> = .success([])
-    private var _auditPageResult: Result<(entries: [AuditEntry], next: AuditCursor?), Error> = .success((entries: [], next: nil))
+    private var _auditPageResult: Result<AuditPage, Error> = .success(AuditPage(entries: [], next: nil))
+    private var _auditPageQueue: [Result<AuditPage, Error>] = []
+    private var _auditPageGates: [Gate] = []
     private var _rowsPageCalls: [(uid: String, after: Int?, limit: Int)] = []
     private var _rowsCalls: [(uid: String, transferId: String)] = []
     private var _auditPageCalls: [(archive: Bool, after: Int?, limit: Int)] = []
@@ -142,8 +145,16 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     var rowsResult: Result<[LedgerRow], Error> {
         get { lock.withLock { _rowsResult } } set { lock.withLock { _rowsResult = newValue } }
     }
-    var auditPageResult: Result<(entries: [AuditEntry], next: AuditCursor?), Error> {
+    var auditPageResult: Result<AuditPage, Error> {
         get { lock.withLock { _auditPageResult } } set { lock.withLock { _auditPageResult = newValue } }
+    }
+    /// Audit pages handed out first, one per `auditPage` call (either source); `auditPageResult` answers once the queue is empty.
+    func enqueueAuditPage(_ result: Result<AuditPage, Error>) { lock.withLock { _auditPageQueue.append(result) } }
+    /// The next `auditPage` call stays in flight until the gate is released; its answer was chosen when the call was made.
+    func holdNextAuditPage() -> Gate {
+        let g = Gate()
+        lock.withLock { _auditPageGates.append(g) }
+        return g
     }
     var rowsPageCalls: [(uid: String, after: Int?, limit: Int)] { lock.withLock { _rowsPageCalls } }
     var rowsCalls: [(uid: String, transferId: String)] { lock.withLock { _rowsCalls } }
@@ -189,11 +200,13 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         }
         return try r.get()
     }
-    func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> (entries: [AuditEntry], next: AuditCursor?) {
-        let r: Result<(entries: [AuditEntry], next: AuditCursor?), Error> = lock.withLock {
+    func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
+        let (r, gate): (Result<AuditPage, Error>, Gate?) = lock.withLock {
             _auditPageCalls.append((archive, after?.token as? Int, limit))
-            return _auditPageResult
+            let gate = _auditPageGates.isEmpty ? nil : _auditPageGates.removeFirst()
+            return (_auditPageQueue.isEmpty ? _auditPageResult : _auditPageQueue.removeFirst(), gate)
         }
+        await gate?.wait()
         return try r.get()
     }
 }

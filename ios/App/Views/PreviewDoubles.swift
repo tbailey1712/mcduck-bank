@@ -111,7 +111,28 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
         }
     }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] { [] }
-    func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> (entries: [AuditEntry], next: AuditCursor?) { ([], nil) }
+    func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
+        switch mode {
+        case .failing: throw BankError.offline
+        case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return AuditPage(entries: [], next: nil)
+        case .empty: return AuditPage(entries: [], next: nil)
+        case .normal, .history:
+            func at(_ hoursAgo: Double) -> Date { Date().addingTimeInterval(-hoursAgo * 3_600) }
+            if archive {
+                return AuditPage(entries: [
+                    AuditEntry(id: "a1", at: at(500), actorUid: "member-1", action: "login_success", targetUid: nil, summary: "login_success"),
+                ], next: nil)
+            }
+            return AuditPage(entries: [
+                AuditEntry(id: "n1", at: at(0.5), actorUid: "manager-1", action: "withdrawal_request.approve", targetUid: "member-1", summary: "",
+                           details: AuditDetails(amount: Cents(value: 2_000), entryType: "withdrawal")),
+                AuditEntry(id: "n2", at: at(1), actorUid: "member-1", action: "withdrawal_request.create", targetUid: "member-1", summary: "",
+                           details: AuditDetails(amount: Cents(value: 2_000), text: "Birthday gift")),
+                AuditEntry(id: "n3", at: at(40), actorUid: "system:interest", action: "transaction.create", targetUid: "member-1", summary: "",
+                           details: AuditDetails(amount: Cents(value: 146), entryType: "interest")),
+            ], next: nil)
+        }
+    }
 
     // Every call succeeds, after a moment so progress states can be seen.
     private func ok() async throws { try await Task.sleep(nanoseconds: 600_000_000) }

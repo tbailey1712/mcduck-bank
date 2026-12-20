@@ -113,17 +113,49 @@ public struct BankSettings: Equatable, Sendable {
     }
 }
 
+/// What an audit entry says about the change, from the fields the entry really has (never guessed). Ids, tokens,
+/// idempotency keys and request ids are not carried at all.
+public struct AuditDetails: Equatable, Sendable {
+    /// The amount the entry is about (for a transfer: the leg on the target's account).
+    public var amount: Cents?
+    /// The raw type of the entry a transfer posted ("deposit", "service_charge", ...), or of an old transaction.
+    public var entryType: String?
+    /// A description a person typed (a manual entry's, a request's).
+    public var text: String?
+    /// A reason a person typed (a rejection's; a reversal's, which the server stores as the reversal's description).
+    public var reason: String?
+    /// A rate in percent: the proposed rate, or the rate approved.
+    public var rate: Decimal?
+    /// The rate it replaces.
+    public var previousRate: Decimal?
+    /// `bank.settings`: whether registration was opened.
+    public var allowNewUsers: Bool?
+    public var year: Int?
+    public var month: Int?
+    /// An old `cloud_function_executed` entry: the function that ran.
+    public var functionName: String?
+    public init(amount: Cents? = nil, entryType: String? = nil, text: String? = nil, reason: String? = nil,
+                rate: Decimal? = nil, previousRate: Decimal? = nil, allowNewUsers: Bool? = nil,
+                year: Int? = nil, month: Int? = nil, functionName: String? = nil) {
+        self.amount = amount; self.entryType = entryType; self.text = text; self.reason = reason
+        self.rate = rate; self.previousRate = previousRate; self.allowNewUsers = allowNewUsers
+        self.year = year; self.month = month; self.functionName = functionName
+    }
+}
+
 public struct AuditEntry: Equatable, Sendable {
     public let id: String
     public let at: Date
     public let actorUid: String?
     public let action: String
     public let targetUid: String?
-    /// Raw fallback (the action or event type); the readable sentence comes later.
+    /// Raw fallback (the action or event type); the readable sentence is built by `ActivityText`.
     public let summary: String
-    public init(id: String, at: Date, actorUid: String?, action: String, targetUid: String?, summary: String) {
+    public let details: AuditDetails
+    public init(id: String, at: Date, actorUid: String?, action: String, targetUid: String?, summary: String,
+                details: AuditDetails = AuditDetails()) {
         self.id = id; self.at = at; self.actorUid = actorUid; self.action = action
-        self.targetUid = targetUid; self.summary = summary
+        self.targetUid = targetUid; self.summary = summary; self.details = details
     }
 }
 

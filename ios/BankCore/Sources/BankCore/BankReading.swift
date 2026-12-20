@@ -29,6 +29,16 @@ public struct LedgerPage: Sendable {
     }
 }
 
+/// One page of audit entries. `skipped` counts documents of the page that could not be read.
+public struct AuditPage: Sendable {
+    public let entries: [AuditEntry]
+    public let next: AuditCursor?
+    public let skipped: Int
+    public init(entries: [AuditEntry], next: AuditCursor?, skipped: Int = 0) {
+        self.entries = entries; self.next = next; self.skipped = skipped
+    }
+}
+
 /// Every `onChange` is called on the main thread; adapters must guarantee it.
 public protocol BankReading: Sendable {
     func account(uid: String, onChange: @escaping (Loadable<Account>) -> Void) -> Listening
@@ -45,5 +55,5 @@ public protocol BankReading: Sendable {
     func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> LedgerPage
     /// equality only
     func rows(uid: String, transferId: String) async throws -> [LedgerRow]
-    func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> (entries: [AuditEntry], next: AuditCursor?)
+    func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage
 }

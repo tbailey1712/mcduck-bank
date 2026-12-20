@@ -1,0 +1,107 @@
+import XCTest
+@testable import BankCore
+
+/// What an audit entry's `details` give the Activity sentences (contract 3.9, and the old app's shapes).
+final class ActivityDecodingTests: XCTestCase {
+    private let date = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func native(_ action: String, target: String? = "member-1", _ details: Any?) throws -> AuditEntry {
+        var d: [String: Any] = ["action": action, "actor_uid": "manager-1", "created_at": date]
+        if let target { d["target_uid"] = target }
+        if let details { d["details"] = details }
+        return try Decode.audit(id: "a", d)
+    }
+    private func leg(_ uid: String, _ type: String, _ cents: Int, _ text: String) -> [String: Any] {
+        ["uid": uid, "type": type, "direction": "credit", "amount_cents": cents, "description": text]
+    }
+
+    func test_transferDetails_takeTheLegOnTheTargetsAccount() throws {
+        let e = try native("withdrawal_request.approve", ["legs": [leg("member-1", "withdrawal", 2000, "Birthday gift"), leg("manager-1", "deposit", 2000, "Birthday gift")],
+                                                          "request_id": "r", "reverses": NSNull(), "release_hold_cents": 2000, "skip_funds_check": false] as [String: Any])
+        XCTAssertEqual(e.details.amount, Cents(value: 2000))
+        XCTAssertEqual(e.details.entryType, "withdrawal")
+        let house = try native("transaction.create", target: "manager-1", ["legs": [leg("member-1", "withdrawal", 900, "x"), leg("manager-1", "deposit", 700, "y")]])
+        XCTAssertEqual(house.details.amount, Cents(value: 700), "the leg whose uid is the target, not the first")
+        let first = try native("transaction.create", target: nil, ["legs": [leg("member-1", "deposit", 300, "Allowance")]])
+        XCTAssertEqual(first.details.amount, Cents(value: 300))
+        XCTAssertEqual(first.details.text, "Allowance")
+    }
+
+    func test_reversal_reasonIsTheLegDescription() throws {
+        let e = try native("transaction.reverse", target: "member-3", ["legs": [leg("member-3", "reversal", 150, "Charged by mistake")]])
+        XCTAssertEqual(e.details.reason, "Charged by mistake")
+        XCTAssertNil(e.details.text)
+        XCTAssertEqual(e.details.entryType, "reversal")
+    }
+
+    func test_requestDetails() throws {
+        let create = try native("withdrawal_request.create", ["amount_cents": 2000, "description": "Birthday gift"])
+        XCTAssertEqual(create.details.amount, Cents(value: 2000))
+        XCTAssertEqual(create.details.text, "Birthday gift")
+        let reject = try native("withdrawal_request.reject", ["amount_cents": 2000, "reason": "Not now"])
+        XCTAssertEqual(reject.details.reason, "Not now")
+        let cancel = try native("withdrawal_request.cancel", ["amount_cents": 500])
+        XCTAssertNil(cancel.details.reason)
+    }
+
+    func test_rateDetails() throws {
+        let propose = try native("rate_change.propose", target: nil, ["benchmark_percent": 4.14, "premium_percent": -1.89, "proposed_rate_percent": 2.25, "current_rate_percent": 2])
+        XCTAssertEqual(propose.details.rate, Decimal(string: "2.25"))
+        XCTAssertEqual(propose.details.previousRate, Decimal(2))
+        let approve = try native("rate_change.approve", target: nil, ["from_rate_percent": 2, "to_rate_percent": 2.25, "benchmark_percent": 4.14, "premium_percent": -1.89])
+        XCTAssertEqual(approve.details.rate, Decimal(string: "2.25"))
+        XCTAssertEqual(approve.details.previousRate, Decimal(2))
+        let first = try native("rate_change.approve", target: nil, ["from_rate_percent": NSNull(), "to_rate_percent": 2.25])
+        XCTAssertNil(first.details.previousRate)
+        let reject = try native("rate_change.reject", target: nil, ["proposed_rate_percent": NSNull()])
+        XCTAssertNil(reject.details.rate)
+    }
+
+    func test_settingsAndStatementsDetails() throws {
+        XCTAssertEqual(try native("bank.settings", target: nil, ["allow_new_users": true]).details.allowNewUsers, true)
+        XCTAssertEqual(try native("bank.settings", target: nil, ["allow_new_users": false]).details.allowNewUsers, false)
+        let s = try native("statements.send", target: nil, ["year": 2026, "month": 11, "uid": NSNull()])
+        XCTAssertEqual(s.details.year, 2026)
+        XCTAssertEqual(s.details.month, 11)
+        XCTAssertNil(try native("statements.send", target: nil, ["year": 2026, "month": 13]).details.month)
+    }
+
+    func test_malformedOrMissingDetails_neverFailTheEntry() throws {
+        for bad: Any? in [nil, NSNull(), "oops", 5, ["amount_cents": "x", "legs": "no"] as [String: Any], ["amount_cents": 0] as [String: Any]] {
+            let e = try native("withdrawal_request.create", bad)
+            XCTAssertNil(e.details.amount)
+        }
+    }
+
+    func test_archiveDetails_dollarsBecomeWholeCents() throws {
+        func old(_ type: String, _ details: [String: Any], user: String = "manager-1") throws -> AuditEntry {
+            try Decode.audit(id: "m", ["event_type": type, "timestamp": date, "user_id": user, "details": details])
+        }
+        XCTAssertEqual(try old("withdrawal_request_approved", ["amount": 20, "customer_id": "member-1"]).details.amount, Cents(value: 2000))
+        XCTAssertEqual(try old("withdrawal_request_approved", ["amount": 20.1, "customer_id": "member-1"]).details.amount, Cents(value: 2010))
+        XCTAssertEqual(try old("withdrawal_request_approved", ["amount": 19.99]).details.amount, Cents(value: 1999))
+        XCTAssertNil(try old("withdrawal_request_approved", ["amount": 20.005]).details.amount, "not a whole number of cents: left out, never rounded")
+        XCTAssertNil(try old("withdrawal_request_approved", ["amount": 0]).details.amount)
+        XCTAssertNil(try old("withdrawal_request_approved", ["amount": -5]).details.amount)
+        XCTAssertNil(try old("withdrawal_request_approved", ["amount": "20"]).details.amount)
+        XCTAssertNil(try old("withdrawal_request_approved", [:]).details.amount)
+        let created = try old("transaction_created", ["transaction_id": "t", "account_affected": "member-1",
+            "transaction_details": ["amount": 25, "transaction_type": "deposit", "description": "Allowance"] as [String: Any]])
+        XCTAssertEqual(created.details.amount, Cents(value: 2500))
+        XCTAssertEqual(created.details.entryType, "deposit")
+        XCTAssertEqual(created.details.text, "Allowance")
+        XCTAssertEqual(created.targetUid, "member-1", "the old app named the account in the details")
+        let deleted = try old("transaction_deleted", ["account_affected": "member-1", "deleted_transaction": ["amount": 12, "transaction_type": "withdrawal"] as [String: Any]])
+        XCTAssertEqual(deleted.details.amount, Cents(value: 1200))
+        let rejected = try old("withdrawal_request_rejected", ["amount": 5, "rejection_reason": "Not now", "customer_id": "member-2"])
+        XCTAssertEqual(rejected.details.reason, "Not now")
+        XCTAssertEqual(rejected.targetUid, "member-2")
+        XCTAssertEqual(try old("cloud_function_executed", ["function_name": "calculateInterest"]).details.functionName, "calculateInterest")
+        XCTAssertNil(try old("login_denied", ["account_affected": "unknown"]).targetUid)
+    }
+
+    func test_nativeEntryNeverTakesATargetFromTheDetails() throws {
+        let e = try native("transaction.create", target: nil, ["customer_id": "member-9"])
+        XCTAssertNil(e.targetUid)
+    }
+}
