@@ -9,7 +9,13 @@
 ## Commands
 - `scripts/generate.sh` generates `McDuckBank.xcodeproj` (git-ignored) and restores the committed pins (`ios/Package.resolved`) into it.
 - `scripts/test-core.sh` runs the BankCore package tests.
-- `scripts/test-app.sh` builds for Mac, iPhone 17 Pro and iPad Air 11-inch (M4) simulators (iOS 26.5 runtimes) and runs the app unit tests on Mac. It copies the resolved pins back to `ios/Package.resolved`; commit that file when versions change.
+- `scripts/test-app.sh` builds for Mac, iPhone 17 Pro and iPad Air 11-inch (M4) simulators (newest available runtime, resolved by `scripts/sim-destination.sh`; override with `IOS_SIM_UDID` / `IPAD_SIM_UDID`) and runs the app unit tests on Mac. Full output of each step is in `build/logs/`; a failure prints the last 60 lines. Builds do not re-resolve packages: `scripts/update-pins.sh` is the deliberate way to upgrade and refresh `ios/Package.resolved`.
 
 ## Environments
 Debug builds run against the emulator (`-environment emulator`, the default; ports Auth 9099, Firestore 8181, Functions 5001 on 127.0.0.1). Stage and Release configs read `App/GoogleService-Info-Stage.plist` / `App/GoogleService-Info.plist` (git-ignored, copied into the bundle by a build phase when present; the app stops at launch naming the missing file).
+
+## Notes for later tasks
+- Entitlements are set only under `entitlements.properties` in `project.yml`. XcodeGen rewrites `App/McDuckBank.entitlements` (and `App/Info.plist`) on every generate, so never edit those files by hand.
+- The push entitlement (`aps-environment`) is deliberately not present yet: it is restricted and breaks ad-hoc Mac signing. Add it under `entitlements.properties` in the task that has a signing team.
+- The shared scheme launches and tests with `-environment emulator`; Debug also defaults to the emulator.
+- The emulator Firebase API key in `McDuckBankApp.swift` is a non-secret placeholder for the project `demo-mcduck`.

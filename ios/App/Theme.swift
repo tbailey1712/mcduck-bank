@@ -41,13 +41,13 @@ enum Theme {
     static let outline = Color(hex: 0x474649)
     static let outlineVariant = Color(hex: 0x2C2C2E)
 
-    // Spacing
+    // Spacing (design file: gutter-xs ... gutter-xl, section, page-margin)
     enum Spacing {
-        static let xs: CGFloat = 4
-        static let sm: CGFloat = 8
-        static let md: CGFloat = 12
-        static let lg: CGFloat = 16
-        static let xl: CGFloat = 24
+        static let gutterXs: CGFloat = 4
+        static let gutterSm: CGFloat = 8
+        static let gutterMd: CGFloat = 12
+        static let gutterLg: CGFloat = 16
+        static let gutterXl: CGFloat = 24
         static let section: CGFloat = 28
         static let pageMargin: CGFloat = 16
     }
@@ -55,24 +55,52 @@ enum Theme {
     // Radii
     enum Radius {
         static let sm: CGFloat = 8
+        static let `default`: CGFloat = 12
         static let md: CGFloat = 12
         static let lg: CGFloat = 16
         static let xl: CGFloat = 24
         static let full: CGFloat = 9999
     }
 
-    // Type styles (system font standing in for Inter; size, weight; line height and tracking in comments)
+    // Motion
+    enum Motion {
+        static let stateChange = Animation.easeOut(duration: 0.100)
+        static let surfaceEnter = Animation.timingCurve(0.2, 0, 0, 1, duration: 0.250)
+        static let surfaceExit = Animation.timingCurve(0.3, 0, 1, 1, duration: 0.150)
+    }
+
+    /// A type style: font plus the line height and letter spacing of the design file.
+    struct TextStyle {
+        let size: CGFloat
+        let weight: Font.Weight
+        let lineHeight: CGFloat
+        let tracking: CGFloat
+
+        var font: Font { .system(size: size, weight: weight) }
+        /// Extra space between lines so that the line box is `lineHeight` (system font is about 1.2 x size).
+        var lineSpacing: CGFloat { max(0, lineHeight - size * 1.2) }
+    }
+
+    // System font stands in for Inter. Amounts, percentages and list dates should add `.monospacedDigit()`.
     enum Typography {
-        static let displayLg = Font.system(size: 44, weight: .bold)          // 50, -1
-        static let displayLgMobile = Font.system(size: 32, weight: .bold)    // 38, -0.75
-        static let headlineLg = Font.system(size: 34, weight: .bold)         // 40, -0.5
-        static let headlineLgMobile = Font.system(size: 28, weight: .bold)   // 34, -0.4
-        static let headlineMd = Font.system(size: 22, weight: .semibold)     // 28, -0.25
-        static let titleMd = Font.system(size: 17, weight: .semibold)        // 22, -0.2
-        static let bodyLg = Font.system(size: 17, weight: .regular)          // 24, -0.1
-        static let bodyMd = Font.system(size: 15, weight: .regular)          // 21, 0
-        static let labelLg = Font.system(size: 16, weight: .semibold)        // 20, 0
-        static let labelMd = Font.system(size: 13, weight: .semibold)        // 18, 0
-        static let labelSm = Font.system(size: 12, weight: .medium)          // 12 -> 16, 0.1
+        static let displayLg = TextStyle(size: 44, weight: .bold, lineHeight: 50, tracking: -1)
+        static let displayLgMobile = TextStyle(size: 32, weight: .bold, lineHeight: 38, tracking: -0.75)
+        static let headlineLg = TextStyle(size: 34, weight: .bold, lineHeight: 40, tracking: -0.5)
+        static let headlineLgMobile = TextStyle(size: 28, weight: .bold, lineHeight: 34, tracking: -0.4)
+        static let headlineMd = TextStyle(size: 22, weight: .semibold, lineHeight: 28, tracking: -0.25)
+        static let titleMd = TextStyle(size: 17, weight: .semibold, lineHeight: 22, tracking: -0.2)
+        static let bodyLg = TextStyle(size: 17, weight: .regular, lineHeight: 24, tracking: -0.1)
+        static let bodyMd = TextStyle(size: 15, weight: .regular, lineHeight: 21, tracking: 0)
+        static let labelLg = TextStyle(size: 16, weight: .semibold, lineHeight: 20, tracking: 0)
+        static let labelMd = TextStyle(size: 13, weight: .semibold, lineHeight: 18, tracking: 0)
+        static let labelSm = TextStyle(size: 12, weight: .medium, lineHeight: 16, tracking: 0.1)
+    }
+}
+
+extension View {
+    func textStyle(_ style: Theme.TextStyle) -> some View {
+        self.font(style.font)
+            .tracking(style.tracking)
+            .lineSpacing(style.lineSpacing)
     }
 }

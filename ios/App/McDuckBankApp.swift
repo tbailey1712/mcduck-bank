@@ -22,7 +22,9 @@ struct McDuckBankApp: App {
         case .emulator:
             let options = FirebaseOptions(googleAppID: "1:000000000000:ios:0000000000000000", gcmSenderID: "000000000000")
             options.projectID = "demo-mcduck"
-            options.apiKey = "AIzaDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD" // placeholder; Firebase only checks the shape (39 chars, "AIza" prefix)
+            // Non-secret placeholder for the emulator project demo-mcduck. Firebase only checks the
+            // shape (39 characters, "AIza" prefix); the emulators accept any key.
+            options.apiKey = "AIza" + "FAKE-EMULATOR-KEY-DEMO-MCDUCK-00000"
             FirebaseApp.configure(options: options)
 
             Auth.auth().useEmulator(withHost: "127.0.0.1", port: 9099)
@@ -47,12 +49,12 @@ struct PlaceholderView: View {
     let environment: AppEnvironment
 
     var body: some View {
-        VStack(spacing: Theme.Spacing.md) {
+        VStack(spacing: Theme.Spacing.gutterMd) {
             Text("McDuck Bank")
-                .font(Theme.Typography.headlineLg)
+                .textStyle(Theme.Typography.headlineLg)
                 .foregroundStyle(Theme.gold)
             Text(environment.displayName)
-                .font(Theme.Typography.bodyLg)
+                .textStyle(Theme.Typography.bodyLg)
                 .foregroundStyle(Theme.onSurfaceVariant)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

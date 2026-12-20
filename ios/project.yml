@@ -55,8 +55,15 @@ targets:
         UILaunchScreen: {}
         UIBackgroundModes: [remote-notification]
         LSApplicationCategoryType: public.app-category.finance
+    # Entitlements are set ONLY here, under entitlements.properties: XcodeGen rewrites
+    # App/McDuckBank.entitlements on every generate, so hand edits to that file are lost.
+    # aps-environment (push) is deliberately deferred to the task that has a signing team;
+    # it is a restricted entitlement and breaks ad-hoc "sign to run locally" on Mac.
     entitlements:
       path: App/McDuckBank.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
     settings:
       base:
         GENERATE_INFOPLIST_FILE: NO
@@ -109,9 +116,14 @@ schemes:
       targets:
         McDuckBank: all
         McDuckBankAppTests: [test]
-    run: {config: Debug}
+    run:
+      config: Debug
+      commandLineArguments:
+        "-environment emulator": true
     test:
       config: Debug
+      commandLineArguments:
+        "-environment emulator": true
       targets: [McDuckBankAppTests]
     archive: {config: Release}
   McDuckBank Stage:
