@@ -40,4 +40,7 @@ final class BankErrorTests: XCTestCase {
         XCTAssertEqual(BankError.from(code: "data-loss", message: "x"), .refused("x"))
         XCTAssertFalse(BankError.offline.message.isEmpty)
     }
+    func test_emptyServerMessageGetsAGenericSentence() {
+        XCTAssertFalse(BankError.from(code: "unknown", message: "").message.isEmpty)
+    }
 }

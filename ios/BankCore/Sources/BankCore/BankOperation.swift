@@ -7,7 +7,8 @@ public struct OperationKey: Hashable, Sendable {
 }
 
 /// One user action. Holds its key for life, so every retry and every later `send()` reuses it.
-/// Concurrent `send()` calls share one in-flight attempt.
+/// Concurrent `send()` calls share one in-flight attempt. Cancelling the caller does not cancel the call
+/// (right for money moves), and adapters must throw only `BankError`.
 public final class BankOperation<Output>: @unchecked Sendable {
     public static var defaultDelays: [TimeInterval] { [0.5, 1.5] }
 

@@ -28,6 +28,7 @@ public enum BankError: Error, Equatable {
 
     /// `code` is the Firebase callable error code, lower-case and hyphenated.
     public static func from(code: String, message: String) -> BankError {
+        let message = message.isEmpty ? "Something went wrong. Please try again." : message
         switch (code, message) {
         case ("unauthenticated", _): return .notSignedIn
         case ("permission-denied", "This account does not belong to a bank."): return .notInABank

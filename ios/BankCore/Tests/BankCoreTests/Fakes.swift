@@ -10,9 +10,8 @@ import Foundation
 //   reading.accountListeners.activeCount / .startedCount / .stoppedCount / .arguments (what each start was given)
 //   Channels: accountListeners, accountsListeners, bankListeners, settingsListeners, requestsListeners,
 //   pendingRequestsListeners, pendingRateChangesListeners, recentRowsListeners.
-//   A stopped listener no longer receives pushes. Pushing before a start is remembered and delivered on start only
-//   if you call `push(_, replay: true)`; by default a new listener gets nothing until pushed (as with a real
-//   first snapshot).
+//   A stopped listener no longer receives pushes. A push before any listener has started is lost: a new listener
+//   gets nothing until pushed (as with a real first snapshot). Pushes go to every active listener of the kind.
 //   Async pages: set `rowsPageResult`, `rowsResult`, `auditPageResult` (Result values); the last arguments seen are in
 //   `rowsPageCalls`, `rowsCalls`, `auditPageCalls`. Cursors made by `fakeCursor(_:)` hold an Int.
 //
@@ -24,6 +23,10 @@ import Foundation
 //   calling.calls.compactMap { $0.key }                         // keys sent
 //   With nothing queued a call succeeds with an empty default ("" / Cents 0 / [] / nil / Void).
 //   Results are consumed one per call, per method.
+//   let held = calling.enqueuePending(.approveWithdrawalRequest)   // the next such call stays in flight
+//   await held.waitUntilEntered()                               // the call has been made and is waiting
+//   held.succeed("t-1")  /  held.fail(BankError.refused("..."))  // test releases it (succeed() for Void methods)
+//   Several pending calls queue in order, so overlapping calls on one fake can be resolved separately.
 
 final class FakeListener: Listening, @unchecked Sendable {
     private let lock = NSLock()
@@ -203,18 +206,26 @@ enum FakeCall: Equatable {
 final class FakeBankCalling: BankCalling, @unchecked Sendable {
     private let lock = NSLock()
     private var _calls: [FakeCall] = []
-    private var queues: [FakeMethod: [Result<Any, Error>]] = [:]
+    private var queues: [FakeMethod: [Queued]] = [:]
+    private enum Queued { case ready(Result<Any, Error>), pending(PendingCall) }
 
     var calls: [FakeCall] { lock.withLock { _calls } }
 
     func enqueue(_ method: FakeMethod, _ value: Any) {
-        lock.withLock { queues[method, default: []].append(.success(value)) }
+        lock.withLock { queues[method, default: []].append(.ready(.success(value))) }
     }
     func enqueueError(_ method: FakeMethod, _ error: Error) {
-        lock.withLock { queues[method, default: []].append(.failure(error)) }
+        lock.withLock { queues[method, default: []].append(.ready(.failure(error))) }
     }
 
-    private func record(_ call: FakeCall, _ method: FakeMethod) -> Result<Any, Error>? {
+    /// The next call of `method` stays in flight until the test calls `succeed(_:)` or `fail(_:)` on the result.
+    func enqueuePending(_ method: FakeMethod) -> PendingCall {
+        let p = PendingCall()
+        lock.withLock { queues[method, default: []].append(.pending(p)) }
+        return p
+    }
+
+    private func record(_ call: FakeCall, _ method: FakeMethod) -> Queued? {
         lock.withLock {
             _calls.append(call)
             guard var q = queues[method], !q.isEmpty else { return nil }
@@ -223,8 +234,13 @@ final class FakeBankCalling: BankCalling, @unchecked Sendable {
             return first
         }
     }
-    private func result<T>(_ call: FakeCall, _ method: FakeMethod, default fallback: T) throws -> T {
-        guard let r = record(call, method) else { return fallback }
+    private func result<T>(_ call: FakeCall, _ method: FakeMethod, default fallback: T) async throws -> T {
+        guard let q = record(call, method) else { return fallback }
+        let r: Result<Any, Error>
+        switch q {
+        case .ready(let x): r = x
+        case .pending(let p): r = await p.wait()
+        }
         switch r {
         case .failure(let e): throw e
         case .success(let v):
@@ -234,42 +250,74 @@ final class FakeBankCalling: BankCalling, @unchecked Sendable {
     }
 
     func createAccount() async throws -> (bankId: String, created: Bool) {
-        try result(.createAccount, .createAccount, default: (bankId: "bank-1", created: false))
+        try await result(.createAccount, .createAccount, default: (bankId: "bank-1", created: false))
     }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
-        try result(.createWithdrawalRequest(key: key, amount: amount, description: description), .createWithdrawalRequest, default: key.value)
+        try await result(.createWithdrawalRequest(key: key, amount: amount, description: description), .createWithdrawalRequest, default: key.value)
     }
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws {
-        try result(.cancelWithdrawalRequest(key: key, requestId: requestId), .cancelWithdrawalRequest, default: ())
+        try await result(.cancelWithdrawalRequest(key: key, requestId: requestId), .cancelWithdrawalRequest, default: ())
     }
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String {
-        try result(.approveWithdrawalRequest(key: key, requestId: requestId), .approveWithdrawalRequest, default: key.value)
+        try await result(.approveWithdrawalRequest(key: key, requestId: requestId), .approveWithdrawalRequest, default: key.value)
     }
     func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws {
-        try result(.rejectWithdrawalRequest(key: key, requestId: requestId, reason: reason), .rejectWithdrawalRequest, default: ())
+        try await result(.rejectWithdrawalRequest(key: key, requestId: requestId, reason: reason), .rejectWithdrawalRequest, default: ())
     }
     func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents {
-        try result(.adminCreateTransaction(key: key, uid: uid, type: type, amount: amount, description: description, businessDate: businessDate), .adminCreateTransaction, default: Cents(value: 0))
+        try await result(.adminCreateTransaction(key: key, uid: uid, type: type, amount: amount, description: description, businessDate: businessDate), .adminCreateTransaction, default: Cents(value: 0))
     }
     func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] {
-        try result(.reverseTransaction(key: key, transferId: transferId, reason: reason), .reverseTransaction, default: [String]())
+        try await result(.reverseTransaction(key: key, transferId: transferId, reason: reason), .reverseTransaction, default: [String]())
     }
     func approveRateChange(key: OperationKey, rateChangeId: String) async throws {
-        try result(.approveRateChange(key: key, rateChangeId: rateChangeId), .approveRateChange, default: ())
+        try await result(.approveRateChange(key: key, rateChangeId: rateChangeId), .approveRateChange, default: ())
     }
     func rejectRateChange(key: OperationKey, rateChangeId: String) async throws {
-        try result(.rejectRateChange(key: key, rateChangeId: rateChangeId), .rejectRateChange, default: ())
+        try await result(.rejectRateChange(key: key, rateChangeId: rateChangeId), .rejectRateChange, default: ())
     }
     func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? {
-        try result(.updateBankSettings(key: key, premiumPercent: premiumPercent, allowNewUsers: allowNewUsers), .updateBankSettings, default: String?.none)
+        try await result(.updateBankSettings(key: key, premiumPercent: premiumPercent, allowNewUsers: allowNewUsers), .updateBankSettings, default: String?.none)
     }
     func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult {
-        try result(.sendStatements(key: key, uid: uid, year: year, month: month), .sendStatements,
+        try await result(.sendStatements(key: key, uid: uid, year: year, month: month), .sendStatements,
                    default: StatementsResult(year: year ?? 2026, month: month ?? 12, sent: 0, skipped: 0))
     }
     func setupAdmin(key: OperationKey, uid: String) async throws {
-        try result(.setupAdmin(key: key, uid: uid), .setupAdmin, default: ())
+        try await result(.setupAdmin(key: key, uid: uid), .setupAdmin, default: ())
     }
+}
+
+/// One held call. The call records itself, then waits here.
+final class PendingCall: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entered = false
+    private var outcome: Result<Any, Error>?
+    private var cont: CheckedContinuation<Result<Any, Error>, Never>?
+    func wait() async -> Result<Any, Error> {
+        await withCheckedContinuation { (c: CheckedContinuation<Result<Any, Error>, Never>) in
+            let now: Result<Any, Error>? = lock.withLock {
+                entered = true
+                if let o = outcome { return o }
+                cont = c
+                return nil
+            }
+            if let now { c.resume(returning: now) }
+        }
+    }
+    private func resolve(_ r: Result<Any, Error>) {
+        let c = lock.withLock { () -> CheckedContinuation<Result<Any, Error>, Never>? in
+            outcome = r
+            defer { cont = nil }
+            return cont
+        }
+        c?.resume(returning: r)
+    }
+    func succeed(_ value: Any) { resolve(.success(value)) }
+    func succeed() { resolve(.success(())) }
+    func fail(_ error: Error) { resolve(.failure(error)) }
+    var hasEntered: Bool { lock.withLock { entered } }
+    func waitUntilEntered() async { while !hasEntered { await Task.yield() } }
 }
 
 // Gate: holds a call open until the test releases it.

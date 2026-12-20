@@ -133,7 +133,7 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(native.targetUid, "member-1")
         let migrated = try Decode.audit(id: "a2", ["event_type": "login", "timestamp": date, "user_id": "member-1"])
         XCTAssertEqual(migrated.action, "login")
-        XCTAssertNil(migrated.actorUid)
+        XCTAssertEqual(migrated.actorUid, "member-1")
         XCTAssertEqual(migrated.at, date)
     }
 
@@ -152,5 +152,50 @@ final class DecodingTests: XCTestCase {
         let result = Decode.list([("a", good), ("b", bad), ("c", good)], Decode.request)
         XCTAssertEqual(result.items.map(\.id), ["a", "c"])
         XCTAssertEqual(result.skipped, [DecodeError(path: "withdrawal_tasks/b", field: "status")])
+    }
+
+    func test_everyTwoDecimalPercentDecodesExactly() throws {
+        for hundredths in -2000...10000 {
+            let sign = hundredths < 0 ? "-" : ""
+            let a = abs(hundredths)
+            let text = "\(sign)\(a / 100).\(String(format: "%02d", a % 100))"
+            let dbl = Double(text)!
+            let want = Decimal(string: text)
+            for value: Any in [dbl, NSNumber(value: dbl)] {
+                let bank = try Decode.bank(id: "b", ["name": "F", "allow_new_users": true,
+                    "interest_rate_annual_percent": value, "interest_premium_percent": 0,
+                    "interest_benchmark_percent": 0])
+                XCTAssertEqual(bank.ratePercent, want, text)
+            }
+        }
+    }
+
+    func test_migratedAuditActorIsUserIdAndTargetIsNested() throws {
+        let withTarget = try Decode.audit(id: "m1", [
+            "event_type": "balance_adjusted", "timestamp": date, "user_id": "pat-1",
+            "target": ["target_id": "member-1"] as [String: Any]])
+        XCTAssertEqual(withTarget.actorUid, "pat-1")
+        XCTAssertEqual(withTarget.targetUid, "member-1")
+        let without = try Decode.audit(id: "m2", ["event_type": "login", "timestamp": date, "user_id": "pat-1"])
+        XCTAssertEqual(without.actorUid, "pat-1")
+        XCTAssertNil(without.targetUid)
+        let native = try Decode.audit(id: "n", ["action": "x", "actor_uid": "pat-1", "target_uid": "member-1",
+                                                "user_id": "other", "created_at": date])
+        XCTAssertEqual(native.actorUid, "pat-1")
+        XCTAssertEqual(native.targetUid, "member-1")
+    }
+
+    func test_nonPositiveAmountAndNegativeHeldThrow() {
+        for bad in [0, -5] {
+            var d = nativeRow()
+            d["amount_cents"] = bad
+            XCTAssertThrowsError(try Decode.ledgerRow(id: "a", d)) {
+                XCTAssertEqual(($0 as? DecodeError)?.field, "amount_cents")
+            }
+        }
+        XCTAssertThrowsError(try Decode.account(id: "a", ["balance_cents": 0, "held_cents": -1])) {
+            XCTAssertEqual(($0 as? DecodeError)?.field, "held_cents")
+        }
+        XCTAssertNoThrow(try Decode.account(id: "a", ["balance_cents": -100, "held_cents": 0]))
     }
 }

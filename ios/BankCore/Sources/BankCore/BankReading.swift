@@ -18,6 +18,7 @@ public struct AuditCursor: @unchecked Sendable {
     public init(_ token: Any) { self.token = token }
 }
 
+/// Every `onChange` is called on the main thread; adapters must guarantee it.
 public protocol BankReading: Sendable {
     func account(uid: String, onChange: @escaping (Loadable<Account>) -> Void) -> Listening
     /// managers

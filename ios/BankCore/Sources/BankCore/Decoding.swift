@@ -26,8 +26,10 @@ public enum Decode {
 
     public static func account(id: String, _ d: [String: Any]) throws -> Account {
         let r = Reader(path: "accounts/\(id)", d)
+        let held = try r.cents("held_cents")
+        guard held.value >= 0 else { throw DecodeError(path: r.path, field: "held_cents") }
         return Account(id: id, displayName: r.optString("displayName") ?? "", email: r.optString("email") ?? "",
-                       balance: try r.cents("balance_cents"), held: try r.cents("held_cents"))
+                       balance: try r.cents("balance_cents"), held: held)
     }
 
     public static func ledgerRow(id: String, _ d: [String: Any]) throws -> LedgerRow {
@@ -37,7 +39,7 @@ public enum Decode {
             throw DecodeError(path: r.path, field: "direction")
         }
         return LedgerRow(
-            id: id, userId: try r.string("user_id"), amount: try r.cents("amount_cents"), direction: dir,
+            id: id, userId: try r.string("user_id"), amount: try r.positiveCents("amount_cents"), direction: dir,
             type: EntryType(rawValue: rawType), rawType: rawType,
             description: r.optString("description") ?? "", timestamp: try r.date("timestamp"),
             businessDate: r.optString("business_date") ?? "", transferId: try r.string("transfer_id"),
@@ -51,7 +53,7 @@ public enum Decode {
             throw DecodeError(path: r.path, field: "status")
         }
         return WithdrawalRequest(
-            id: id, userId: try r.string("user_id"), amount: try r.cents("amount_cents"),
+            id: id, userId: try r.string("user_id"), amount: try r.positiveCents("amount_cents"),
             description: r.optString("description") ?? "", status: status, createdAt: try r.date("created_at"),
             reason: r.optString("reason"), transferId: r.optString("transfer_id"),
             reversedByTransferId: r.optString("reversed_by_transfer_id"))
@@ -95,8 +97,9 @@ public enum Decode {
         else if let t = r.optDate("timestamp") { at = t }
         else { throw DecodeError(path: r.path, field: "created_at") }
         let action = r.optString("action") ?? r.optString("event_type") ?? ""
-        return AuditEntry(id: id, at: at, actorUid: r.optString("actor_uid"), action: action,
-                          targetUid: r.optString("target_uid") ?? r.optString("user_id"), summary: action)
+        return AuditEntry(id: id, at: at, actorUid: r.optString("actor_uid") ?? r.optString("user_id"), action: action,
+                          targetUid: r.optString("target_uid") ?? (d["target"] as? [String: Any])?["target_id"] as? String,
+                          summary: action)
     }
 }
 
@@ -129,6 +132,13 @@ struct Reader {
     }
     func optDate(_ f: String) -> Date? { (raw(f) as? TimestampLike)?.dateValue }
 
+    /// An amount that is always 1 cent or more.
+    func positiveCents(_ f: String) throws -> Cents {
+        let c = try cents(f)
+        guard c.value >= 1 else { throw bad(f) }
+        return c
+    }
+
     func cents(_ f: String) throws -> Cents {
         guard let v = raw(f), let i = Reader.wholeNumber(v) else { throw bad(f) }
         return Cents(value: i)
@@ -138,7 +148,12 @@ struct Reader {
     }
 
     func percent(_ f: String) throws -> Decimal {
-        guard let v = raw(f), let n = Reader.number(v), let dec = Decimal(string: n.stringValue) else { throw bad(f) }
+        guard let v = raw(f), let n = Reader.number(v) else { throw bad(f) }
+        if let d = n as? NSDecimalNumber { return d.decimalValue }
+        if let i = Reader.wholeNumber(n) { return Decimal(i) }
+        // Swift's shortest round-trip text, so 0.07 stays 0.07 (NSNumber.stringValue adds noise digits).
+        let dbl = n.doubleValue
+        guard dbl.isFinite, let dec = Decimal(string: "\(dbl)") else { throw bad(f) }
         return dec
     }
     func optPercent(_ f: String) throws -> Decimal? {
