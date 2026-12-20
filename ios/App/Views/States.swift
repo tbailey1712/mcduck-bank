@@ -55,12 +55,13 @@ struct EmptyStateView: View {
     let symbol: String
     let title: String
     let message: String
+    var tint: Color = Theme.onSurfaceVariant
 
     var body: some View {
         VStack(spacing: Theme.Spacing.gutterSm) {
             Image(systemName: symbol)
                 .font(.system(size: 24))
-                .foregroundStyle(Theme.onSurfaceVariant)
+                .foregroundStyle(tint)
                 .accessibilityHidden(true)
             Text(title)
                 .textStyle(Theme.Typography.titleMd)

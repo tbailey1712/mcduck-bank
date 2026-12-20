@@ -130,7 +130,7 @@ final class EmulatorTests: XCTestCase {
         return nil
     }
 
-    // MARK: the twelve emulator tests
+    // MARK: the fifteen emulator tests
 
     func test_memberSignsInAndReadsOwnAccount() async throws {
         let claims = try await signIn("member-1")
@@ -345,5 +345,123 @@ final class EmulatorTests: XCTestCase {
         }
         let back = await account("member-2") { $0.held == before.held }
         XCTAssertEqual(back?.held, before.held, "cancelling released the hold")
+    }
+
+    // MARK: manager Requests (RequestsModel with the real adapters)
+
+    private let manager = Identity.preview(uid: "manager-1", role: .manager, displayName: "Pat", email: "pat@example.com")
+
+    /// Waits for a condition on the model's list (polling; the model is main-actor and the listeners are on main).
+    @MainActor
+    private func waitForItems(_ model: RequestsModel, timeout: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line,
+                              _ ok: ([RequestsModel.Item]) -> Bool) async -> [RequestsModel.Item]? {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if case .loaded(let items) = model.items, ok(items) { return items }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTFail("Timed out; last list \(model.items)", file: file, line: line)
+        return nil
+    }
+
+    /// Sam asks for `cents`, then Pat's session runs `body` with the request id. Whatever `body` does (or fails to do), the
+    /// request is rejected afterwards if it is still pending, so a failing assertion cannot leave a hold on member-2.
+    @MainActor
+    private func asManagerWithSamsRequest(cents: Int, description: String, _ body: (String) async throws -> Void) async throws {
+        try await signIn("member-2")
+        let id = try await calls.createWithdrawalRequest(key: .new(), amount: Cents(value: cents), description: description)
+        try signOutNow()
+        try await signIn("manager-1")
+        do { try await body(id) } catch {
+            try? await calls.rejectWithdrawalRequest(key: .new(), requestId: id, reason: nil)
+            throw error
+        }
+        try? await calls.rejectWithdrawalRequest(key: .new(), requestId: id, reason: nil)   // refused when already decided: fine
+    }
+
+    /// Read-only: the seeded pending request for Robin and the seeded rate change both appear. Neither is decided here
+    /// (other tests assert on them).
+    @MainActor
+    func test_manager_requestsModel_listsSeededRequestAndRateChange() async throws {
+        try await signIn("manager-1")
+        let model = RequestsModel(identity: manager, reads: reads, calls: calls)
+        model.start()
+        defer { model.stop() }
+        let items = await waitForItems(model) { items in
+            items.contains { if case .withdrawal(let r, _) = $0 { return r.userId == "member-1" && r.description == "Birthday gift" } else { return false } }
+                && items.contains { if case .rateChange = $0 { return true } else { return false } }
+        }
+        guard let items else { return }
+        let withdrawals = items.compactMap { item -> (WithdrawalRequest, Account?)? in
+            if case .withdrawal(let r, let o) = item { return (r, o) } else { return nil }
+        }
+        let robins = withdrawals.filter { $0.0.userId == "member-1" && $0.0.description == "Birthday gift" }
+        XCTAssertEqual(robins.count, 1)
+        XCTAssertEqual(robins.first?.0.amount, Cents(value: 2_000))
+        XCTAssertEqual(robins.first?.1?.displayName, "Robin", "the owner comes from the accounts listener")
+        let change = items.compactMap { item -> RateChange? in if case .rateChange(let c) = item { return c } else { return nil } }
+        XCTAssertEqual(change.count, 1)
+        XCTAssertEqual(RequestsModel.figures(try XCTUnwrap(change.first)),
+                       RequestsModel.RateFigures(fedRate: "4.14%", fedFundsPremium: "-1.89%", currentRate: "2.00%", proposedRate: "2.25%"))
+        if case .rateChange = items.first {} else { XCTFail("rate changes are listed first") }
+        XCTAssertGreaterThanOrEqual(model.badgeCount, 2)
+    }
+
+    /// Sam's own amounts (137 cents; Sam has no seeded request); other member-2 tests assert on deltas, and this one leaves
+    /// the balance lower by exactly the amount it approved.
+    @MainActor
+    func test_manager_approvesThroughModel_balanceFalls_heldReturns_itemLeaves() async throws {
+        try await signIn("member-2")
+        let startAccount = await account("member-2")
+        let start = try XCTUnwrap(startAccount)
+        try signOutNow()
+        try await asManagerWithSamsRequest(cents: 137, description: "Approve through model") { id in
+            let model = RequestsModel(identity: manager, reads: reads, calls: calls)
+            model.start()
+            defer { model.stop() }
+            let items = await waitForItems(model) { $0.contains { $0.id == id } }
+            guard let item = items?.first(where: { $0.id == id }), case .withdrawal(let request, let owner) = item else { return XCTFail("request not listed") }
+            XCTAssertEqual(owner?.displayName, "Sam")
+            XCTAssertEqual(request.amount, Cents(value: 137))
+            let held = await account("member-2") { $0.held.value == start.held.value + 137 }
+            XCTAssertEqual(held?.held, Cents(value: start.held.value + 137))
+
+            await model.approve(request)
+            XCTAssertNil(model.errors[id])
+            let after = await account("member-2") { $0.balance.value == start.balance.value - 137 && $0.held == start.held }
+            XCTAssertEqual(after?.balance, Cents(value: start.balance.value - 137), "balance fell by exactly the amount")
+            XCTAssertEqual(after?.held, start.held, "the hold was released")
+            _ = await waitForItems(model) { !$0.contains { $0.id == id } }
+            XCTAssertNil(model.decision(for: id), "forgotten once the listener removed the item")
+            await model.approve(request)      // nothing left to decide
+            XCTAssertNil(model.errors[id])
+        }
+    }
+
+    @MainActor
+    func test_manager_rejectsThroughModel_withNote_balanceUnchanged_heldReturns() async throws {
+        try await signIn("member-2")
+        let startAccount = await account("member-2")
+        let start = try XCTUnwrap(startAccount)
+        try signOutNow()
+        try await asManagerWithSamsRequest(cents: 211, description: "Reject through model") { id in
+            let model = RequestsModel(identity: manager, reads: reads, calls: calls)
+            model.start()
+            defer { model.stop() }
+            let items = await waitForItems(model) { $0.contains { $0.id == id } }
+            guard let item = items?.first(where: { $0.id == id }), case .withdrawal(let request, _) = item else { return XCTFail("request not listed") }
+            let held = await account("member-2") { $0.held.value == start.held.value + 211 }
+            XCTAssertEqual(held?.held, Cents(value: start.held.value + 211))
+
+            await model.reject(request, reason: "  Not this time  ")
+            XCTAssertNil(model.errors[id])
+            let after = await account("member-2") { $0.held == start.held }
+            XCTAssertEqual(after?.held, start.held, "the hold was released")
+            XCTAssertEqual(after?.balance, start.balance, "no money moved")
+            _ = await waitForItems(model) { !$0.contains { $0.id == id } }
+            let rejected = watch { self.reads.requests(uid: "member-2", status: .rejected, onChange: $0) }
+            let result = await waitUntil(rejected) { if case .loaded(let r) = $0 { return r.contains { $0.id == id } } else { return false } }
+            if case .loaded(let rows) = result { XCTAssertEqual(rows.first { $0.id == id }?.reason, "Not this time", "trimmed note") }
+        }
     }
 }

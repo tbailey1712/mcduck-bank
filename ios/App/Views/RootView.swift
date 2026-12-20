@@ -72,7 +72,7 @@ struct RootView: View {
     }
 }
 
-/// The tabs. Home and Transactions are real so far; the other sections are placeholders that later tasks replace one by one.
+/// The tabs. Home, Transactions, Profile and Requests are real so far; the other sections are placeholders that later tasks replace one by one.
 struct SignedInView: View {
     let identity: Identity
     let photoURL: URL?
@@ -82,6 +82,8 @@ struct SignedInView: View {
     @State private var selection: AppSection
     @State private var home: HomeModel
     @State private var transactions: TransactionsModel
+    /// Managers only: the queue's listeners also feed the tab's badge, so it runs while any tab is showing.
+    @State private var requests: RequestsModel?
 
     init(identity: Identity, reads: BankReading, calls: BankCalling, session: SigningOut, photoURL: URL?, onSignOut: @escaping () -> Void) {
         self.identity = identity
@@ -90,6 +92,7 @@ struct SignedInView: View {
         self.onSignOut = onSignOut
         _home = State(initialValue: HomeModel(identity: identity, accountUid: identity.uid, reads: reads, calls: calls))
         _transactions = State(initialValue: TransactionsModel(identity: identity, accountUid: identity.uid, reads: reads))
+        _requests = State(initialValue: identity.role == .manager ? RequestsModel(identity: identity, reads: reads, calls: calls) : nil)
         _profile = State(initialValue: ProfileModel(identity: identity, reads: reads, session: session,
                                                     notifications: PlaceholderNotificationStatus(), info: .current))
         var first = AppSection.home
@@ -106,13 +109,14 @@ struct SignedInView: View {
         TabView(selection: $selection) {
             ForEach(AppSection.sections(for: identity.role), id: \.self) { section in
                 content(for: section)
+                    .badge(section == .requests ? (requests?.badgeCount ?? 0) : 0)
                     .tabItem { Label(section.title, systemImage: section.symbol) }
                     .tag(section)
             }
         }
         .tint(Theme.gold)
-        .onAppear { home.start() }
-        .onDisappear { home.stop(); transactions.stop(); profile.stop() }
+        .onAppear { home.start(); requests?.start() }
+        .onDisappear { home.stop(); transactions.stop(); profile.stop(); requests?.stop() }
     }
 
     @ViewBuilder private func content(for section: AppSection) -> some View {
@@ -123,6 +127,8 @@ struct SignedInView: View {
             TransactionsView(model: transactions)
         case .profile:
             ProfileView(model: profile, photoURL: photoURL)
+        case .requests:
+            if let requests { RequestsView(model: requests) } else { PlaceholderSectionView(section: section) }
         case .settings:
             PlaceholderSectionView(section: section, onSignOut: onSignOut)
         default:

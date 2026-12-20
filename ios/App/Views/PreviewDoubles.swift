@@ -49,7 +49,12 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
                 : Account(id: "member-1", displayName: "Robin", email: "robin@example.com", balance: Cents(value: 100_000), held: Cents(value: 2_000)),
                 onChange)
     }
-    func accounts(onChange: @escaping (Loadable<[Account]>) -> Void) -> Listening { deliver([], onChange) }
+    func accounts(onChange: @escaping (Loadable<[Account]>) -> Void) -> Listening {
+        deliver(mode == .empty ? [] : [
+            Account(id: "member-1", displayName: "Robin", email: "robin@example.com", balance: Cents(value: 100_000), held: Cents(value: 2_000)),
+            Account(id: "member-2", displayName: "Sam", email: "sam@example.com", balance: Cents(value: 5_000), held: Cents(value: 0)),
+        ], onChange)
+    }
     func bank(onChange: @escaping (Loadable<Bank>) -> Void) -> Listening {
         deliver(Bank(id: "bank-1", name: "Family Bank", allowNewUsers: false, ratePercent: 2, premiumPercent: Decimal(string: "-2.14")!,
                      benchmarkPercent: Decimal(string: "4.14")!), onChange)
@@ -63,8 +68,16 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
                                                          status: .pending, createdAt: Date(), reason: nil, transferId: nil, reversedByTransferId: nil)],
                 onChange)
     }
-    func pendingRequests(onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening { deliver([], onChange) }
-    func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening { deliver([], onChange) }
+    func pendingRequests(onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening {
+        deliver(mode == .empty ? [] : [WithdrawalRequest(id: "req-1", userId: "member-1", amount: Cents(value: 2_000), description: "Birthday gift",
+                                                         status: .pending, createdAt: Date(), reason: nil, transferId: nil, reversedByTransferId: nil)],
+                onChange)
+    }
+    func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening {
+        deliver(mode == .empty ? [] : [RateChange(id: "rc-1", status: .pending, currentPercent: Decimal(string: "2.00")!,
+                                                  proposedPercent: Decimal(string: "2.25")!, benchmarkPercent: Decimal(string: "4.14")!,
+                                                  premiumPercent: Decimal(string: "-1.89")!, createdAt: Date())], onChange)
+    }
     func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
         deliver(Array(recent.prefix(limit)), onChange)
     }
