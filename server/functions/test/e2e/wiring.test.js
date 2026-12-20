@@ -170,6 +170,9 @@ test('statements in the emulator send no email and still count as sent', async (
   const res = await manager.call('sendStatements', { key: key() });
   assert.deepEqual(res.failed, []);
   assert.equal(res.sent, 3); // manager, member and newcomer all have an address
+  assert.deepEqual(res.skippedUids, []);
+  assert.equal(res.sentUids.length, 3);
+  assert.deepEqual(res.sentUids, [...res.sentUids].sort());
 });
 
 test('the other seven callables each work once through the wire', async () => {

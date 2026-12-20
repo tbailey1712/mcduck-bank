@@ -125,14 +125,18 @@ test('scheduled run skips empty months and accounts without email', async () => 
   await accountRef(db, BANK, 'manager-1').update({ email: null });
   await put('m', 'manager-1', '2026-12-10T12:00:00Z');
   const res = await runStatements(ctx, BANK, { ...DEC, skipEmpty: true });
-  assert.deepEqual(res, { sent: 1, skipped: 2, failed: [] });
+  assert.deepEqual(res, {
+    sent: 1, skipped: 2, failed: [], sentUids: ['member-1'], skippedUids: ['manager-1', 'member-2'],
+  });
   assert.deepEqual(mails.map((m) => m.to), ['member-1@example.com']);
   assert.equal(mails[0].subject, 'McDuck Bank: Monthly Statement for 12/2026');
 });
 
 test('skipEmpty false sends empty months too', async () => {
   const res = await runStatements(ctx, BANK, { ...DEC, skipEmpty: false });
-  assert.deepEqual(res, { sent: 3, skipped: 0, failed: [] });
+  assert.deepEqual(res, {
+    sent: 3, skipped: 0, failed: [], sentUids: ['manager-1', 'member-1', 'member-2'], skippedUids: [],
+  });
 });
 
 test('one failed email or bad account does not stop the rest, and is reported without addresses', async () => {
@@ -154,7 +158,9 @@ test('one failed email or bad account does not stop the rest, and is reported wi
 test('a single uid sends only to that member; another bank\'s uid is not-found', async () => {
   await seedBank(db, { bankId: 'bank-2', house: 'house-9', accounts: { 'house-9': 0, 'member-9': 0 } });
   const res = await sendStatements(ctx, manager, { key: KEY, ...DEC, uid: 'member-2' });
-  assert.deepEqual(res, { ...DEC, sent: 1, skipped: 0, failed: [] }); // empty month still sent
+  assert.deepEqual(res, {
+    ...DEC, sent: 1, skipped: 0, failed: [], sentUids: ['member-2'], skippedUids: [],
+  }); // empty month still sent
   assert.deepEqual(mails.map((m) => m.to), ['member-2@example.com']);
   await assert.rejects(
     sendStatements(ctx, manager, { key: 'stmt-key-0000000002', ...DEC, uid: 'member-9' }),
@@ -170,7 +176,9 @@ test('a single uid sends only to that member; another bank\'s uid is not-found',
 
 test('the same key does not send twice, even after midnight on the 1st', async () => {
   const first = await sendStatements(ctx, manager, { key: KEY });
-  assert.deepEqual(first, { year: 2027, month: 1, sent: 3, skipped: 0, failed: [] });
+  assert.deepEqual(first, {
+    year: 2027, month: 1, sent: 3, skipped: 0, failed: [], sentUids: ['manager-1', 'member-1', 'member-2'], skippedUids: [],
+  });
   ctx.now = () => new Date('2027-02-01T08:00:00Z');
   const second = await sendStatements(ctx, manager, { key: KEY });
   assert.deepEqual(second, { year: 2027, month: 1, alreadyRequested: true });
@@ -190,6 +198,24 @@ test('it is audited once, with the operation', async () => {
   assert.equal(logs[0].actor_uid, 'manager-1');
   assert.equal(logs[0].target_uid, 'member-1');
   assert.deepEqual(logs[0].details, { year: 2026, month: 12, uid: 'member-1' });
+});
+
+test('the first answer lists who was sent, who was skipped (no email) and who failed, each by uid', async () => {
+  await accountRef(db, BANK, 'member-2').update({ email: '' });
+  ctx.sendEmail = async (to, subject, html) => {
+    if (to === 'member-1@example.com') throw Object.assign(new Error('refused'), { code: 'email/http-500' });
+    mails.push({ to, subject, html });
+  };
+  const res = await sendStatements(ctx, manager, { key: KEY, ...DEC });
+  assert.deepEqual(res, {
+    ...DEC, sent: 1, skipped: 1, failed: [{ uid: 'member-1', code: 'email/http-500' }], sentUids: ['manager-1'], skippedUids: ['member-2'],
+  });
+  assert.equal(res.sentUids.length, res.sent);
+  assert.equal(res.skippedUids.length, res.skipped);
+  // The stored result stays small: no lists, and the replay is unchanged.
+  const op = (await operationRef(db, BANK, KEY).get()).data();
+  assert.deepEqual(op.result, DEC);
+  assert.deepEqual(await sendStatements(ctx, manager, { key: KEY, ...DEC }), { ...DEC, alreadyRequested: true });
 });
 
 test('a failed email is reported on the first call and never thrown', async () => {

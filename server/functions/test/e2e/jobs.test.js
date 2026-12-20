@@ -88,7 +88,9 @@ test('sendMonthlyStatements covers the previous Central month and skips empty on
   assert.equal(logs[0].job, 'sendMonthlyStatements');
   assert.equal(logs[0].status, 'ok');
   // Only member-1 has a row in the previous month; the other two are skipped, not sent empty.
-  assert.deepEqual(logs[0].result, { sent: 1, skipped: 2, failed: [] });
+  assert.deepEqual(logs[0].result, {
+    sent: 1, skipped: 2, failed: [], sentUids: ['member-1'], skippedUids: ['manager-1', 'member-2'],
+  });
   assert.equal(out.filter((l) => /Email skipped/.test(l)).length, 1);
   assert.equal(out.some((l) => /example\.com/.test(l)), false); // no address in any log
 });
