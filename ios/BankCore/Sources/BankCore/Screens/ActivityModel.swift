@@ -75,6 +75,8 @@ public final class ActivityModel {
     @ObservationIgnored private var names: [String: String] = [:]
     @ObservationIgnored private var namesFailed = false
     @ObservationIgnored private var namesListener: Listening?
+    /// Identifies the running names listener; it is separate from `generation` because a refresh or retry must not silence it.
+    @ObservationIgnored private var namesGeneration = 0
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -93,7 +95,8 @@ public final class ActivityModel {
         generation += 1
         let gen = generation
         isReloading = true
-        listenForNames(gen)
+        refreshError = nil
+        listenForNames()
         loadTask = Task { [weak self] in await self?.loadFirstPage(gen) }
     }
 
@@ -105,8 +108,7 @@ public final class ActivityModel {
         isLoadingMore = false
         isReloading = false
         loadTask?.cancel()
-        namesListener?.stop()
-        namesListener = nil
+        stopListeningForNames()
     }
 
     /// After a first-page error: back to loading, then the first page again.
@@ -120,6 +122,7 @@ public final class ActivityModel {
         pager = Pager()
         hasMore = false; hasSkippedEntries = false; loadMoreError = nil; refreshError = nil
         days = .loading
+        relistenForNamesIfFailed()
         loadTask = Task { [weak self] in await self?.loadFirstPage(gen) }
     }
 
@@ -134,6 +137,7 @@ public final class ActivityModel {
         isReloading = true
         loadTask?.cancel()
         refreshError = nil
+        relistenForNamesIfFailed()
         var fresh = Pager()
         do {
             try await fill(&fresh)
@@ -192,10 +196,12 @@ public final class ActivityModel {
         (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
     }
 
-    private func listenForNames(_ gen: Int) {
+    private func listenForNames() {
+        namesGeneration += 1
+        let token = namesGeneration
         namesListener = reads.accounts { [weak self] value in
             MainActor.assumeIsolated {
-                guard let self, self.live(gen) else { return }
+                guard let self, self.started, token == self.namesGeneration else { return }
                 switch value {
                 case .loading: return
                 case .failed:
@@ -216,6 +222,19 @@ public final class ActivityModel {
         }
     }
 
+    private func stopListeningForNames() {
+        namesGeneration += 1
+        namesListener?.stop()
+        namesListener = nil
+    }
+
+    /// A listener that reported an error is finished; Retry and refresh must listen again, or names stay missing until sign-out.
+    private func relistenForNamesIfFailed() {
+        guard namesFailed else { return }
+        stopListeningForNames()
+        listenForNames()
+    }
+
     private func loadFirstPage(_ gen: Int) async {
         var fresh = Pager()
         do {
@@ -228,7 +247,8 @@ public final class ActivityModel {
         } catch {
             guard !Task.isCancelled, live(gen) else { return }
             isReloading = false
-            days = .failed(Self.bankError(error))
+            // A list already on screen (the tab was left and came back) is not blanked by a failed re-read.
+            if case .loaded = days { refreshError = Self.bankError(error) } else { days = .failed(Self.bankError(error)) }
         }
     }
 

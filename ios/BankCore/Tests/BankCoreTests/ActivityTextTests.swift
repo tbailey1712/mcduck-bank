@@ -18,6 +18,7 @@ final class ActivityTextTests: XCTestCase {
             ("account.create, no target: the actor's", e("account.create", actor: "member-1"), "Robin's account was created."),
             ("account.create, nobody known", e("account.create", actor: "ghost"), "An account was created."),
             ("manager.promote", e("manager.promote", target: "member-2"), "Pat made Sam a manager."),
+            ("manager.promote, themselves", e("manager.promote", target: "manager-1"), "Pat became a manager."),
             ("withdrawal_request.create", e("withdrawal_request.create", actor: "member-1", target: "member-1",
                 AuditDetails(amount: cents(2000), text: "Birthday gift")), "Robin asked to withdraw $20.00: Birthday gift."),
             ("withdrawal_request.create, nothing else", e("withdrawal_request.create", actor: "member-1", target: "member-1"),
@@ -60,10 +61,15 @@ final class ActivityTextTests: XCTestCase {
             ("rate_change.propose by the check", e("rate_change.propose", actor: "system:rate_check", AuditDetails(rate: Decimal(string: "2.25"))),
                 "The bank proposed changing the rate to 2.25% a year."),
             ("rate_change.propose, no rate", e("rate_change.propose"), "Pat proposed a rate change."),
-            ("rate_change.supersede", e("rate_change.supersede"), "Pat replaced a pending rate change."),
-            ("rate_change.supersede by the check", e("rate_change.supersede", actor: "system:rate_check"), "The bank replaced a pending rate change."),
+            ("rate_change.supersede, replaced", e("rate_change.supersede", AuditDetails(hasSuccessor: true)), "Pat replaced a pending rate change."),
+            ("rate_change.supersede by the check, replaced", e("rate_change.supersede", actor: "system:rate_check", AuditDetails(hasSuccessor: true)),
+                "The bank replaced a pending rate change."),
+            ("rate_change.supersede, withdrawn", e("rate_change.supersede", AuditDetails(hasSuccessor: false)), "Pat withdrew a pending rate change."),
+            ("rate_change.supersede, not said", e("rate_change.supersede"), "Pat withdrew a pending rate change."),
             ("rate_change.approve", e("rate_change.approve", AuditDetails(rate: Decimal(string: "2.25"), previousRate: Decimal(2))),
                 "Pat approved changing the rate from 2.00% a year to 2.25% a year."),
+            ("rate_change.approve, same rate", e("rate_change.approve", AuditDetails(rate: Decimal(2), previousRate: Decimal(2))),
+                "Pat approved keeping the rate at 2.00% a year."),
             ("rate_change.approve, no previous", e("rate_change.approve", AuditDetails(rate: Decimal(string: "2.25"))),
                 "Pat approved the new rate of 2.25% a year."),
             ("rate_change.approve, nothing", e("rate_change.approve"), "Pat approved a rate change."),
@@ -72,12 +78,14 @@ final class ActivityTextTests: XCTestCase {
             ("bank.settings on", e("bank.settings", AuditDetails(allowNewUsers: true)), "Pat opened registration."),
             ("bank.settings off", e("bank.settings", AuditDetails(allowNewUsers: false)), "Pat closed registration."),
             ("bank.settings, nothing", e("bank.settings"), "Pat changed a bank setting."),
-            ("statements.send, everyone", e("statements.send", AuditDetails(year: 2026, month: 11)), "Pat sent statements for November 2026."),
+            ("statements.send, everyone", e("statements.send", AuditDetails(year: 2026, month: 11)), "Pat asked for statements for November 2026 to be sent."),
             ("statements.send, one account", e("statements.send", target: "member-1", AuditDetails(year: 2026, month: 11)),
-                "Pat sent Robin the statement for November 2026."),
+                "Pat asked for Robin's statement for November 2026 to be sent."),
             ("statements.send by the job", e("statements.send", actor: "system:statements", AuditDetails(year: 2026, month: 11)),
-                "Statements for November 2026 were sent."),
-            ("statements.send, no month", e("statements.send"), "Pat sent statements."),
+                "The bank asked for statements for November 2026 to be sent."),
+            ("statements.send, no month", e("statements.send"), "Pat asked for statements to be sent."),
+            ("statements.send, unknown account", e("statements.send", target: "ghost", AuditDetails(year: 2026, month: 11)),
+                "Pat asked for an account's statement for November 2026 to be sent."),
         ]
         for (name, entry, want) in table { XCTAssertEqual(said(entry), want, name) }
     }
@@ -104,7 +112,21 @@ final class ActivityTextTests: XCTestCase {
                 "Pat rejected Robin's withdrawal of $20.00: Not now."),
             ("withdrawal_request_cancelled", e("withdrawal_request_cancelled", actor: "member-1", target: "member-1", AuditDetails(amount: cents(2000))),
                 "Robin cancelled a withdrawal request for $20.00."),
-            ("user_created", e("user_created", actor: "member-1"), "Robin's account was created."),
+            ("user_created", e("user_created", target: "member-1"), "Robin's account was created."),
+            ("user_created, no target: not the actor's", e("user_created", actor: "manager-1"), "An account was created."),
+            ("bankfee", e("transaction_created", target: "member-1", AuditDetails(amount: cents(250), entryType: "bankfee")),
+                "A $2.50 bank fee was charged to Robin's account."),
+            ("bankfee, no amount", e("transaction_created", target: "member-1", AuditDetails(entryType: "bankfee")),
+                "A bank fee was charged to Robin's account."),
+            ("type in capitals", e("transaction_created", target: "member-1", AuditDetails(amount: cents(2500), entryType: "DEPOSIT")),
+                "Pat deposited $25.00 into Robin's account."),
+            ("old house deposit: the house account, by the system", e("transaction_created", actor: "system", target: "manager-1",
+                AuditDetails(amount: cents(1500), entryType: "deposit", text: "House deposit from customer withdrawal (Robin, Movie tickets)")),
+                "The bank deposited $15.00 into Pat's account: House deposit from customer withdrawal (Robin, Movie tickets)."),
+            ("old deposit that says nothing of whose account", e("transaction_created", actor: "system",
+                AuditDetails(amount: cents(1500), entryType: "deposit")), "The bank deposited $15.00 into an account."),
+            ("cancel, nobody named", e("withdrawal_request.cancel", actor: "member-1", AuditDetails(amount: cents(500))),
+                "Robin cancelled a withdrawal request for $5.00."),
             ("user_updated", e("user_updated", target: "member-2"), "Pat updated Sam's account."),
             ("user_updated, no target", e("user_updated"), "Pat updated an account."),
             ("config_updated", e("config_updated"), "Pat changed a bank setting."),
@@ -122,6 +144,12 @@ final class ActivityTextTests: XCTestCase {
             ("upper case is the same event", e("LOGIN_SUCCESS", actor: "member-1"), "Robin signed in."),
         ]
         for (name, entry, want) in table { XCTAssertEqual(said(entry), want, name) }
+    }
+
+    func test_aNameThatIsOnlySpaces_isNoName() {
+        let blank = ["member-1": "   "]
+        XCTAssertEqual(ActivityText.sentence(for: e("login_success", actor: "member-1"), names: blank), "Someone signed in.")
+        XCTAssertEqual(ActivityText.actorLabel(for: e("login_success", actor: "member-1"), names: blank), "Someone")
     }
 
     func test_unknownAction_showsRawAction() {

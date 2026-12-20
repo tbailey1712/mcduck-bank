@@ -301,4 +301,197 @@ final class ActivityModelTests: XCTestCase {
         m.stop()
         XCTAssertEqual(reads.accountsListeners.activeCount, 0)
     }
+
+    // MARK: names after a refresh, a retry, a failure
+
+    private func firstSentence(_ m: ActivityModel) -> String? {
+        if case .loaded(let d) = m.days { return d.first?.items.first?.sentence }
+        return nil
+    }
+
+    func test_namesStillArrive_afterARefresh_andAfterARetry() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1", action: "login_success", actor: "member-1", target: nil, details: AuditDetails())]))
+        await started(m)
+        reads.enqueueAuditPage(page([entry("n1", action: "login_success", actor: "member-1", target: nil, details: AuditDetails())]))
+        await m.refresh()
+        reads.accountsListeners.push(.loaded(people))
+        XCTAssertEqual(firstSentence(m), "Robin signed in.", "the names listener survives a refresh")
+        reads.enqueueAuditPage(page([entry("n2", action: "login_success", actor: "manager-1", target: nil, details: AuditDetails())]))
+        m.retry()
+        await m.waitForLoad()
+        reads.accountsListeners.push(.loaded(people))
+        XCTAssertEqual(firstSentence(m), "Pat signed in.", "and a retry")
+    }
+
+    func test_retry_afterTheAccountsListenerFailed_listensAgain() async {
+        let (m, reads) = make()
+        reads.auditPageResult = page([entry("n1", action: "login_success", actor: "member-1", target: nil, details: AuditDetails())])
+        await started(m)
+        reads.accountsListeners.push(.failed(.offline))
+        XCTAssertTrue(m.namesUnavailable)
+        XCTAssertEqual(reads.accountsListeners.startedCount, 1)
+        m.retry()
+        await m.waitForLoad()
+        XCTAssertEqual(reads.accountsListeners.startedCount, 2)
+        XCTAssertEqual(reads.accountsListeners.activeCount, 1, "the failed listener is stopped, not leaked")
+        reads.accountsListeners.push(.loaded(people))
+        XCTAssertFalse(m.namesUnavailable)
+        XCTAssertEqual(firstSentence(m), "Robin signed in.")
+    }
+
+    func test_refresh_afterTheAccountsListenerFailed_listensAgain() async {
+        let (m, reads) = make()
+        reads.auditPageResult = page([entry("n1", action: "login_success", actor: "member-1", target: nil, details: AuditDetails())])
+        await started(m)
+        reads.accountsListeners.push(.failed(.offline))
+        await m.refresh()
+        XCTAssertEqual(reads.accountsListeners.startedCount, 2)
+        XCTAssertEqual(reads.accountsListeners.activeCount, 1)
+        reads.accountsListeners.push(.loaded(people))
+        XCTAssertEqual(firstSentence(m), "Robin signed in.")
+    }
+
+    func test_aHealthyAccountsListener_isNotRestartedByRefreshOrRetry() async {
+        let (m, reads) = make()
+        await started(m)
+        reads.accountsListeners.push(.loaded(people))
+        await m.refresh()
+        m.retry()
+        await m.waitForLoad()
+        XCTAssertEqual(reads.accountsListeners.startedCount, 1)
+    }
+
+    func test_stopThenStart_readsAgain_keepsTheOldListMeanwhile_andAFailureKeepsIt() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1")]))
+        await started(m)
+        m.stop()
+        XCTAssertEqual(reads.accountsListeners.activeCount, 0)
+        let gate = reads.holdNextAuditPage()
+        reads.enqueueAuditPage(page([entry("n2", ago: 5), entry("n1")]))
+        m.start()
+        while !gate.hasEntered { await Task.yield() }
+        XCTAssertEqual(ids(m), ["n1"], "the old list stays until the new first page arrives")
+        gate.release()
+        await m.waitForLoad()
+        XCTAssertEqual(ids(m), ["n2", "n1"])
+        m.stop()
+        reads.enqueueAuditPage(.failure(BankError.offline))
+        m.start()
+        await m.waitForLoad()
+        XCTAssertEqual(ids(m), ["n2", "n1"], "a failed re-read does not blank a list that is on screen")
+        XCTAssertEqual(m.refreshError, .offline)
+    }
+
+    // MARK: refresh and load more overlapping
+
+    func test_loadMore_whileARefreshIsInFlight_makesNoRead_andTheRefreshedListStands() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1")], next: 1))
+        await started(m)
+        let gate = reads.holdNextAuditPage()
+        reads.enqueueAuditPage(page([entry("fresh", ago: 5), entry("n1")], next: 2))
+        let refreshing = Task { await m.refresh() }
+        while !gate.hasEntered { await Task.yield() }
+        await m.loadMore()
+        XCTAssertEqual(reads.auditPageCalls.count, 2, "no read from the old cursor while the first page is on its way")
+        gate.release()
+        await refreshing.value
+        XCTAssertEqual(ids(m), ["fresh", "n1"])
+        reads.enqueueAuditPage(page([entry("n3", ago: 900)], next: nil))
+        await m.loadMore()
+        XCTAssertEqual(reads.auditPageCalls.last?.after, 2, "paging continues from the refreshed cursor")
+        XCTAssertEqual(ids(m), ["fresh", "n1", "n3"])
+    }
+
+    func test_twoRefreshes_theOlderResultArrivingLast_isDropped() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1")]))
+        await started(m)
+        let slow = reads.holdNextAuditPage()
+        reads.enqueueAuditPage(page([entry("old-result")], next: nil))
+        let first = Task { await m.refresh() }
+        while !slow.hasEntered { await Task.yield() }
+        reads.enqueueAuditPage(page([entry("new-result")], next: nil))
+        await m.refresh()
+        XCTAssertEqual(ids(m), ["new-result"])
+        slow.release()
+        await first.value
+        XCTAssertEqual(ids(m), ["new-result"], "the older refresh finished last and must not overwrite the newer list")
+    }
+
+    func test_aRefresh_whileLoadMoreIsInFlight_leavesLoadMoreUsable() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1")], next: 1))
+        await started(m)
+        let gate = reads.holdNextAuditPage()
+        reads.enqueueAuditPage(page([entry("stale", ago: 900)], next: nil))
+        let more = Task { await m.loadMore() }
+        while !gate.hasEntered { await Task.yield() }
+        XCTAssertTrue(m.isLoadingMore)
+        reads.enqueueAuditPage(page([entry("n1"), entry("n2", ago: 100)], next: 5))
+        await m.refresh()
+        XCTAssertFalse(m.isLoadingMore, "the refresh ends the load more it replaced")
+        gate.release()
+        await more.value
+        XCTAssertEqual(ids(m), ["n1", "n2"])
+        XCTAssertFalse(m.isLoadingMore)
+        reads.enqueueAuditPage(page([entry("n3", ago: 200)], next: nil))
+        await m.loadMore()
+        XCTAssertEqual(ids(m), ["n1", "n2", "n3"])
+    }
+
+    func test_refresh_clearsAFailedLoadMore_andTheSkippedNotice() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1")], next: 1, skipped: 1))
+        reads.enqueueAuditPage(.failure(BankError.offline))
+        await started(m)
+        await m.loadMore()
+        XCTAssertNotNil(m.loadMoreError)
+        XCTAssertTrue(m.hasSkippedEntries)
+        reads.enqueueAuditPage(page([entry("n1")], next: nil, skipped: 0))
+        reads.enqueueAuditPage(page([]))
+        await m.refresh()
+        XCTAssertNil(m.loadMoreError)
+        XCTAssertFalse(m.hasSkippedEntries)
+    }
+
+    func test_retry_startsOverFromNothing_notOnTopOfTheOldEntries() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1")], next: nil))
+        reads.enqueueAuditPage(page([]))
+        await started(m)
+        reads.enqueueAuditPage(page([entry("n2")], next: nil))
+        reads.enqueueAuditPage(page([]))
+        m.retry()
+        await m.waitForLoad()
+        XCTAssertEqual(ids(m), ["n2"])
+        XCTAssertEqual(calls(reads).suffix(2).first, "new:-:30", "the new source is asked again from its start")
+    }
+
+    func test_retry_showsNothingOfTheOldList_whileTheFirstPageIsOnItsWay() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1")], next: 1))
+        await started(m)
+        XCTAssertEqual(m.entryCount, 1)
+        let gate = reads.holdNextAuditPage()
+        reads.enqueueAuditPage(page([entry("n2")], next: nil))
+        m.retry()
+        while !gate.hasEntered { await Task.yield() }
+        XCTAssertEqual(m.entryCount, 0)
+        XCTAssertFalse(m.hasMore)
+        XCTAssertEqual(m.days, .loading)
+        gate.release()
+        await m.waitForLoad()
+        XCTAssertEqual(ids(m), ["n2"])
+    }
+
+    func test_daysAreNewestFirst_whateverOrderThePagesCameIn() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("old", ago: 5 * 86_400), entry("new", ago: 60)]))
+        await started(m)
+        guard case .loaded(let d) = m.days else { return XCTFail("\(m.days)") }
+        XCTAssertEqual(d.map { $0.items.map(\.id) }, [["new"], ["old"]])
+    }
 }

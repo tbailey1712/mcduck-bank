@@ -14,7 +14,7 @@
 //                     the house account stays at 0. Balance see the check at the end of main().
 //   bank-1: rate 2.00, premium -2.14, benchmark 4.14, registration CLOSED, one pending rate change to 2.25
 //
-//   audit_logs: besides the entries the callables above wrote, ARCHIVE_ENTRIES (below) are written last, directly, shaped as the
+//   audit_logs: besides the entries the callables above wrote, ARCHIVE_ENTRIES (below, seven) are written last, directly, shaped as the
 //   migration copies them from the old bank (event_type and timestamp, no action and no created_at), all older than today.
 //
 // The Auth users have a linked google.com provider whose id equals the user's uid, so the app signing in with a
@@ -40,6 +40,12 @@ const ARCHIVE_ENTRIES = [
     details: { task_id: 'old-task-1', amount: 15, description: 'Movie tickets', status: 'pending' } },
   { id: 'archive-3', at: '2026-11-25T18:30:00Z', type: 'withdrawal_request_approved', user: ['manager-1', 'Pat', 'pat@example.com', true],
     details: { task_id: 'old-task-1', transaction_id: 'old-txn-1', amount: 15, customer_id: 'member-1', customer_email: 'robin@example.com', approved_by: 'manager-1' } },
+  // The house deposit the old app logged beside every approved withdrawal: logged by the "system" user, about the house account
+  // (user_id); customer_id is the customer who withdrew, not the account the deposit went to.
+  { id: 'archive-7', at: '2026-11-25T18:30:01Z', type: 'transaction_created', user: ['system', 'McDuck Bank System', 'system@example.com', false],
+    details: { id: 'old-txn-1h', user_id: 'manager-1', amount: 15, transaction_type: 'deposit',
+      description: 'House deposit from customer withdrawal (Robin, Movie tickets)', linked_withdrawal_id: 'old-task-1', customer_id: 'member-1',
+      created_by: 'withdrawal_deposit_service', request_type: 'house_deposit', initiated_by: 'withdrawal_service', linked_withdrawal: 'old-task-1', original_customer: 'member-1' } },
   { id: 'archive-4', at: '2026-11-20T16:00:00Z', type: 'transaction_created', user: ['manager-1', 'Pat', 'pat@example.com', true],
     details: { transaction_id: 'old-txn-2', account_affected: 'member-2', account_email: 'sam@example.com', account_name: 'Sam', created_from: 'admin_panel',
       transaction_details: { amount: 50, transaction_type: 'deposit', description: 'Opening deposit', user_id: 'member-2' } } },

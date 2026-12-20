@@ -30,7 +30,8 @@ public enum ActivityText {
         Writer(entry: entry, names: names).sentence()
     }
 
-    private static func isSystem(_ uid: String?) -> Bool { uid?.hasPrefix("system:") == true }
+    /// The server's scheduled jobs (`system:interest`, `system:rate_check`) and the old app's `system` user.
+    private static func isSystem(_ uid: String?) -> Bool { uid == "system" || uid?.hasPrefix("system:") == true }
 
     private static func name(_ uid: String?, _ names: [String: String]) -> String? {
         guard let uid, let n = names[uid]?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty else { return nil }
@@ -73,10 +74,14 @@ public enum ActivityText {
             let key = entry.action.lowercased()
             switch key {
             // MARK: written by the server (contract 3.9)
-            case "account.create", "user_created":
+            case "account.create":
                 if let n = targetName ?? ActivityText.name(entry.actorUid, names) { return "\(n)'s account was created." }
                 return "An account was created."
-            case "manager.promote": return "\(actor) made \(target) a manager."
+            case "user_created":
+                if let n = targetName { return "\(n)'s account was created." }
+                return "An account was created."
+            case "manager.promote":
+                return isSelf ? "\(actor) became a manager." : "\(actor) made \(target) a manager."
             case "withdrawal_request.create", "withdrawal_request_created":
                 return "\(actor) asked to withdraw " + (money ?? "money") + ending(d.text)
             case "withdrawal_request.cancel", "withdrawal_request_cancelled":
@@ -93,9 +98,12 @@ public enum ActivityText {
             case "rate_change.propose":
                 guard let r = d.rate else { return "\(actor) proposed a rate change." }
                 return "\(actor) proposed changing the rate to \(rate(r))."
-            case "rate_change.supersede": return "\(actor) replaced a pending rate change."
+            case "rate_change.supersede":
+                // The server records `superseded_by: null` when the new rate equals the one in force: the proposal was withdrawn.
+                return d.hasSuccessor == true ? "\(actor) replaced a pending rate change." : "\(actor) withdrew a pending rate change."
             case "rate_change.approve":
                 guard let to = d.rate else { return "\(actor) approved a rate change." }
+                if let from = d.previousRate, from == to { return "\(actor) approved keeping the rate at \(rate(to))." }
                 if let from = d.previousRate { return "\(actor) approved changing the rate from \(rate(from)) to \(rate(to))." }
                 return "\(actor) approved the new rate of \(rate(to))."
             case "rate_change.reject":
@@ -163,19 +171,16 @@ public enum ActivityText {
             }
         }
 
+        /// The entry is written when the statements are asked for, before anything is mailed (an account without an email is
+        /// skipped, a refused message is a failure), so it says what was asked for, not what arrived.
         func statements() -> String {
-            var month: String?
+            var month = ""
             if let y = d.year, let m = d.month, (1...12).contains(m) {
-                month = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
-                         "November", "December"][m - 1] + " \(y)"
+                month = " for " + ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+                                   "November", "December"][m - 1] + " \(y)"
             }
-            if ActivityText.isSystem(entry.actorUid) {
-                return month.map { "Statements for \($0) were sent." } ?? "Statements were sent."
-            }
-            if entry.targetUid != nil {
-                return "\(actor) sent \(target) the statement" + (month.map { " for \($0)" } ?? "") + "."
-            }
-            return "\(actor) sent statements" + (month.map { " for \($0)" } ?? "") + "."
+            if entry.targetUid != nil { return "\(actor) asked for \(targetPossessive) statement\(month) to be sent." }
+            return "\(actor) asked for statements\(month) to be sent."
         }
     }
 }

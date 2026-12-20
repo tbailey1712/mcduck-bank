@@ -134,12 +134,15 @@ public struct AuditDetails: Equatable, Sendable {
     public var month: Int?
     /// An old `cloud_function_executed` entry: the function that ran.
     public var functionName: String?
+    /// `rate_change.supersede`: true when another proposal took its place, false when it was withdrawn (the server
+    /// records `superseded_by: null` then); nil when the entry does not say.
+    public var hasSuccessor: Bool?
     public init(amount: Cents? = nil, entryType: String? = nil, text: String? = nil, reason: String? = nil,
                 rate: Decimal? = nil, previousRate: Decimal? = nil, allowNewUsers: Bool? = nil,
-                year: Int? = nil, month: Int? = nil, functionName: String? = nil) {
+                year: Int? = nil, month: Int? = nil, functionName: String? = nil, hasSuccessor: Bool? = nil) {
         self.amount = amount; self.entryType = entryType; self.text = text; self.reason = reason
         self.rate = rate; self.previousRate = previousRate; self.allowNewUsers = allowNewUsers
-        self.year = year; self.month = month; self.functionName = functionName
+        self.year = year; self.month = month; self.functionName = functionName; self.hasSuccessor = hasSuccessor
     }
 }
 

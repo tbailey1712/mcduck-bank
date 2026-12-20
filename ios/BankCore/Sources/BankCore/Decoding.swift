@@ -102,15 +102,30 @@ public enum Decode {
         let action = r.optString("action") ?? r.optString("event_type") ?? ""
         let inner = d["details"] as? [String: Any] ?? [:]
         var target = r.optString("target_uid") ?? (d["target"] as? [String: Any])?["target_id"] as? String
-        if target == nil, !native {
-            // The old app named the account in the details, not in `target`.
-            for key in ["account_affected", "account_edited", "customer_id"] {
-                if let t = inner[key] as? String, !t.isEmpty, t != "unknown" { target = t; break }
-            }
-        }
+        if target == nil, !native { target = archiveTarget(event: action.lowercased(), inner) }
         return AuditEntry(id: id, at: at, actorUid: r.optString("actor_uid") ?? r.optString("user_id"), action: action,
                           targetUid: target, summary: action,
                           details: native ? nativeDetails(inner, target: target) : archiveDetails(inner))
+    }
+
+    /// The old app named the account in the details, not in `target`, and under a different key per event. `customer_id` is
+    /// the customer behind a withdrawal request; on the house deposit the app logged for an approved withdrawal it is that
+    /// customer too, while the deposit itself went to the house account (`user_id`), so it is never the account of a
+    /// `transaction_*` event. When the details do not say whose account, there is no target.
+    private static func archiveTarget(event: String, _ d: [String: Any]) -> String? {
+        func first(_ keys: [String], in map: [String: Any]) -> String? {
+            for k in keys { if let t = map[k] as? String, !t.isEmpty, t != "unknown" { return t } }
+            return nil
+        }
+        let nested = (d["transaction_details"] as? [String: Any]) ?? [:]
+        switch event {
+        case "withdrawal_request_created", "withdrawal_request_approved", "withdrawal_request_rejected", "withdrawal_request_cancelled":
+            return first(["customer_id"], in: d)
+        case "transaction_created":
+            return first(["account_affected", "user_id"], in: d) ?? first(["user_id"], in: nested)
+        case "transaction_edited": return first(["account_edited", "account_affected"], in: d)
+        default: return first(["account_affected"], in: d)
+        }
     }
 
     private static func nativeDetails(_ d: [String: Any], target: String?) -> AuditDetails {
@@ -118,6 +133,7 @@ public enum Decode {
         var out = AuditDetails()
         out.text = r.optString("description")
         out.reason = r.optString("reason")
+        if d.keys.contains("superseded_by") { out.hasSuccessor = (d["superseded_by"] as? String).map { !$0.isEmpty } ?? false }
         if let c = try? r.cents("amount_cents"), c.value >= 1 { out.amount = c }
         out.rate = (try? r.optPercent("proposed_rate_percent")) ?? (try? r.optPercent("to_rate_percent")) ?? nil
         out.previousRate = (try? r.optPercent("current_rate_percent")) ?? (try? r.optPercent("from_rate_percent")) ?? nil
@@ -136,14 +152,18 @@ public enum Decode {
         return out
     }
 
-    /// Dollars from the old app to whole cents; nil when it is not a positive whole number of cents.
+    /// Dollars from the old app to whole cents; nil when it is not a positive whole number of cents, or is absurdly large.
+    /// The old app stored dollars as a floating-point number, so the value reaches us as a Double. It is only read back as the
+    /// shortest decimal text that Double prints (so 19.99 is exactly 19.99, never 19.990000000000002), multiplied by 100 in
+    /// `Decimal`, and accepted only if that is already a whole number of cents. Nothing is rounded here, and no Double holds money.
     private static func oldCents(_ v: Any?) -> Cents? {
         guard let v, let n = Reader.number(v), n.doubleValue.isFinite,
               let dollars = Decimal(string: "\(n.doubleValue)") else { return nil }
         var cents = dollars * 100
         var whole = Decimal()
         NSDecimalRound(&whole, &cents, 0, .plain)
-        guard whole == cents, whole >= 1, let i = Int(exactly: NSDecimalNumber(decimal: whole).int64Value) else { return nil }
+        guard whole == cents, whole >= 1, whole <= Decimal(9_007_199_254_740_991),
+              let i = Int(exactly: NSDecimalNumber(decimal: whole).int64Value) else { return nil }
         return Cents(value: i)
     }
 

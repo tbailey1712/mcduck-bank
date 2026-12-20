@@ -20,70 +20,69 @@ struct ActivityView: View {
     }
 
     var body: some View {
-        ScrollViewReader { _ in
-            ScrollView {
-                VStack(alignment: .leading, spacing: Theme.Spacing.section) {
-                    HStack {
-                        Text("Activity")
-                            .textStyle(Theme.Typography.headlineLgMobile)
-                            .foregroundStyle(Theme.onSurface)
-                            .accessibilityAddTraits(.isHeader)
-                        Spacer()
-                        if showsRefreshButton {
-                            Button {
-                                isRefreshing = true
-                                Task { await model.refresh(); isRefreshing = false }
-                            } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                                .keyboardShortcut("r", modifiers: .command)
-                                .disabled(isRefreshing)
-                        }
-                    }
-                    if let error = model.refreshError {
-                        Text("Couldn't refresh. " + ErrorStateView.message(for: error))
-                            .textStyle(Theme.Typography.labelSm)
-                            .foregroundStyle(Theme.softRed)
-                    }
-                    if model.namesUnavailable {
-                        Text(ActivityModel.namesNotice)
-                            .textStyle(Theme.Typography.labelSm)
-                            .foregroundStyle(Theme.onSurfaceVariant)
-                    }
-                    LoadableContent(state: model.days, isEmpty: { _ in model.isEmpty },
-                                    errorTitle: "Couldn't load activity", retry: model.retry,
-                                    loading: { SkeletonRows(rows: 3) },
-                                    empty: {
-                                        EmptyStateView(symbol: "clock.arrow.circlepath", title: "No activity yet",
-                                                       message: "Approvals, deposits, and rate changes will be recorded here.")
-                                    }) { days in
-                        // Lazy: an entry's onAppear means it scrolled into view, so only the first page loads until then.
-                        LazyVStack(alignment: .leading, spacing: Theme.Spacing.section) {
-                            ForEach(days) { day in dayView(day) }
-                            footer.id("footer")
-                            // The next page is read when this reaches the screen (and again if a page leaves it still there).
-                            Color.clear.frame(height: 1)
-                                .onAppear { sentinelVisible = true; loadNext() }
-                                .onDisappear { sentinelVisible = false }
-                                .onChange(of: model.entryCount) { _, _ in if sentinelVisible { loadNext() } }
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+                HStack {
+                    Text("Activity")
+                        .textStyle(Theme.Typography.headlineLgMobile)
+                        .foregroundStyle(Theme.onSurface)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if showsRefreshButton {
+                        Button {
+                            isRefreshing = true
+                            Task { await model.refresh(); isRefreshing = false }
+                        } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                            .keyboardShortcut("r", modifiers: .command)
+                            .disabled(isRefreshing)
                     }
                 }
-                .padding(.horizontal, Theme.Spacing.pageMargin)
-                .padding(.vertical, Theme.Spacing.gutterLg)
-                .frame(maxWidth: 640)
-                .frame(maxWidth: .infinity)
-            }
-            .background(Theme.surface)
-            .onAppear { model.start() }
-            .refreshable { await model.refresh() }
-            #if DEBUG
-            // `-showRowCount` (screenshots only): how many entries are loaded, to show that paging is lazy.
-            .overlay(alignment: .topTrailing) {
-                if ProcessInfo.processInfo.arguments.contains("-showRowCount") {
-                    Text("\(model.entryCount) entries loaded").font(.caption2).padding(4).background(.black.opacity(0.7)).padding(.top, 48)
+                if let error = model.refreshError {
+                    Text("Couldn't refresh. " + ErrorStateView.message(for: error))
+                        .textStyle(Theme.Typography.labelSm)
+                        .foregroundStyle(Theme.softRed)
+                }
+                if model.namesUnavailable {
+                    Text(ActivityModel.namesNotice)
+                        .textStyle(Theme.Typography.labelSm)
+                        .foregroundStyle(Theme.onSurfaceVariant)
+                }
+                LoadableContent(state: model.days, isEmpty: { _ in model.isEmpty },
+                                errorTitle: "Couldn't load activity", retry: model.retry,
+                                loading: { SkeletonRows(rows: 3) },
+                                empty: {
+                                    EmptyStateView(symbol: "clock.arrow.circlepath", title: "No activity yet",
+                                                   message: "Approvals, deposits, and rate changes will be recorded here.")
+                                }) { days in
+                    // Lazy: an entry's onAppear means it scrolled into view, so only the first page loads until then.
+                    LazyVStack(alignment: .leading, spacing: Theme.Spacing.section) {
+                        ForEach(days) { day in dayView(day) }
+                        footer.id("footer")
+                        // The next page is read when this reaches the screen (and again if a page leaves it still there).
+                        Color.clear.frame(height: 1)
+                            .onAppear { sentinelVisible = true; loadNext() }
+                            .onDisappear { sentinelVisible = false }
+                            .onChange(of: model.entryCount) { _, _ in if sentinelVisible { loadNext() } }
+                    }
                 }
             }
-            #endif
+            .padding(.horizontal, Theme.Spacing.pageMargin)
+            .padding(.vertical, Theme.Spacing.gutterLg)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
         }
+        .background(Theme.surface)
+        .onAppear { model.start() }
+        .onDisappear { model.stop() }   // the names listener and any read in flight end with the screen; coming back reads again
+        .refreshable { await model.refresh() }
+        #if DEBUG
+        // `-showRowCount` (screenshots only): how many entries are loaded, to show that paging is lazy.
+        .overlay(alignment: .topTrailing) {
+            if ProcessInfo.processInfo.arguments.contains("-showRowCount") {
+                Text("\(model.entryCount) entries loaded").font(.caption2).padding(4).background(.black.opacity(0.7)).padding(.top, 48)
+            }
+        }
+        #endif
     }
 
     private func dayView(_ day: ActivityDay) -> some View {

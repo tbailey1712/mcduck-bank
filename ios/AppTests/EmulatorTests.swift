@@ -796,7 +796,7 @@ final class EmulatorTests: XCTestCase {
         return []
     }
 
-    /// manager-1 pages through the whole log: the callables' entries first (newest first by created_at), then the six archive
+    /// manager-1 pages through the whole log: the callables' entries first (newest first by created_at), then the seven archive
     /// entries the seed copies in the old bank's shape (by timestamp). No entry twice, the archive last, hasMore false at the end.
     @MainActor
     func test_manager_activityModel_pagesThroughNewEntriesThenTheArchive() async throws {
@@ -818,10 +818,10 @@ final class EmulatorTests: XCTestCase {
         XCTAssertFalse(model.hasSkippedEntries)
         let items = activityItems(model)
         XCTAssertEqual(Set(items.map(\.id)).count, items.count, "no entry twice")
-        XCTAssertGreaterThan(items.count, 30 + 6, "at least a second page of new entries was read")
-        let archiveIds = ["archive-1", "archive-3", "archive-2", "archive-4", "archive-5", "archive-6"]   // newest timestamp first
-        XCTAssertEqual(items.suffix(6).map(\.id), archiveIds, "the archive comes last, in its own order")
-        XCTAssertFalse(items.dropLast(6).contains { $0.id.hasPrefix("archive-") })
+        XCTAssertGreaterThan(items.count, 30 + 7, "at least a second page of new entries was read")
+        let archiveIds = ["archive-1", "archive-7", "archive-3", "archive-2", "archive-4", "archive-5", "archive-6"]   // newest timestamp first
+        XCTAssertEqual(items.suffix(7).map(\.id), archiveIds, "the archive comes last, in its own order")
+        XCTAssertFalse(items.dropLast(7).contains { $0.id.hasPrefix("archive-") })
         // Names arrive from the accounts listener; the sentences are true to the seeded data.
         let end = Date().addingTimeInterval(10)
         while Date() < end, activityItems(model).last?.sentence.hasPrefix("Pat") != true { try? await Task.sleep(nanoseconds: 50_000_000) }
@@ -832,6 +832,8 @@ final class EmulatorTests: XCTestCase {
         XCTAssertEqual(sentences["archive-4"], "Pat deposited $50.00 into Sam's account: Opening deposit.")
         XCTAssertEqual(sentences["archive-5"], "Pat ran the monthly interest.")
         XCTAssertEqual(sentences["archive-6"], "Pat signed in.")
+        // The old house deposit is about the house account (Pat's), not the customer's whose withdrawal it was.
+        XCTAssertEqual(sentences["archive-7"], "The bank deposited $15.00 into Pat's account: House deposit from customer withdrawal (Robin, Movie tickets).")
         XCTAssertFalse(model.namesUnavailable)
         // Seeded callables' entries read as sentences too (the seed's deposit into Robin's account).
         XCTAssertTrue(items.contains { $0.sentence == "Pat deposited $800.00 into Robin's account: Opening deposit." }, "\(items.prefix(5).map(\.sentence))")
