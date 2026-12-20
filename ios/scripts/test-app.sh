@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the app for native Mac, iPhone simulator and iPad simulator, then runs the app unit tests on Mac.
+# Builds the app for native Mac, iPhone simulator and iPad simulator, then runs the app unit tests on Mac and on the iPhone simulator.
 # Full xcodebuild output goes to build/logs/<step>.log; a failure prints the last 60 lines and exits non-zero.
 # Simulators are resolved by scripts/sim-destination.sh (override: IOS_SIM_UDID, IPAD_SIM_UDID).
 # Pins: builds refuse to re-resolve packages; run scripts/update-pins.sh for a deliberate upgrade.
@@ -53,3 +53,7 @@ run build-mac    build -destination "platform=macOS" CODE_SIGNING_ALLOWED=YES
 run build-iphone build -destination "$IPHONE" CODE_SIGNING_ALLOWED=NO
 run build-ipad   build -destination "$IPAD" CODE_SIGNING_ALLOWED=NO
 run test-mac     test  -destination "platform=macOS"
+# The emulator tests (EmulatorTests) sign in through Firebase Auth, which needs the data-protection keychain. An ad-hoc
+# signed Mac host has none (no signing team), so there they skip; the iPhone simulator has it, so they run here
+# (when ios/scripts/with-emulators.sh has the emulators up; otherwise they skip too).
+run test-iphone  test  -destination "$IPHONE" CODE_SIGNING_ALLOWED=YES

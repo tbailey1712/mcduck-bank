@@ -1,0 +1,157 @@
+import Foundation
+import FirebaseCore
+import FirebaseFunctions
+import BankCore
+
+/// The twelve callables of the server contract (section 2), sent exactly as specified: camelCase fields,
+/// optional fields omitted rather than null, `amountCents` an integer, `premiumPercent` a decimal number.
+/// Throws only `BankError`.
+final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
+    static let region = "us-central1"
+    /// URL errors that mean "no connection".
+    static let offlineURLErrors: Set<Int> = [
+        NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed,
+        NSURLErrorInternationalRoamingOff, NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost,
+        NSURLErrorDNSLookupFailed,
+    ]
+
+    private var functions: Functions { Functions.functions(region: Self.region) }
+
+    /// Sends one callable and returns the response object. Everything thrown is a BankError.
+    func send(_ name: String, _ data: [String: Any]?, timeout: TimeInterval = 60) async throws -> [String: Any] {
+        let callable = functions.httpsCallable(name)
+        callable.timeoutInterval = timeout
+        do {
+            let result = try await callable.call(data)
+            return result.data as? [String: Any] ?? [:]
+        } catch {
+            throw Self.map(error)
+        }
+    }
+
+    static func map(_ error: Error) -> BankError {
+        if let e = error as? BankError { return e }
+        let ns = error as NSError
+        if ns.domain == FunctionsErrorDomain, let code = FunctionsErrorCode(rawValue: ns.code) {
+            if code == .unavailable || code == .deadlineExceeded, let under = ns.userInfo[NSUnderlyingErrorKey] as? NSError,
+               under.domain == NSURLErrorDomain, offlineURLErrors.contains(under.code) {
+                return .offline
+            }
+            return BankError.from(code: codeString(code), message: ns.localizedDescription)
+        }
+        if ns.domain == NSURLErrorDomain, offlineURLErrors.contains(ns.code) { return .offline }
+        return .retryable(code: "unknown", message: "Something went wrong. Please try again.")
+    }
+
+    /// The hyphenated Firebase code string for a `FunctionsErrorCode`.
+    static func codeString(_ code: FunctionsErrorCode) -> String {
+        switch code {
+        case .OK: return "ok"
+        case .cancelled: return "cancelled"
+        case .unknown: return "unknown"
+        case .invalidArgument: return "invalid-argument"
+        case .deadlineExceeded: return "deadline-exceeded"
+        case .notFound: return "not-found"
+        case .alreadyExists: return "already-exists"
+        case .permissionDenied: return "permission-denied"
+        case .resourceExhausted: return "resource-exhausted"
+        case .failedPrecondition: return "failed-precondition"
+        case .aborted: return "aborted"
+        case .outOfRange: return "out-of-range"
+        case .unimplemented: return "unimplemented"
+        case .internal: return "internal"
+        case .unavailable: return "unavailable"
+        case .dataLoss: return "data-loss"
+        case .unauthenticated: return "unauthenticated"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private static let badReply = BankError.retryable(code: "internal", message: "The server could not complete this request.")
+
+    private func string(_ r: [String: Any], _ field: String) throws -> String {
+        guard let v = r[field] as? String else { throw Self.badReply }
+        return v
+    }
+
+    // MARK: BankCalling
+
+    func createAccount() async throws -> (bankId: String, created: Bool) {
+        let r = try await send("createAccount", nil)
+        guard let bankId = r["bankId"] as? String, let created = r["created"] as? Bool else { throw Self.badReply }
+        return (bankId, created)
+    }
+
+    func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
+        let r = try await send("createWithdrawalRequest",
+                               ["key": key.value, "amountCents": NSNumber(value: amount.value), "description": description])
+        return try string(r, "requestId")
+    }
+
+    func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws {
+        _ = try await send("cancelWithdrawalRequest", ["key": key.value, "requestId": requestId])
+    }
+
+    func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String {
+        let r = try await send("approveWithdrawalRequest", ["key": key.value, "requestId": requestId])
+        return try string(r, "transferId")
+    }
+
+    func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws {
+        var data: [String: Any] = ["key": key.value, "requestId": requestId]
+        if let reason { data["reason"] = reason }
+        _ = try await send("rejectWithdrawalRequest", data)
+    }
+
+    func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents,
+                                description: String?, businessDate: String?) async throws -> Cents {
+        var data: [String: Any] = ["key": key.value, "uid": uid, "type": type.rawValue, "amountCents": NSNumber(value: amount.value)]
+        if let description { data["description"] = description }
+        if let businessDate { data["businessDate"] = businessDate }
+        let r = try await send("adminCreateTransaction", data)
+        guard let after = (r["balanceAfterCents"] as? NSNumber)?.intValue else { throw Self.badReply }
+        return Cents(value: after)
+    }
+
+    func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] {
+        let r = try await send("reverseTransaction", ["key": key.value, "transferId": transferId, "reason": reason])
+        return r["negativeUids"] as? [String] ?? []
+    }
+
+    func approveRateChange(key: OperationKey, rateChangeId: String) async throws {
+        _ = try await send("approveRateChange", ["key": key.value, "rateChangeId": rateChangeId])
+    }
+
+    func rejectRateChange(key: OperationKey, rateChangeId: String) async throws {
+        _ = try await send("rejectRateChange", ["key": key.value, "rateChangeId": rateChangeId])
+    }
+
+    func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? {
+        var data: [String: Any] = ["key": key.value]
+        if let premiumPercent { data["premiumPercent"] = NSDecimalNumber(decimal: premiumPercent) }
+        if let allowNewUsers { data["allowNewUsers"] = allowNewUsers }
+        let r = try await send("updateBankSettings", data)
+        return r["rateChangeId"] as? String
+    }
+
+    func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult {
+        var data: [String: Any] = ["key": key.value]
+        if let uid { data["uid"] = uid }
+        if let year { data["year"] = NSNumber(value: year) }
+        if let month { data["month"] = NSNumber(value: month) }
+        let r = try await send("sendStatements", data, timeout: 300)
+        guard let y = (r["year"] as? NSNumber)?.intValue, let m = (r["month"] as? NSNumber)?.intValue else { throw Self.badReply }
+        func int(_ f: String) -> Int { (r[f] as? NSNumber)?.intValue ?? 0 }
+        let failed = (r["failed"] as? [[String: Any]] ?? []).compactMap { f -> StatementFailure? in
+            guard let uid = f["uid"] as? String else { return nil }
+            return StatementFailure(uid: uid, code: f["code"] as? String ?? "unknown")
+        }
+        return StatementsResult(year: y, month: m, sent: int("sent"), skipped: int("skipped"),
+                                sentUids: r["sentUids"] as? [String] ?? [], skippedUids: r["skippedUids"] as? [String] ?? [],
+                                failed: failed, alreadyRequested: r["alreadyRequested"] as? Bool ?? false)
+    }
+
+    func setupAdmin(key: OperationKey, uid: String) async throws {
+        _ = try await send("setupAdmin", ["key": key.value, "uid": uid])
+    }
+}

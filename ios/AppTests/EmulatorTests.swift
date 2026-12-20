@@ -1,0 +1,271 @@
+import XCTest
+import Darwin
+import Security
+import FirebaseCore
+import FirebaseAuth
+import BankCore
+@testable import McDuckBank
+
+/// Tests against the seeded Firebase emulators (project demo-mcduck, bank bank-1).
+/// Run them with `ios/scripts/with-emulators.sh ios/scripts/test-app.sh`. When the emulator ports are
+/// not reachable every test here skips itself (XCTSkip), so a plain `test-app.sh` still passes.
+///
+/// Seed (server/functions/test/e2e/seed-app.js): manager-1 (Pat, house account, balance 0), member-1 (Robin,
+/// balance 100000, one pending request of 2000 "Birthday gift", rows Opening deposit / Interest / Allowance),
+/// member-2 (Sam, balance 5000), rate 2.00, premium -2.14, benchmark 4.14, registration closed, one pending
+/// rate change to 2.25. Tests that change data use their own amounts and keys and assert on deltas, and
+/// leave member-1 exactly as seeded.
+final class EmulatorTests: XCTestCase {
+    private var auth: FirebaseAuthClient!
+    private var calls: FirebaseBankCalls!
+    private var reads: FirebaseBankReads!
+    private var listeners: [Listening] = []
+
+    static func reachable(port: UInt16) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let result = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        return result == 0
+    }
+
+    /// Firebase Auth stores its user in the data-protection keychain. A Mac app signed ad hoc (no team) gets
+    /// errSecMissingEntitlement (-34018) there, so sign-in cannot work on this Mac host; simulators have no such limit.
+    static func keychainUsable() -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.mcducklabs.mcduckbank.keychain-probe",
+            kSecAttrAccount as String: "probe",
+            kSecValueData as String: Data([0]),
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        let status = SecItemAdd(query as CFDictionary, nil)
+        if status == errSecSuccess || status == errSecDuplicateItem {
+            SecItemDelete(query as CFDictionary)
+            return true
+        }
+        return false
+    }
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless([9099, 8181, 5001].allSatisfy(Self.reachable(port:)),
+                          "Emulators are not running; use ios/scripts/with-emulators.sh")
+        try XCTSkipUnless(AppEnvironment.current == .emulator, "Needs -environment emulator")
+        try XCTSkipUnless(Self.keychainUsable(),
+                          "Firebase Auth needs the data-protection keychain; this ad-hoc signed host has none (it needs a signing team). Runs on the simulator.")
+        if FirebaseApp.app() == nil { McDuckBankApp.configureFirebase(for: .emulator) }
+        auth = FirebaseAuthClient()
+        calls = FirebaseBankCalls()
+        reads = FirebaseBankReads(bankId: "bank-1")
+    }
+
+    override func tearDown() {
+        listeners.forEach { $0.stop() }
+        listeners = []
+        if auth != nil { try? auth.signOut() }
+    }
+
+    // MARK: helpers
+
+    @discardableResult
+    private func signIn(_ uid: String) async throws -> (bankId: String?, role: String?, displayName: String, email: String) {
+        try await auth.signInAsTestUser(uid)
+        XCTAssertEqual(auth.currentUid, uid)
+        _ = try await calls.createAccount()
+        return try await auth.refreshClaims()
+    }
+
+    private func signOutNow() throws { try auth.signOut(); XCTAssertNil(auth.currentUid) }
+
+    /// Collects what a listener delivers; callbacks arrive on the main thread.
+    final class Box<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Loadable<T> = .loading
+        private(set) var onMainThread = true
+        var latest: Loadable<T> { lock.lock(); defer { lock.unlock() }; return value }
+        func set(_ v: Loadable<T>) { lock.lock(); value = v; if !Thread.isMainThread { onMainThread = false }; lock.unlock() }
+    }
+
+    private func waitUntil<T>(_ box: Box<T>, timeout: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line,
+                              _ ok: (Loadable<T>) -> Bool) async -> Loadable<T> {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if ok(box.latest) { return box.latest }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTFail("Timed out; last value \(box.latest)", file: file, line: line)
+        return box.latest
+    }
+
+    private func watch<T>(_ start: (@escaping (Loadable<T>) -> Void) -> Listening) -> Box<T> {
+        let box = Box<T>()
+        listeners.append(start { box.set($0) })
+        return box
+    }
+
+    private func account(_ uid: String, where ok: @escaping (Account) -> Bool = { _ in true }) async -> Account? {
+        let box = watch { self.reads.account(uid: uid, onChange: $0) }
+        if case .loaded(let a) = await waitUntil(box, { if case .loaded(let a) = $0 { return ok(a) } else { return false } }) { return a }
+        return nil
+    }
+
+    // MARK: the ten emulator tests
+
+    func test_memberSignsInAndReadsOwnAccount() async throws {
+        let claims = try await signIn("member-1")
+        XCTAssertEqual(claims.bankId, "bank-1")
+        XCTAssertEqual(claims.role, "member")
+        XCTAssertEqual(claims.displayName, "Robin")
+        let a = await account("member-1")
+        XCTAssertEqual(a?.balance, Cents(value: 100_000))
+        XCTAssertEqual(a?.held, Cents(value: 2_000))
+        XCTAssertEqual(a?.available, Cents(value: 98_000))
+        XCTAssertEqual(a?.displayName, "Robin")
+    }
+
+    func test_memberCannotListAccounts() async throws {
+        try await signIn("member-1")
+        let box = watch { self.reads.accounts(onChange: $0) }
+        let result = await waitUntil(box) { if case .loading = $0 { return false } else { return true } }
+        guard case .failed(let error) = result else { return XCTFail("Expected a failure, got \(result)") }
+        guard case .refused = error else { return XCTFail("Expected .refused, got \(error)") }
+        XCTAssertTrue(box.onMainThread)
+    }
+
+    func test_createThenCancelRequest() async throws {
+        try await signIn("member-1")
+        let pending = watch { self.reads.requests(uid: "member-1", status: .pending, onChange: $0) }
+        _ = await waitUntil(pending) { if case .loaded(let r) = $0 { return r.count == 1 } else { return false } }
+        let key = OperationKey.new()
+        let id = try await calls.createWithdrawalRequest(key: key, amount: Cents(value: 700), description: "Cancel me")
+        XCTAssertEqual(id, key.value)
+        let withNew = await waitUntil(pending) { if case .loaded(let r) = $0 { return r.contains { $0.id == id } } else { return false } }
+        guard case .loaded(let rows) = withNew, let mine = rows.first(where: { $0.id == id }) else { return XCTFail("Request not listed") }
+        XCTAssertEqual(mine.amount, Cents(value: 700))
+        XCTAssertEqual(mine.status, .pending)
+        XCTAssertEqual(rows.count, 2)
+        let heldUp = await account("member-1") { $0.held == Cents(value: 2_700) }
+        XCTAssertEqual(heldUp?.held, Cents(value: 2_700))
+
+        try await calls.cancelWithdrawalRequest(key: .new(), requestId: id)
+        let gone = await waitUntil(pending) { if case .loaded(let r) = $0 { return !r.contains { $0.id == id } } else { return false } }
+        guard case .loaded(let after) = gone else { return XCTFail("Not loaded") }
+        XCTAssertEqual(after.count, 1)
+        XCTAssertEqual(after.first?.description, "Birthday gift")
+        let heldBack = await account("member-1") { $0.held == Cents(value: 2_000) }
+        XCTAssertEqual(heldBack?.held, Cents(value: 2_000))
+    }
+
+    func test_sameKeyTwice_makesOneRequest() async throws {
+        try await signIn("member-1")
+        let key = OperationKey.new()
+        let first = try await calls.createWithdrawalRequest(key: key, amount: Cents(value: 300), description: "Twice")
+        let second = try await calls.createWithdrawalRequest(key: key, amount: Cents(value: 300), description: "Twice")
+        XCTAssertEqual(first, second)
+        let pending = watch { self.reads.requests(uid: "member-1", status: .pending, onChange: $0) }
+        let result = await waitUntil(pending) { if case .loaded(let r) = $0 { return r.contains { $0.id == first } } else { return false } }
+        guard case .loaded(let rows) = result else { return XCTFail("Not loaded") }
+        XCTAssertEqual(rows.filter { $0.id == first }.count, 1)
+        XCTAssertEqual(rows.count, 2)
+        let a = await account("member-1") { $0.held == Cents(value: 2_300) }
+        XCTAssertEqual(a?.held, Cents(value: 2_300), "held rose once, not twice")
+        try await calls.cancelWithdrawalRequest(key: .new(), requestId: first)
+        let back = await account("member-1") { $0.held == Cents(value: 2_000) }
+        XCTAssertEqual(back?.held, Cents(value: 2_000))
+    }
+
+    func test_notEnoughBalance_showsServerMessage() async throws {
+        try await signIn("member-2")
+        do {
+            _ = try await calls.createWithdrawalRequest(key: .new(), amount: Cents(value: 900_000), description: "Too much")
+            XCTFail("Should have been refused")
+        } catch let error as BankError {
+            XCTAssertEqual(error, .refused("Not enough available balance."))
+            XCTAssertEqual(error.message, "Not enough available balance.")
+        }
+    }
+
+    func test_managerApproves_memberBalanceDrops() async throws {
+        try await signIn("member-2")
+        let id = try await calls.createWithdrawalRequest(key: .new(), amount: Cents(value: 123), description: "Approve me")
+        try signOutNow()
+
+        let claims = try await signIn("manager-1")
+        XCTAssertEqual(claims.role, "manager")
+        let before = await account("member-2") { $0.held.value >= 123 }
+        let houseBefore = await account("manager-1")
+        guard let b = before, let h = houseBefore else { return XCTFail("Accounts not loaded") }
+        let queue = watch { self.reads.pendingRequests(onChange: $0) }
+        _ = await waitUntil(queue) { if case .loaded(let r) = $0 { return r.contains { $0.id == id } } else { return false } }
+
+        let transferId = try await calls.approveWithdrawalRequest(key: .new(), requestId: id)
+        XCTAssertFalse(transferId.isEmpty)
+        let after = await account("member-2") { $0.balance == Cents(value: b.balance.value - 123) }
+        XCTAssertEqual(after?.balance, Cents(value: b.balance.value - 123))
+        XCTAssertEqual(after?.held, Cents(value: b.held.value - 123))
+        let houseAfter = await account("manager-1") { $0.balance == Cents(value: h.balance.value + 123) }
+        XCTAssertEqual(houseAfter?.balance, Cents(value: h.balance.value + 123))
+        _ = await waitUntil(queue) { if case .loaded(let r) = $0 { return !r.contains { $0.id == id } } else { return false } }
+        let rows = try await reads.rows(uid: "member-2", transferId: transferId)
+        XCTAssertEqual(rows.first?.amount, Cents(value: 123))
+    }
+
+    func test_recentRows_newestFirst_andPaging() async throws {
+        try await signIn("member-1")
+        let box = watch { self.reads.recentRows(uid: "member-1", limit: 10, onChange: $0) }
+        let result = await waitUntil(box) { if case .loaded(let r) = $0 { return r.count >= 3 } else { return false } }
+        guard case .loaded(let recent) = result else { return XCTFail("Not loaded") }
+        XCTAssertEqual(recent.prefix(3).map(\.description), ["Allowance", "Interest", "Opening deposit"])
+        XCTAssertTrue(recent[0].timestamp >= recent[1].timestamp && recent[1].timestamp >= recent[2].timestamp)
+
+        let page1 = try await reads.rowsPage(uid: "member-1", after: nil, limit: 2)
+        XCTAssertEqual(page1.rows.map(\.description), ["Allowance", "Interest"])
+        let cursor = try XCTUnwrap(page1.next)
+        let page2 = try await reads.rowsPage(uid: "member-1", after: cursor, limit: 2)
+        XCTAssertEqual(page2.rows.map(\.description), ["Opening deposit"])
+        XCTAssertNil(page2.next)
+    }
+
+    func test_rowsByTransferId() async throws {
+        try await signIn("member-1")
+        let page = try await reads.rowsPage(uid: "member-1", after: nil, limit: 3)
+        let target = try XCTUnwrap(page.rows.last)
+        let rows = try await reads.rows(uid: "member-1", transferId: target.transferId)
+        XCTAssertEqual(rows.map(\.id), [target.id])
+        XCTAssertEqual(rows.first?.description, "Opening deposit")
+        let none = try await reads.rows(uid: "member-1", transferId: "no-such-transfer")
+        XCTAssertTrue(none.isEmpty)
+    }
+
+    func test_newUser_registrationClosed() async throws {
+        try await auth.signInAsTestUser("newcomer-1")
+        // The emulator gives a brand-new Google identity a uid of its own.
+        let uid = try XCTUnwrap(auth.currentUid)
+        XCTAssertFalse(["manager-1", "member-1", "member-2"].contains(uid))
+        do {
+            _ = try await calls.createAccount()
+            XCTFail("Registration is closed")
+        } catch let error as BankError {
+            XCTAssertEqual(error, .registrationClosed)
+        }
+    }
+
+    func test_pendingRateChange_isListed() async throws {
+        try await signIn("member-1")
+        let box = watch { self.reads.pendingRateChanges(onChange: $0) }
+        let result = await waitUntil(box) { if case .loaded(let r) = $0 { return !r.isEmpty } else { return false } }
+        guard case .loaded(let changes) = result, let change = changes.first else { return XCTFail("Not loaded") }
+        XCTAssertEqual(changes.count, 1)
+        XCTAssertEqual(change.status, .pending)
+        XCTAssertEqual(change.currentPercent, Decimal(string: "2.00"))
+        XCTAssertEqual(change.proposedPercent, Decimal(string: "2.25"))
+        XCTAssertEqual(change.benchmarkPercent, Decimal(string: "4.14"))
+        XCTAssertEqual(change.premiumPercent, Decimal(string: "-1.89"))
+    }
+}

@@ -9,7 +9,7 @@
 ## Commands
 - `scripts/generate.sh` generates `McDuckBank.xcodeproj` (git-ignored) and restores the committed pins (`ios/Package.resolved`) into it.
 - `scripts/test-core.sh` runs the BankCore package tests.
-- `scripts/test-app.sh` builds for Mac, iPhone 17 Pro and iPad Air 11-inch (M4) simulators (newest available runtime, resolved by `scripts/sim-destination.sh`; override with `IOS_SIM_UDID` / `IPAD_SIM_UDID`) and runs the app unit tests on Mac. Full output of each step is in `build/logs/`; a failure prints the last 60 lines. `test-app.sh` first fetches packages into `build/` (works from a fresh clone) and fails if the resolved pins differ from the tracked file; the builds then do not re-resolve packages: `scripts/update-pins.sh` is the deliberate way to upgrade and refresh `ios/Package.resolved`.
+- `scripts/test-app.sh` builds for Mac, iPhone 17 Pro and iPad Air 11-inch (M4) simulators (newest available runtime, resolved by `scripts/sim-destination.sh`; override with `IOS_SIM_UDID` / `IPAD_SIM_UDID`) and runs the app unit tests on Mac and on the iPhone simulator. Full output of each step is in `build/logs/`; a failure prints the last 60 lines. `test-app.sh` first fetches packages into `build/` (works from a fresh clone) and fails if the resolved pins differ from the tracked file; the builds then do not re-resolve packages: `scripts/update-pins.sh` is the deliberate way to upgrade and refresh `ios/Package.resolved`.
 
 ## Environments
 Debug builds run against the emulator (`-environment emulator`, the default; ports Auth 9099, Firestore 8181, Functions 5001 on 127.0.0.1). Stage and Release configs read `App/GoogleService-Info-Stage.plist` / `App/GoogleService-Info.plist` (git-ignored, copied into the bundle by a build phase when present; the app stops at launch naming the missing file).
@@ -20,3 +20,10 @@ Debug builds run against the emulator (`-environment emulator`, the default; por
 - The shared scheme launches and tests with `-environment emulator`; Debug also defaults to the emulator.
 - The emulator Firebase API key in `McDuckBankApp.swift` is a non-secret placeholder for the project `demo-mcduck`.
 - `xcodebuild` cannot pass app arguments, so `-environment emulator` reaches the app through the shared scheme's Run and Test actions (`commandLineArguments` in `project.yml`); `test-app.sh` verifies the generated scheme carries it in both. Any script that launches the built app must pass `-environment emulator` itself.
+
+## Emulator tests (Task 6)
+- `scripts/with-emulators.sh <command...>` starts Auth 9099, Firestore 8181 and Functions 5001 for `demo-mcduck` under the isolation of `server/functions/test/e2e/run.js` (empty config dirs, no credentials, `login:list` pre-check), seeds them with `server/functions/test/e2e/seed-app.js`, runs the command, stops the emulators, and fails if the emulator log shows contact with a real Google service. It refuses to start when any of the three ports is in use.
+- `scripts/with-emulators.sh scripts/test-app.sh` runs `EmulatorTests` against the seeded emulators. Plain `scripts/test-app.sh` skips them (XCTSkip).
+- Firebase Auth keeps its user in the data-protection keychain, which an ad-hoc signed Mac host does not have (no signing team). On Mac `EmulatorTests` therefore skip; they run on the iPhone simulator step.
+- Seed: `manager-1` Pat (house account), `member-1` Robin (100000 cents, pending request `seed-request-member-1-0001` of 2000 "Birthday gift"), `member-2` Sam (5000); rate 2.00, premium -2.14, benchmark 4.14, registration closed, one pending rate change to 2.25.
+- To sign in as a seeded user in the emulator build: `try await FirebaseAuthClient().signInAsTestUser("member-1")` (any other uid is a brand-new Google user without an account).

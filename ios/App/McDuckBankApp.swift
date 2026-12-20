@@ -17,7 +17,7 @@ struct McDuckBankApp: App {
         }
     }
 
-    private static func configureFirebase(for environment: AppEnvironment) {
+    static func configureFirebase(for environment: AppEnvironment) {
         switch environment {
         case .emulator:
             let options = FirebaseOptions(googleAppID: "1:000000000000:ios:0000000000000000", gcmSenderID: "000000000000")
