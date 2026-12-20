@@ -322,20 +322,27 @@ final class EmulatorTests: XCTestCase {
         XCTAssertEqual(model.validation, .ok)
         await model.send()
         XCTAssertEqual(model.state, .sent)
+        // Everything after the send is asserted without an early return, and the cancel at the end always runs, so a
+        // failing assertion cannot leave a hold on member-2. (Teardown blocks run after tearDown() has signed out.)
+        let sentId = model.sentRequestId
+        XCTAssertNotNil(sentId)
 
-        let listed = await waitUntil(pending) { if case .loaded(let r) = $0 { return r.contains { $0.description == "Model test request" } } else { return false } }
-        guard case .loaded(let rows) = listed, let mine = rows.first(where: { $0.description == "Model test request" }) else {
-            return XCTFail("The request is not in the member's pending requests")
+        let listed = await waitUntil(pending) { if case .loaded(let r) = $0 { return r.contains { $0.id == sentId } } else { return false } }
+        if case .loaded(let rows) = listed {
+            let mine = rows.first { $0.id == sentId }
+            XCTAssertEqual(mine?.amount, Cents(value: 111))
+            XCTAssertEqual(mine?.description, "Model test request")
+            XCTAssertEqual(mine?.status, .pending)
         }
-        XCTAssertEqual(mine.amount, Cents(value: 111))
-        XCTAssertEqual(mine.status, .pending)
         let held = await account("member-2") { $0.held.value == before.held.value + 111 }
         XCTAssertEqual(held?.held, Cents(value: before.held.value + 111), "held rose by exactly the amount")
         XCTAssertEqual(held?.balance, before.balance, "no money moved")
 
-        try await calls.cancelWithdrawalRequest(key: .new(), requestId: mine.id)
-        let gone = await waitUntil(pending) { if case .loaded(let r) = $0 { return !r.contains { $0.id == mine.id } } else { return false } }
-        guard case .loaded = gone else { return XCTFail("Not loaded") }
+        if let sentId {
+            try await calls.cancelWithdrawalRequest(key: .new(), requestId: sentId)
+            let gone = await waitUntil(pending) { if case .loaded(let r) = $0 { return !r.contains { $0.id == sentId } } else { return false } }
+            if case .loaded = gone {} else { XCTFail("Not loaded") }
+        }
         let back = await account("member-2") { $0.held == before.held }
         XCTAssertEqual(back?.held, before.held, "cancelling released the hold")
     }

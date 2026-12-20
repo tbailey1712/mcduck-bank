@@ -41,10 +41,17 @@ struct HomeView: View {
 
     #if DEBUG
     /// Screenshot launch arguments: `-openRequestWithdrawal` opens the sheet once Home allows it; `-requestAmount <text>` and
-    /// `-requestDescription <text>` pre-fill it; `-requestSend` (read by the sheet) sends once it is up.
+    /// `-requestDescription <text>` pre-fill it; `-requestSend` (read by the sheet) sends once it is up;
+    /// `-requestForceAvailableCents <n>` lets the form accept more than is available so the server refuses;
+    /// `-requestTimeoutOnce` makes the first send time out; `-requestThenEditAmount <text>` (sheet) edits after a failure.
     private func openRequestForScreenshot(_ can: Bool) {
         let args = ProcessInfo.processInfo.arguments
-        guard can, requestModel == nil, args.contains("-openRequestWithdrawal"), let m = model.makeRequestWithdrawalModel() else { return }
+        var forced: Cents?
+        if let i = args.firstIndex(of: "-requestForceAvailableCents"), i + 1 < args.count, let v = Int(args[i + 1]) { forced = Cents(value: v) }
+        let timeoutOnce = args.contains("-requestTimeoutOnce")
+        guard can, requestModel == nil, args.contains("-openRequestWithdrawal"),
+              let m = model.makeRequestWithdrawalModel(forcingAvailable: forced, wrapCalls: { timeoutOnce ? FirstCreateTimesOut($0) : $0 })
+        else { return }
         if let i = args.firstIndex(of: "-requestAmount"), i + 1 < args.count { m.amountText = args[i + 1] }
         if let i = args.firstIndex(of: "-requestDescription"), i + 1 < args.count { m.description = args[i + 1] }
         requestModel = m

@@ -7,6 +7,9 @@ import Observation
 /// - any edit discards the operation, so changed input always goes out under a new key;
 /// - after a definite refusal the operation is dropped too. Contract 2.1: only successes are remembered, so a refused key
 ///   is not recorded and nothing waits behind it; a new key can never meet a stored request, so the resend uses one;
+/// - an attempt whose outcome is unknown and that an edit then abandons is remembered (with its amount) for good: a later
+///   success under another key never settles it, so the screen keeps saying it may also have been sent;
+/// - nothing is resent automatically: one `send()` is one attempt, and "Try again" is the person's tap (same key);
 /// - a second `send()` while one is in flight is ignored, and so is any `send()` after `.sent`.
 @MainActor
 @Observable
@@ -19,14 +22,19 @@ public final class RequestWithdrawalModel {
     /// The server counts JavaScript string length (UTF-16 code units) of the trimmed text.
     public static let maxDescriptionUnits = 500
     public static let dismissWarningText =
-        "Your request may or may not have been sent. If it was, it will show in Pending on Home."
+        "Your request may or may not have been sent. If it was, it will show in Pending on Home. Check Pending before asking again."
 
     public let available: Cents
     public private(set) var state: State = .editing
-    /// True once an attempt ended with an unknown outcome and nothing since has settled it. An edit does not clear it:
-    /// the earlier attempt may still have been created.
+    /// True while the CURRENT operation ended with an unknown outcome. Only that same operation's answer (success, or a
+    /// definite refusal) clears it; an edit hands it over to `abandonedAmounts`.
     public private(set) var mayHaveBeenSent = false
+    /// Amounts of earlier attempts, each with an unknown outcome, that an edit left behind (a new key was used since).
+    public private(set) var abandonedAmounts: [Cents] = []
+    /// The id the server returned for the request that was made.
+    public private(set) var sentRequestId: String?
 
+    @ObservationIgnored private var operationAmount: Cents?
     private var amount = ""
     private var text = ""
 
@@ -53,9 +61,10 @@ public final class RequestWithdrawalModel {
     @ObservationIgnored private let retryDelays: [TimeInterval]
     @ObservationIgnored private var operation: BankOperation<String>?
 
-    /// `retryDelays` are the operation's own pauses between automatic retries of one send (same key each time).
+    /// `retryDelays` stay empty in the app: this screen never resends by itself. They exist only for tests of the
+    /// operation's pauses.
     public init(available: Cents, calls: BankCalling, locale: Locale = .current,
-                retryDelays: [TimeInterval] = BankOperation<String>.defaultDelays) {
+                retryDelays: [TimeInterval] = []) {
         self.available = available
         self.calls = calls
         self.locale = locale
@@ -117,7 +126,27 @@ public final class RequestWithdrawalModel {
     /// Not while the call is in flight: the request may be created, and closing would hide the outcome.
     public var canDismiss: Bool { state != .sending }
     /// Closing now should first say the request may or may not have been sent.
-    public var needsDismissWarning: Bool { mayHaveBeenSent && state != .sent && state != .sending }
+    public var needsDismissWarning: Bool {
+        (mayHaveBeenSent || !abandonedAmounts.isEmpty) && state != .sent && state != .sending
+    }
+
+    /// A standing note while earlier attempts with an unknown outcome may exist beside this one; stays on the sent screen.
+    public var earlierAttemptNote: String? {
+        let amounts = abandonedAmounts.map { Money.format($0) }
+        switch amounts.count {
+        case 0: return nil
+        case 1: return "An earlier request for \(amounts[0]) may also have been sent. Check Pending on Home."
+        default:
+            let list = amounts.dropLast().joined(separator: ", ") + " and " + amounts.last!
+            return "Earlier requests for \(list) may also have been sent. Check Pending on Home."
+        }
+    }
+
+    /// After an unknown outcome the key is kept, so the next tap is a replay the server answers once.
+    public var failureHint: String? {
+        if case .failed = state, mayHaveBeenSent { return "Try again will not create a second request." }
+        return nil
+    }
 
     /// Why the send button is disabled, for VoiceOver; nil when it is enabled.
     public var sendDisabledReason: String? {
@@ -137,7 +166,12 @@ public final class RequestWithdrawalModel {
     // MARK: actions
 
     private func inputChanged() {
+        if mayHaveBeenSent, let a = operationAmount {
+            abandonedAmounts.append(a)           // the old attempt may exist; this edit will use a new key
+            mayHaveBeenSent = false
+        }
         operation = nil
+        operationAmount = nil
         if case .failed = state { state = .editing }
     }
 
@@ -153,12 +187,14 @@ public final class RequestWithdrawalModel {
                 try await calls.createWithdrawalRequest(key: key, amount: cents, description: description)
             }
             operation = op
+            operationAmount = cents
         }
         state = .sending
         do {
-            _ = try await op.send()
+            sentRequestId = try await op.send()
             operation = nil
-            mayHaveBeenSent = false
+            operationAmount = nil
+            mayHaveBeenSent = false              // this same operation answered
             state = .sent
         } catch {
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Please try again.")
@@ -166,6 +202,8 @@ public final class RequestWithdrawalModel {
                 mayHaveBeenSent = true                             // keep `operation`: the retry must reuse its key
             } else {
                 operation = nil                                    // definite refusal: nothing was created
+                operationAmount = nil
+                mayHaveBeenSent = false                            // by this operation; abandoned attempts stay on record
             }
             state = .failed(e)
         }

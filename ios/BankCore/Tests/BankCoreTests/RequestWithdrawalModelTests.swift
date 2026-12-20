@@ -6,8 +6,7 @@ final class RequestWithdrawalModelTests: XCTestCase {
     private let us = Locale(identifier: "en_US")
     private func make(available: Int = 98_000) -> (RequestWithdrawalModel, FakeBankCalling) {
         let calls = FakeBankCalling()
-        // No pauses between the operation's own retries: a retryable failure surfaces at once.
-        return (RequestWithdrawalModel(available: Cents(value: available), calls: calls, locale: us, retryDelays: []), calls)
+        return (RequestWithdrawalModel(available: Cents(value: available), calls: calls, locale: us), calls)
     }
     private func fill(_ m: RequestWithdrawalModel, _ amount: String = "20.00", _ text: String = "Birthday gift") {
         m.amountText = amount
@@ -62,7 +61,7 @@ final class RequestWithdrawalModelTests: XCTestCase {
 
     func test_amountParsedWithTheLocale() {
         let calls = FakeBankCalling()
-        let m = RequestWithdrawalModel(available: Cents(value: 98_000), calls: calls, locale: Locale(identifier: "de_DE"), retryDelays: [])
+        let m = RequestWithdrawalModel(available: Cents(value: 98_000), calls: calls, locale: Locale(identifier: "de_DE"))
         fill(m, "20,50")
         XCTAssertEqual(m.validation, .ok)
         XCTAssertEqual(m.parsedAmount, Cents(value: 2_050))
@@ -281,11 +280,112 @@ final class RequestWithdrawalModelTests: XCTestCase {
         XCTAssertTrue(m.needsDismissWarning)
         XCTAssertTrue(m.canDismiss, "allowed, after the warning")
         XCTAssertEqual(RequestWithdrawalModel.dismissWarningText,
-                       "Your request may or may not have been sent. If it was, it will show in Pending on Home.")
+                       "Your request may or may not have been sent. If it was, it will show in Pending on Home. Check Pending before asking again.")
         m.amountText = "21.00"
         XCTAssertTrue(m.needsDismissWarning, "an edit does not make the earlier attempt known")
         await m.send()
-        XCTAssertFalse(m.needsDismissWarning, "sent")
+        XCTAssertFalse(m.needsDismissWarning, "sent: Done closes without an alert (the note stays on screen)")
+        XCTAssertNotNil(m.earlierAttemptNote)
+    }
+
+    // MARK: no automatic resend
+
+    func test_retryableFailure_isOneAttempt_noAutomaticResend() async {
+        let (m, calls) = make()
+        fill(m)
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        await m.send()
+        XCTAssertEqual(createCalls(calls).count, 1, "one send() is one attempt; Try again is the person's tap")
+        XCTAssertEqual(m.state, .failed(timeout))
+    }
+
+    func test_failureHint_saysTryAgainIsSafe_onlyWhenTheKeyIsKept() async {
+        let (m, calls) = make()
+        fill(m)
+        XCTAssertNil(m.failureHint)
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        await m.send()
+        XCTAssertEqual(m.failureHint, "Try again will not create a second request.")
+        calls.enqueueError(.createWithdrawalRequest, BankError.refused("Not enough available balance."))
+        await m.send()
+        XCTAssertNil(m.failureHint, "a refusal is a fresh start, not a retry")
+    }
+
+    // MARK: a possibly-sent earlier request stays visible
+
+    func test_timeoutEditSend_keepsNoteWithTheEarlierAmount() async {
+        let (m, calls) = make()
+        fill(m)
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        await m.send()
+        XCTAssertNil(m.earlierAttemptNote, "the same attempt can still be retried: the dismiss warning covers it")
+        m.amountText = "21.00"
+        XCTAssertEqual(m.earlierAttemptNote, "An earlier request for $20.00 may also have been sent. Check Pending on Home.")
+        await m.send()
+        XCTAssertEqual(m.state, .sent)
+        XCTAssertEqual(m.earlierAttemptNote, "An earlier request for $20.00 may also have been sent. Check Pending on Home.")
+    }
+
+    func test_timeoutRetrySameKeySuccess_noNote() async {
+        let (m, calls) = make()
+        fill(m)
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        await m.send()
+        await m.send()
+        XCTAssertEqual(m.state, .sent)
+        XCTAssertNil(m.earlierAttemptNote)
+        XCTAssertFalse(m.mayHaveBeenSent, "the same operation answered")
+    }
+
+    func test_timeoutRetrySameKeyRefused_noNote_noWarning() async {
+        let (m, calls) = make()
+        fill(m)
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        await m.send()
+        calls.enqueueError(.createWithdrawalRequest, BankError.refused("Not enough available balance."))
+        await m.send()
+        XCTAssertNil(m.earlierAttemptNote)
+        XCTAssertFalse(m.mayHaveBeenSent, "a refusal of the same key proves nothing was created")
+        XCTAssertFalse(m.needsDismissWarning)
+    }
+
+    func test_twoAbandonedAttempts_noteListsBothAmounts() async {
+        let (m, calls) = make()
+        fill(m)
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        await m.send()
+        m.amountText = "21.00"
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        await m.send()
+        m.amountText = "22.00"
+        XCTAssertEqual(m.earlierAttemptNote,
+                       "Earlier requests for $20.00 and $21.00 may also have been sent. Check Pending on Home.")
+        await m.send()
+        XCTAssertEqual(m.state, .sent)
+        XCTAssertEqual(m.earlierAttemptNote,
+                       "Earlier requests for $20.00 and $21.00 may also have been sent. Check Pending on Home.")
+    }
+
+    func test_refusalOfANewKey_doesNotForgetAnAbandonedAttempt() async {
+        let (m, calls) = make()
+        fill(m)
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        await m.send()
+        m.amountText = "21.00"
+        calls.enqueueError(.createWithdrawalRequest, BankError.refused("Not enough available balance."))
+        await m.send()
+        XCTAssertNotNil(m.earlierAttemptNote)
+        XCTAssertTrue(m.needsDismissWarning)
+    }
+
+    func test_sentRequestId_isTheReturnedId() async {
+        let (m, calls) = make()
+        fill(m)
+        XCTAssertNil(m.sentRequestId)
+        calls.enqueue(.createWithdrawalRequest, "req-9")
+        await m.send()
+        XCTAssertEqual(m.sentRequestId, "req-9")
     }
 
     func test_noDismissWarning_afterRefusalOrBeforeSending() async {

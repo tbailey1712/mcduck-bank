@@ -17,6 +17,7 @@ struct RequestWithdrawalView: View {
                 amountBlock
                 descriptionBlock
                 banner
+                earlierNote
                 actionButton
             }
             .padding(.horizontal, Theme.Spacing.pageMargin)
@@ -37,11 +38,20 @@ struct RequestWithdrawalView: View {
         .onChange(of: message?.text) { _, new in
             if let new { AccessibilityNotification.Announcement(new).post() }
         }
+        .onChange(of: model.earlierAttemptNote) { _, new in
+            if let new { AccessibilityNotification.Announcement(new).post() }
+        }
         .task {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-requestSend") {   // screenshots only
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 await model.send()
+                if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-requestThenEditAmount"),
+                   i + 1 < ProcessInfo.processInfo.arguments.count {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    model.amountText = ProcessInfo.processInfo.arguments[i + 1]
+                    if ProcessInfo.processInfo.arguments.contains("-requestThenSend") { await model.send() }
+                }
             } else if model.amountText.isEmpty { focus = .amount }
             #else
             focus = .amount
@@ -93,7 +103,7 @@ struct RequestWithdrawalView: View {
                     .font(.largeTitle.weight(.bold))      // the input text ignores `textStyle`'s font; this scales with Dynamic Type
                     .foregroundStyle(amountColor)
                     .multilineTextAlignment(.leading)
-                    .frame(maxWidth: 240)
+                    .fixedSize()                           // sized to its text, so "$" and the amount centre together
                     .focused($focus, equals: .amount)
                     #if os(iOS)
                     .keyboardType(.decimalPad)
@@ -104,7 +114,7 @@ struct RequestWithdrawalView: View {
             .monospacedDigit()
             .lineLimit(1)
             .frame(maxWidth: .infinity)
-            .opacity(model.fieldsEnabled ? 1 : 0.7)
+            .opacity(model.state == .sending ? 0.7 : 1)
             Text("Available: \(Money.format(model.available))")
                 .textStyle(Theme.Typography.bodyMd)
                 .foregroundStyle(Theme.onSurfaceVariant)
@@ -135,7 +145,7 @@ struct RequestWithdrawalView: View {
                 .background(Theme.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
                 .accessibilityLabel("What's it for?")
                 .disabled(!model.fieldsEnabled)
-                .opacity(model.fieldsEnabled ? 1 : 0.7)
+                .opacity(model.state == .sending ? 0.7 : 1)
         }
     }
 
@@ -146,7 +156,9 @@ struct RequestWithdrawalView: View {
             let amount = model.parsedAmount.map { " for \(Money.format($0))" } ?? ""
             return Banner(text: "Request sent to your banker\(amount).", kind: .success)
         }
-        if let f = model.failureMessage { return Banner(text: f, kind: .error) }
+        if let f = model.failureMessage {
+            return Banner(text: model.failureHint.map { f + " " + $0 } ?? f, kind: .error)
+        }
         if let v = model.validationMessage { return Banner(text: v, kind: .error) }
         return nil
     }
@@ -164,6 +176,22 @@ struct RequestWithdrawalView: View {
             .foregroundStyle(ok ? Theme.onGreenContainer : Theme.onSoftRedContainer)
             .padding(Theme.Spacing.gutterLg)
             .background(ok ? Theme.greenContainer : Theme.softRedContainer, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// Stays while an earlier attempt with an unknown outcome may exist, also on the sent screen.
+    @ViewBuilder private var earlierNote: some View {
+        if let note = model.earlierAttemptNote {
+            HStack(alignment: .top, spacing: Theme.Spacing.gutterMd) {
+                Image(systemName: "info.circle").accessibilityHidden(true)
+                Text(note)
+                    .textStyle(Theme.Typography.bodyMd)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .foregroundStyle(Theme.onGoldContainer)
+            .padding(Theme.Spacing.gutterLg)
+            .background(Theme.goldContainer, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
             .accessibilityElement(children: .combine)
         }
     }

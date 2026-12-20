@@ -60,6 +60,15 @@ public final class HomeModel {
         return RequestWithdrawalModel(available: a.available, calls: calls)
     }
 
+    #if DEBUG
+    /// Screenshots only: a form whose `available` is forced (so the server, not the form, refuses an amount) and/or whose
+    /// calls are wrapped (for example to make the first call time out).
+    public func makeRequestWithdrawalModel(forcingAvailable: Cents?, wrapCalls: (BankCalling) -> BankCalling) -> RequestWithdrawalModel? {
+        guard canRequestWithdrawal, case .loaded(let a) = account else { return nil }
+        return RequestWithdrawalModel(available: forcingAvailable ?? a.available, calls: wrapCalls(calls))
+    }
+    #endif
+
     /// Deposits, withdrawals and interest from the whole ledger, never from part of it (it is `.failed` if any
     /// page failed or any row could not be read). Pending is not here: it is `pendingAmount`, from the account.
     public var summary: Loadable<Summary> {
