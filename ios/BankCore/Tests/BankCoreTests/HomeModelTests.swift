@@ -175,11 +175,10 @@ final class HomeModelTests: XCTestCase {
             row("f1", .bankfee, 100, .debit),
         ], next: nil))
         m.start()
-        reads.accountListeners.push(.loaded(account(held: 2_000)))
+        reads.recentRowsListeners.push(.loaded([row("d1", .deposit, 80_000, .credit)]))
         await m.waitForHistory()
         XCTAssertEqual(m.summary, .loaded(HomeModel.Summary(
-            deposits: Cents(value: 99_500), withdrawals: Cents(value: 1_500),
-            interest: Cents(value: 500), pending: Cents(value: 2_000))))
+            deposits: Cents(value: 99_500), withdrawals: Cents(value: 1_500), interest: Cents(value: 500))))
     }
 
     func test_summary_loadsEveryPageOf100() async {
@@ -188,13 +187,13 @@ final class HomeModelTests: XCTestCase {
         reads.enqueueRowsPage(.success((rows: [row("b", .deposit, 200, .credit)], next: FakeBankReading.fakeCursor(2))))
         reads.enqueueRowsPage(.success((rows: [row("c", .interest, 5, .credit)], next: nil)))
         m.start()
-        reads.accountListeners.push(.loaded(account(held: 0)))
+        reads.recentRowsListeners.push(.loaded([row("c", .interest, 5, .credit)]))
         await m.waitForHistory()
         XCTAssertEqual(reads.rowsPageCalls.map(\.after), [nil, 1, 2])
         XCTAssertEqual(reads.rowsPageCalls.map(\.limit), [100, 100, 100])
         XCTAssertEqual(reads.rowsPageCalls.map(\.uid), ["member-1", "member-1", "member-1"])
         XCTAssertEqual(m.summary, .loaded(HomeModel.Summary(
-            deposits: Cents(value: 300), withdrawals: Cents(value: 0), interest: Cents(value: 5), pending: Cents(value: 0))))
+            deposits: Cents(value: 300), withdrawals: Cents(value: 0), interest: Cents(value: 5))))
     }
 
     func test_summary_historyFails_showsErrorNotZero() async {
@@ -202,36 +201,25 @@ final class HomeModelTests: XCTestCase {
         reads.enqueueRowsPage(.success((rows: [row("a", .deposit, 100, .credit)], next: FakeBankReading.fakeCursor(1))))
         reads.enqueueRowsPage(.failure(BankError.offline))
         m.start()
-        reads.accountListeners.push(.loaded(account()))
+        reads.recentRowsListeners.push(.loaded([row("a", .deposit, 100, .credit)]))
         await m.waitForHistory()
         XCTAssertEqual(m.summary, .failed(.offline))   // never the partial total of the first page
     }
 
-    func test_summary_pendingIsHeld() async {
+    func test_pendingAmount_isHeld() {
         let (m, reads, _) = make()
         m.start()
+        XCTAssertNil(m.pendingAmount)
         reads.accountListeners.push(.loaded(account(held: 2_000)))
-        await m.waitForHistory()
-        guard case .loaded(let s) = m.summary else { return XCTFail("\(m.summary)") }
-        XCTAssertEqual(s.pending, Cents(value: 2_000))
+        XCTAssertEqual(m.pendingAmount, Cents(value: 2_000))
         reads.accountListeners.push(.loaded(account(held: 0)))
-        guard case .loaded(let s2) = m.summary else { return XCTFail("\(m.summary)") }
-        XCTAssertEqual(s2.pending, Cents(value: 0))
-    }
-
-    func test_summary_accountFailure_isFailedNotZero() async {
-        let (m, reads, _) = make()
-        m.start()
-        reads.accountListeners.push(.failed(.offline))
-        await m.waitForHistory()
-        XCTAssertEqual(m.summary, .failed(.offline))
+        XCTAssertEqual(m.pendingAmount, Cents(value: 0))
     }
 
     func test_summary_recomputesWhenNewestRowChanges() async {
         let (m, reads, _) = make()
         reads.rowsPageResult = .success((rows: [row("a", .deposit, 100, .credit)], next: nil))
         m.start()
-        reads.accountListeners.push(.loaded(account(held: 0)))
         reads.recentRowsListeners.push(.loaded([row("a", .deposit, 100, .credit)]))
         await m.waitForHistory()
         XCTAssertEqual(reads.rowsPageCalls.count, 1)
@@ -248,16 +236,6 @@ final class HomeModelTests: XCTestCase {
         XCTAssertEqual(s.deposits, Cents(value: 150))
     }
 
-    func test_summary_staleLoadAfterStopIsDropped() async {
-        let (m, reads, _) = make()
-        reads.rowsPageResult = .success((rows: [row("a", .deposit, 100, .credit)], next: nil))
-        m.start()
-        m.stop()
-        await m.waitForHistory()
-        reads.accountListeners.push(.loaded(account()))
-        XCTAssertEqual(m.summary, .loading)
-    }
-
     // MARK: recent
 
     func test_recent_isPassedThrough() {
@@ -268,5 +246,182 @@ final class HomeModelTests: XCTestCase {
         XCTAssertEqual(m.recent, .loaded([row("a", .deposit, 100, .credit)]))
         reads.recentRowsListeners.push(.failed(.offline))
         XCTAssertEqual(m.recent, .failed(.offline))
+    }
+
+    // MARK: review round 1 (new behaviour; written against the previous code first)
+
+    func test_historyLoad_startsAfterFirstRecentSnapshot() async {
+        let (m, reads, _) = make()
+        reads.rowsPageResult = .success((rows: [row("a", .deposit, 100, .credit)], next: nil))
+        m.start()
+        reads.accountListeners.push(.loaded(account()))
+        await m.waitForHistory()
+        XCTAssertEqual(reads.rowsPageCalls.count, 0, "no ledger read before the first recentRows snapshot")
+        reads.recentRowsListeners.push(.loaded([row("a", .deposit, 100, .credit)]))
+        await m.waitForHistory()
+        XCTAssertEqual(reads.rowsPageCalls.count, 1)
+    }
+
+    func test_recentFailsBeforeAnyLoad_summaryFailed_thenRecovers() async {
+        let (m, reads, _) = make()
+        reads.rowsPageResult = .success((rows: [row("a", .deposit, 100, .credit)], next: nil))
+        m.start()
+        reads.recentRowsListeners.push(.failed(.offline))
+        await m.waitForHistory()
+        XCTAssertEqual(m.summary, .failed(.offline))
+        XCTAssertEqual(reads.rowsPageCalls.count, 0)
+        reads.recentRowsListeners.push(.loaded([row("a", .deposit, 100, .credit)]))
+        await m.waitForHistory()
+        guard case .loaded(let s) = m.summary else { return XCTFail("\(m.summary)") }
+        XCTAssertEqual(s.deposits, Cents(value: 100))
+    }
+
+    func test_summary_doesNotDependOnTheAccount() async {
+        let (m, reads, _) = make()
+        reads.rowsPageResult = .success((rows: [row("a", .deposit, 100, .credit)], next: nil))
+        m.start()
+        reads.recentRowsListeners.push(.loaded([row("a", .deposit, 100, .credit)]))
+        await m.waitForHistory()
+        guard case .loaded(let s) = m.summary else { return XCTFail("account still loading, history done: \(m.summary)") }
+        XCTAssertEqual(s.deposits, Cents(value: 100))
+        reads.accountListeners.push(.failed(.offline))
+        guard case .loaded = m.summary else { return XCTFail("account failed: \(m.summary)") }
+        XCTAssertNil(m.pendingAmount)
+    }
+
+    func test_historyFails_pendingStillShowsHeld() async {
+        let (m, reads, _) = make()
+        reads.rowsPageResult = .failure(BankError.offline)
+        m.start()
+        reads.accountListeners.push(.loaded(account(held: 2_000)))
+        reads.recentRowsListeners.push(.loaded([row("a", .deposit, 100, .credit)]))
+        await m.waitForHistory()
+        XCTAssertEqual(m.summary, .failed(.offline))
+        XCTAssertEqual(m.pendingAmount, Cents(value: 2_000))
+    }
+
+    func test_summary_skippedRows_showsErrorNotPartialTotals() async {
+        let (m, reads, _) = make()
+        reads.enqueueRowsPage(.success((rows: [row("a", .deposit, 100, .credit)], next: FakeBankReading.fakeCursor(1))))
+        reads.enqueueRowsPage(.success((rows: [row("b", .deposit, 200, .credit)], next: nil)), skipped: 1)
+        m.start()
+        reads.accountListeners.push(.loaded(account()))
+        reads.recentRowsListeners.push(.loaded([row("a", .deposit, 100, .credit)]))
+        await m.waitForHistory()
+        guard case .failed(let e) = m.summary else { return XCTFail("\(m.summary)") }
+        XCTAssertTrue(e.isRetryable)
+        XCTAssertEqual(e.message, "Some history could not be read.")
+    }
+
+    // MARK: mutation-pinned safeguards
+
+    func test_summary_staleLoadAfterStopIsDropped_withTheLoadStillInFlight() async {
+        let (m, reads, _) = make()
+        reads.rowsPageResult = .success((rows: [row("a", .deposit, 100, .credit)], next: nil))
+        let gate = reads.holdNextRowsPage()
+        m.start()
+        reads.recentRowsListeners.push(.loaded([row("a", .deposit, 100, .credit)]))
+        await gate.waitUntilEntered()
+        m.stop()
+        gate.release()
+        await m.waitForHistory()
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertEqual(m.summary, .loading, "a load that finishes after stop() must publish nothing")
+    }
+
+    func test_summary_olderLoadFinishingLateDoesNotOverwriteNewer() async {
+        let (m, reads, _) = make()
+        reads.enqueueRowsPage(.success((rows: [row("old", .deposit, 100, .credit)], next: nil)))
+        reads.enqueueRowsPage(.success((rows: [row("new", .deposit, 700, .credit)], next: nil)))
+        let oldGate = reads.holdNextRowsPage()
+        m.start()
+        reads.recentRowsListeners.push(.loaded([row("x", .deposit, 100, .credit)]))
+        await oldGate.waitUntilEntered()
+        reads.recentRowsListeners.push(.loaded([row("y", .deposit, 700, .credit)]))   // a newer entry: second load
+        await m.waitForHistory()
+        oldGate.release()
+        for _ in 0..<100 { await Task.yield() }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        guard case .loaded(let s) = m.summary else { return XCTFail("\(m.summary)") }
+        XCTAssertEqual(s.deposits, Cents(value: 700))
+    }
+
+    func test_retry_clearsOldTotalsUntilTheNewLoadFinishes() async {
+        let (m, reads, _) = make()
+        reads.rowsPageResult = .success((rows: [row("a", .deposit, 100, .credit)], next: nil))
+        m.start()
+        reads.recentRowsListeners.push(.loaded([row("a", .deposit, 100, .credit)]))
+        await m.waitForHistory()
+        guard case .loaded = m.summary else { return XCTFail("\(m.summary)") }
+        m.retry()
+        XCTAssertEqual(m.summary, .loading)
+    }
+
+    func test_cancelAfterRefusal_usesANewKey() async {
+        let (m, _, calls) = make()
+        m.start()
+        calls.enqueueError(.cancelWithdrawalRequest, BankError.refused("No."))
+        await m.cancel(request())
+        await m.cancel(request())
+        let keys = calls.calls.compactMap { $0.key }
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertNotEqual(keys[0], keys[1])
+    }
+
+    func test_cancelAfterSuccess_usesANewKey() async {
+        let (m, _, calls) = make()
+        m.start()
+        await m.cancel(request())
+        await m.cancel(request())
+        let keys = calls.calls.compactMap { $0.key }
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertNotEqual(keys[0], keys[1])
+    }
+
+    func test_nextCancel_clearsThePreviousError() async {
+        let (m, _, calls) = make()
+        m.start()
+        calls.enqueueError(.cancelWithdrawalRequest, BankError.refused("No."))
+        await m.cancel(request())
+        XCTAssertNotNil(m.actionError)
+        await m.cancel(request())
+        XCTAssertNil(m.actionError)
+        XCTAssertNil(m.actionErrorRequestId)
+    }
+
+    func test_summary_countsDepositsOnlyAsCreditsAndWithdrawalsOnlyAsDebits() async {
+        let (m, reads, _) = make()
+        reads.rowsPageResult = .success((rows: [
+            row("d-ok", .deposit, 1_000, .credit),
+            row("d-wrong-way", .deposit, 300, .debit),
+            row("w-ok", .withdrawal, 200, .debit),
+            row("w-wrong-way", .withdrawal, 50, .credit),
+            row("i-wrong-way", .interest, 9, .debit),
+        ], next: nil))
+        m.start()
+        reads.recentRowsListeners.push(.loaded([row("d-ok", .deposit, 1_000, .credit)]))
+        await m.waitForHistory()
+        guard case .loaded(let s) = m.summary else { return XCTFail("\(m.summary)") }
+        XCTAssertEqual(s.deposits, Cents(value: 1_000))
+        XCTAssertEqual(s.withdrawals, Cents(value: 200))
+        XCTAssertEqual(s.interest, Cents(value: 0))
+    }
+
+    func test_canRequestWithdrawal_onlyForOwnerWithMoneyAvailable() {
+        let (m, reads, _) = make()
+        m.start()
+        XCTAssertFalse(m.canRequestWithdrawal)                                    // not loaded
+        reads.accountListeners.push(.loaded(account(balance: 100_000, held: 2_000)))
+        XCTAssertTrue(m.canRequestWithdrawal)
+        reads.accountListeners.push(.loaded(account(balance: 2_000, held: 2_000)))   // available 0
+        XCTAssertFalse(m.canRequestWithdrawal)
+        reads.accountListeners.push(.loaded(account(balance: 0, held: 0)))
+        XCTAssertFalse(m.canRequestWithdrawal)
+        reads.accountListeners.push(.loaded(account(balance: 1_000, held: 2_000)))   // below zero
+        XCTAssertFalse(m.canRequestWithdrawal)
+        let (mgr, mreads, _) = make(pat, uid: "member-1")
+        mgr.start()
+        mreads.accountListeners.push(.loaded(account()))
+        XCTAssertFalse(mgr.canRequestWithdrawal)                                  // a banker viewing a customer
     }
 }

@@ -14,6 +14,7 @@ import Foundation
 //   gets nothing until pushed (as with a real first snapshot). Pushes go to every active listener of the kind.
 //   Async pages: set `rowsPageResult`, `rowsResult`, `auditPageResult` (Result values); the last arguments seen are in
 //   `rowsPageCalls`, `rowsCalls`, `auditPageCalls`. Cursors made by `fakeCursor(_:)` hold an Int.
+//   Pages: `enqueueRowsPage(_, skipped:)` (one per call), `rowsPageSkipped`, `holdNextRowsPage()` (a Gate: the call waits).
 //
 // FakeBankCalling
 //   let calling = FakeBankCalling()
@@ -102,7 +103,9 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
 
     private let lock = NSLock()
     private var _rowsPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = .success((rows: [], next: nil))
-    private var _rowsPageQueue: [Result<(rows: [LedgerRow], next: LedgerCursor?), Error>] = []
+    private var _rowsPageQueue: [(result: Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, skipped: Int)] = []
+    private var _rowsPageGates: [Gate] = []
+    private var _rowsPageSkipped = 0
     private var _rowsResult: Result<[LedgerRow], Error> = .success([])
     private var _auditPageResult: Result<(entries: [AuditEntry], next: AuditCursor?), Error> = .success((entries: [], next: nil))
     private var _rowsPageCalls: [(uid: String, after: Int?, limit: Int)] = []
@@ -113,8 +116,19 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         get { lock.withLock { _rowsPageResult } } set { lock.withLock { _rowsPageResult = newValue } }
     }
     /// Pages handed out first, one per `rowsPage` call; `rowsPageResult` answers once the queue is empty.
-    func enqueueRowsPage(_ result: Result<(rows: [LedgerRow], next: LedgerCursor?), Error>) {
-        lock.withLock { _rowsPageQueue.append(result) }
+    func enqueueRowsPage(_ result: Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, skipped: Int = 0) {
+        lock.withLock { _rowsPageQueue.append((result, skipped)) }
+    }
+    /// How many rows `rowsPageResult` reports as skipped (undecodable).
+    var rowsPageSkipped: Int {
+        get { lock.withLock { _rowsPageSkipped } } set { lock.withLock { _rowsPageSkipped = newValue } }
+    }
+    /// The next `rowsPage` call (in call order) stays in flight until the gate is released; its answer is still the one
+    /// that was current when the call was made.
+    func holdNextRowsPage() -> Gate {
+        let g = Gate()
+        lock.withLock { _rowsPageGates.append(g) }
+        return g
     }
     var rowsResult: Result<[LedgerRow], Error> {
         get { lock.withLock { _rowsResult } } set { lock.withLock { _rowsResult = newValue } }
@@ -147,12 +161,17 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
         recentRowsListeners.start("\(uid)/\(limit)", onChange)
     }
-    func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> (rows: [LedgerRow], next: LedgerCursor?) {
-        let r: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = lock.withLock {
+    func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
+        let (r, skipped, gate): (Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, Int, Gate?) = lock.withLock {
             _rowsPageCalls.append((uid, after?.token as? Int, limit))
-            return _rowsPageQueue.isEmpty ? _rowsPageResult : _rowsPageQueue.removeFirst()
+            let gate = _rowsPageGates.isEmpty ? nil : _rowsPageGates.removeFirst()
+            if _rowsPageQueue.isEmpty { return (_rowsPageResult, _rowsPageSkipped, gate) }
+            let q = _rowsPageQueue.removeFirst()
+            return (q.result, q.skipped, gate)
         }
-        return try r.get()
+        await gate?.wait()   // the answer was chosen when the call was made; the gate only delays it
+        let page = try r.get()
+        return LedgerPage(rows: page.rows, next: page.next, skipped: skipped)
     }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] {
         let r: Result<[LedgerRow], Error> = lock.withLock {

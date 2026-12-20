@@ -11,10 +11,8 @@ public final class HomeModel {
         public let deposits: Cents
         public let withdrawals: Cents
         public let interest: Cents
-        public let pending: Cents
-        public init(deposits: Cents, withdrawals: Cents, interest: Cents, pending: Cents) {
-            self.deposits = deposits; self.withdrawals = withdrawals
-            self.interest = interest; self.pending = pending
+        public init(deposits: Cents, withdrawals: Cents, interest: Cents) {
+            self.deposits = deposits; self.withdrawals = withdrawals; self.interest = interest
         }
     }
 
@@ -50,18 +48,29 @@ public final class HomeModel {
     /// True when the signed-in person is looking at their own account.
     public var isOwner: Bool { identity.uid == accountUid }
     public var canCancel: Bool { isOwner }
+    /// Only the owner, and only with something available to withdraw.
+    public var canRequestWithdrawal: Bool {
+        guard isOwner, case .loaded(let a) = account else { return false }
+        return a.available.value > 0
+    }
 
-    /// Totals from the whole ledger, never from part of it. Failed if the history or the account failed.
+    /// Deposits, withdrawals and interest from the whole ledger, never from part of it (it is `.failed` if any
+    /// page failed or any row could not be read). Pending is not here: it is `pendingAmount`, from the account.
     public var summary: Loadable<Summary> {
         _ = historyVersion
-        switch (history, account) {
-        case (.failed(let e), _): return .failed(e)
-        case (_, .failed(let e)): return .failed(e)
-        case (.loaded(let t), .loaded(let a)):
+        switch history {
+        case .loading: return .loading
+        case .failed(let e): return .failed(e)
+        case .loaded(let t):
             return .loaded(Summary(deposits: Cents(value: t.deposits), withdrawals: Cents(value: t.withdrawals),
-                                   interest: Cents(value: t.interest), pending: a.held))
-        default: return .loading
+                                   interest: Cents(value: t.interest)))
         }
+    }
+
+    /// What is held for pending requests; nil unless the account is loaded.
+    public var pendingAmount: Cents? {
+        if case .loaded(let a) = account { return a.held }
+        return nil
     }
 
     /// Nil unless the account is loaded: an error must never read as `$0.00`.
@@ -118,7 +127,8 @@ public final class HomeModel {
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.recentChanged(value, gen) }
             },
         ]
-        loadHistory(gen)
+        // The ledger is read only after a recentRows snapshot (see recentChanged), so a load always starts after the
+        // snapshot whose newest row it must include.
     }
 
     public func stop() {
@@ -183,11 +193,15 @@ public final class HomeModel {
 
     private func recentChanged(_ value: Loadable<[LedgerRow]>, _ gen: Int) {
         recent = value
-        guard case .loaded(let rows) = value else { return }
+        guard case .loaded(let rows) = value else {
+            // Without a snapshot there is no baseline to read the ledger against.
+            if case .failed(let e) = value, newestRowId == nil { historyTask?.cancel(); setHistory(.failed(e)) }
+            return
+        }
         let newest = rows.first?.id
         defer { newestRowId = .some(newest) }
-        // The first delivery only sets the baseline; a later change in the newest row means a new entry.
-        guard let seen = newestRowId, seen != newest else { return }
+        // Load on the first snapshot and whenever the newest row changes (an entry or a reversal was added).
+        if let seen = newestRowId, seen == newest { return }
         loadHistory(gen)
     }
 
@@ -196,9 +210,9 @@ public final class HomeModel {
         historyTask?.cancel()
         let uid = accountUid
         let reads = self.reads
-        if case .loaded = history {} else { setHistory(.loading) }
         historyTask = Task { [weak self] in
             var totals = Totals()
+            var skipped = 0
             var result: Loadable<Totals>
             do {
                 var cursor: LedgerCursor?
@@ -206,9 +220,11 @@ public final class HomeModel {
                     let page = try await reads.rowsPage(uid: uid, after: cursor, limit: Self.pageSize)
                     try Task.checkCancellation()
                     page.rows.forEach { totals.add($0) }
+                    skipped += page.skipped
                     cursor = page.next
                 } while cursor != nil
-                result = .loaded(totals)
+                result = skipped == 0 ? .loaded(totals)
+                    : .failed(.retryable(code: "incomplete-history", message: "Some history could not be read."))
             } catch is CancellationError {
                 return
             } catch {

@@ -92,16 +92,27 @@ async function main() {
     }
     return [...found];
   };
-  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  // A process is named by its pid AND what it was when we saw it (start time and command line). A pid that the system
+  // reused for something else has a different identity, so it is never signalled: only a process this harness saw
+  // below the emulator process it started may be signalled.
+  const identityOf = (pid) => {
+    try { return execFileSync('ps', ['-o', 'lstart=,command=', '-p', String(pid)]).toString().trim() || null; } catch { return null; }
+  };
+  const snapshot = (root) => descendants(root).map((pid) => ({ pid, id: identityOf(pid) })).filter((e) => e.id);
+  const alive = (e) => identityOf(e.pid) === e.id;
 
-  let known = []; // emulator processes seen while they ran, in case the parent dies first
+  let known = []; // emulator processes (pid + identity) seen while they ran, in case the parent dies first
   const stopEmulators = async () => {
     if (!emulators) return;
     const pid = emulators.pid;
-    let family = [pid];
-    try { family = descendants(pid); } catch { /* keep the root only */ }
-    family = [...new Set([...family, ...known])];
     const gone = emulators.exitCode !== null || emulators.signalCode !== null;
+    let family = [];
+    // If the process we started has already exited its pid may belong to something else: do not walk below it.
+    if (!gone) { try { family = snapshot(pid); } catch { /* the earlier sightings in `known` remain */ } }
+    // Processes seen now are verified descendants of the process we started. Earlier sightings count only while they
+    // are still the same process (same identity); a different process on a reused pid drops out of the list.
+    const seen = new Set(family.map((e) => e.pid));
+    family = [...family, ...known.filter((e) => !seen.has(e.pid) && alive(e))];
     if (!gone) {
       const exited = new Promise((r) => emulators.once('close', r));
       try { process.kill(pid, 'SIGINT'); } catch { /* already gone */ }
@@ -109,7 +120,10 @@ async function main() {
     }
     const until = Date.now() + 10000;
     while (family.some(alive) && Date.now() < until) await sleep(200); // eslint-disable-line no-await-in-loop
-    for (const p of family) if (alive(p)) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+    for (const e of family) {
+      if (!alive(e)) continue; // gone, or the pid now belongs to something else
+      try { process.kill(e.pid, 'SIGKILL'); } catch { /* gone */ }
+    }
     emulators = null;
   };
 
@@ -142,7 +156,7 @@ async function main() {
         if (died) say(fs.readFileSync(env.E2E_LOG, 'utf8').split('\n').slice(-30).join('\n'));
         return signal ? exitCode(0, signal) : 1;
       }
-      try { known = descendants(emulators.pid); } catch { /* ignore */ }
+      try { known = snapshot(emulators.pid); } catch { /* ignore */ }
       await sleep(250); // eslint-disable-line no-await-in-loop
     }
     say('emulators ready; seeding');

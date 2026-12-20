@@ -18,6 +18,17 @@ public struct AuditCursor: @unchecked Sendable {
     public init(_ token: Any) { self.token = token }
 }
 
+/// One page of ledger rows. `skipped` counts documents of the page that could not be read; a caller that
+/// needs the whole ledger (totals) must treat any skipped row as an incomplete history.
+public struct LedgerPage: Sendable {
+    public let rows: [LedgerRow]
+    public let next: LedgerCursor?
+    public let skipped: Int
+    public init(rows: [LedgerRow], next: LedgerCursor?, skipped: Int = 0) {
+        self.rows = rows; self.next = next; self.skipped = skipped
+    }
+}
+
 /// Every `onChange` is called on the main thread; adapters must guarantee it.
 public protocol BankReading: Sendable {
     func account(uid: String, onChange: @escaping (Loadable<Account>) -> Void) -> Listening
@@ -31,7 +42,7 @@ public protocol BankReading: Sendable {
     func pendingRequests(onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening
     func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening
     func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening
-    func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> (rows: [LedgerRow], next: LedgerCursor?)
+    func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> LedgerPage
     /// equality only
     func rows(uid: String, transferId: String) async throws -> [LedgerRow]
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> (entries: [AuditEntry], next: AuditCursor?)

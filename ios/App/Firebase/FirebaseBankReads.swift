@@ -131,10 +131,14 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         return handle
     }
 
-    private func fetch<T>(_ query: Query, decode: (String, [String: Any]) throws -> T) async throws -> (items: [T], last: QueryDocumentSnapshot?, rawCount: Int) {
+    private func fetch<T>(_ query: Query, decode: (String, [String: Any]) throws -> T) async throws -> (items: [T], last: QueryDocumentSnapshot?, rawCount: Int, skipped: Int) {
         let snap: QuerySnapshot
         do { snap = try await query.getDocuments(source: .server) } catch { throw Self.map(error) }
-        return (decodeAll(snap, decode), snap.documents.last, snap.documents.count)
+        let result = Decode.list(snap.documents.map { (id: $0.documentID, data: Self.plain($0.data())) }, decode)
+        for s in result.skipped {
+            log.error("skipped a document that did not decode: \(s.path, privacy: .public) field \(s.field, privacy: .public)")
+        }
+        return (result.items, snap.documents.last, snap.documents.count, result.skipped.count)
     }
 
     // MARK: BankReading
@@ -185,8 +189,8 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         watchQuery(ledger(uid: uid).limit(to: max(limit, 1)), onChange: onChange) { try Decode.ledgerRow(id: $0, $1) }
     }
 
-    func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> (rows: [LedgerRow], next: LedgerCursor?) {
-        guard limit > 0 else { return ([], nil) }
+    func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
+        guard limit > 0 else { return LedgerPage(rows: [], next: nil) }
         var q = ledger(uid: uid)
         if let after {
             guard let doc = after.token as? DocumentSnapshot else { throw BankError.refused("This page could not be loaded.") }
@@ -195,7 +199,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         let page = try await fetch(q.limit(to: limit)) { try Decode.ledgerRow(id: $0, $1) }
         // The cursor is the last document read, even one that was skipped, so paging never stalls on a bad row.
         let next = page.rawCount == limit ? page.last.map { LedgerCursor($0) } : nil
-        return (page.items, next)
+        return LedgerPage(rows: page.items, next: next, skipped: page.skipped)
     }
 
     /// Equality only: no ordering, so no index.

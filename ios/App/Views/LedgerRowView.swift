@@ -4,6 +4,7 @@ import BankCore
 /// One ledger entry: what it was, when, and the signed amount (credits green, debits plain).
 struct LedgerRowView: View {
     let row: LedgerRow
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var title: String {
         let text = row.description.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -23,24 +24,42 @@ struct LedgerRowView: View {
         return row.reversedBy == nil ? date : date + " · Reversed"
     }
 
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
-            VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
-                Text(title)
-                    .textStyle(Theme.Typography.titleMd)
-                    .foregroundStyle(Theme.onSurface)
-                    .lineLimit(2)
-                Text(subtitle)
-                    .textStyle(Theme.Typography.labelSm)
-                    .foregroundStyle(Theme.onSurfaceVariant)
-                    .monospacedDigit()
-            }
-            Spacer(minLength: Theme.Spacing.gutterSm)
-            MoneyText(row.amount, direction: row.direction)
+    private var titleView: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
+            Text(title)
                 .textStyle(Theme.Typography.titleMd)
-                .foregroundStyle(row.direction == .credit ? Theme.green : Theme.onSurface)
-                .strikethrough(row.reversedBy != nil)
+                .foregroundStyle(Theme.onSurface)
+                .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+            Text(subtitle)
+                .textStyle(Theme.Typography.labelSm)
+                .foregroundStyle(Theme.onSurfaceVariant)
+                .monospacedDigit()
         }
+    }
+
+    private var amountView: some View {
+        MoneyText(row.amount, direction: row.direction)
+            .textStyle(Theme.Typography.titleMd)
+            .foregroundStyle(row.direction == .credit ? Theme.green : Theme.onSurface)
+            .strikethrough(row.reversedBy != nil)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+    }
+
+    var body: some View {
+        // At accessibility text sizes the amount goes under the title instead of squeezing it.
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) { titleView; amountView }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
+                    titleView
+                    Spacer(minLength: Theme.Spacing.gutterSm)
+                    amountView
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Theme.Spacing.gutterLg)
         .padding(.vertical, Theme.Spacing.gutterMd)
         .accessibilityElement(children: .ignore)

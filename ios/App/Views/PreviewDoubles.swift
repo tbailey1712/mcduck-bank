@@ -67,15 +67,15 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
     func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
         deliver(Array(recent.prefix(limit)), onChange)
     }
-    func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> (rows: [LedgerRow], next: LedgerCursor?) {
+    func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
         switch mode {
         case .failing: throw BankError.offline
-        case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return ([], nil)
-        case .empty: return ([], nil)
+        case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return LedgerPage(rows: [], next: nil)
+        case .empty: return LedgerPage(rows: [], next: nil)
         case .normal:
-            return (rows: [row("h1", .deposit, 105_000, .credit, "Deposits", "2026-10-01"),
-                           row("h2", .withdrawal, 6_500, .debit, "Withdrawals", "2026-10-02"),
-                           row("h3", .interest, 1_500, .credit, "Interest", "2026-10-03")], next: nil)
+            return LedgerPage(rows: [row("h1", .deposit, 105_000, .credit, "Deposits", "2026-10-01"),
+                                     row("h2", .withdrawal, 6_500, .debit, "Withdrawals", "2026-10-02"),
+                                     row("h3", .interest, 1_500, .credit, "Interest", "2026-10-03")], next: nil)
         }
     }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] { [] }

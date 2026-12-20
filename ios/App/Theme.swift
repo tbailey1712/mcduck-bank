@@ -75,6 +75,8 @@ enum Theme {
         let weight: Font.Weight
         let lineHeight: CGFloat
         let tracking: CGFloat
+        /// The system text style whose Dynamic Type curve this style follows.
+        var relativeTo: Font.TextStyle = .body
 
         var font: Font { .system(size: size, weight: weight) }
         /// Extra space between lines so that the line box is `lineHeight` (system font is about 1.2 x size).
@@ -83,24 +85,42 @@ enum Theme {
 
     // System font stands in for Inter. Amounts, percentages and list dates should add `.monospacedDigit()`.
     enum Typography {
-        static let displayLg = TextStyle(size: 44, weight: .bold, lineHeight: 50, tracking: -1)
-        static let displayLgMobile = TextStyle(size: 32, weight: .bold, lineHeight: 38, tracking: -0.75)
-        static let headlineLg = TextStyle(size: 34, weight: .bold, lineHeight: 40, tracking: -0.5)
-        static let headlineLgMobile = TextStyle(size: 28, weight: .bold, lineHeight: 34, tracking: -0.4)
-        static let headlineMd = TextStyle(size: 22, weight: .semibold, lineHeight: 28, tracking: -0.25)
-        static let titleMd = TextStyle(size: 17, weight: .semibold, lineHeight: 22, tracking: -0.2)
-        static let bodyLg = TextStyle(size: 17, weight: .regular, lineHeight: 24, tracking: -0.1)
-        static let bodyMd = TextStyle(size: 15, weight: .regular, lineHeight: 21, tracking: 0)
-        static let labelLg = TextStyle(size: 16, weight: .semibold, lineHeight: 20, tracking: 0)
-        static let labelMd = TextStyle(size: 13, weight: .semibold, lineHeight: 18, tracking: 0)
-        static let labelSm = TextStyle(size: 12, weight: .medium, lineHeight: 16, tracking: 0.1)
+        static let displayLg = TextStyle(size: 44, weight: .bold, lineHeight: 50, tracking: -1, relativeTo: .largeTitle)
+        static let displayLgMobile = TextStyle(size: 32, weight: .bold, lineHeight: 38, tracking: -0.75, relativeTo: .largeTitle)
+        static let headlineLg = TextStyle(size: 34, weight: .bold, lineHeight: 40, tracking: -0.5, relativeTo: .largeTitle)
+        static let headlineLgMobile = TextStyle(size: 28, weight: .bold, lineHeight: 34, tracking: -0.4, relativeTo: .title)
+        static let headlineMd = TextStyle(size: 22, weight: .semibold, lineHeight: 28, tracking: -0.25, relativeTo: .title2)
+        static let titleMd = TextStyle(size: 17, weight: .semibold, lineHeight: 22, tracking: -0.2, relativeTo: .headline)
+        static let bodyLg = TextStyle(size: 17, weight: .regular, lineHeight: 24, tracking: -0.1, relativeTo: .body)
+        static let bodyMd = TextStyle(size: 15, weight: .regular, lineHeight: 21, tracking: 0, relativeTo: .subheadline)
+        static let labelLg = TextStyle(size: 16, weight: .semibold, lineHeight: 20, tracking: 0, relativeTo: .callout)
+        static let labelMd = TextStyle(size: 13, weight: .semibold, lineHeight: 18, tracking: 0, relativeTo: .footnote)
+        static let labelSm = TextStyle(size: 12, weight: .medium, lineHeight: 16, tracking: 0.1, relativeTo: .caption)
+    }
+}
+
+/// Applies a type style at the person's Dynamic Type size: the design size at the default setting, scaled along the
+/// style's system text-style curve (line height and spacing scale with it).
+struct ScaledTextStyle: ViewModifier {
+    let style: Theme.TextStyle
+    @ScaledMetric private var size: CGFloat
+
+    init(_ style: Theme.TextStyle) {
+        self.style = style
+        _size = ScaledMetric(wrappedValue: style.size, relativeTo: style.relativeTo)
+    }
+
+    func body(content: Content) -> some View {
+        let factor = size / style.size
+        content
+            .font(.system(size: size, weight: style.weight))
+            .tracking(style.tracking * factor)
+            .lineSpacing(max(0, style.lineHeight * factor - size * 1.2))
     }
 }
 
 extension View {
     func textStyle(_ style: Theme.TextStyle) -> some View {
-        self.font(style.font)
-            .tracking(style.tracking)
-            .lineSpacing(style.lineSpacing)
+        modifier(ScaledTextStyle(style))
     }
 }

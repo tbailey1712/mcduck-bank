@@ -46,6 +46,8 @@ struct RootView: View {
     private var testSignIn: ((String) -> Void)? {
         #if DEBUG
         guard AppEnvironment.current == .emulator else { return nil }
+        // `-hideTestUsers` (screenshots only): show the sign-in screen as a release build does.
+        if ProcessInfo.processInfo.arguments.contains("-hideTestUsers") { return nil }
         return { uid in
             Task {
                 do { try await auth.signInAsTestUser(uid) } catch { return }

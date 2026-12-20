@@ -4,7 +4,9 @@
 # with `-environment emulator -testUser <uid>` (no -testUser when the uid is "none", which shows the sign-in screen),
 # waits until two screenshots a second apart are identical (at most 40 s; a spinner never settles), and saves the screenshot.
 # The seeded emulators must be running: ios/scripts/with-emulators.sh ios/scripts/screenshot.sh member-1 out.png
-# Debug-only launch arguments the app understands: -testUser <uid>, -showGoogleButton.
+# Debug-only launch arguments the app understands: -testUser <uid>, -showGoogleButton, -hideTestUsers (sign-in as a release
+# build shows it), -homeScrolled. Set SCREENSHOT_CONTENT_SIZE (for example accessibility-extra-extra-extra-large) to take the
+# shot at that Dynamic Type size; it is reset to large afterwards.
 # Each run starts from a clean keychain and app data, so a previous run's sign-in cannot leak into this one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -35,6 +37,7 @@ xcrun simctl uninstall "$UDID" "$BUNDLE" > /dev/null 2>&1 || true
 xcrun simctl keychain "$UDID" reset > /dev/null 2>&1 || true
 xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 > /dev/null 2>&1 || true
 xcrun simctl install "$UDID" "$APP"
+if [ -n "${SCREENSHOT_CONTENT_SIZE:-}" ]; then xcrun simctl ui "$UDID" content_size "$SCREENSHOT_CONTENT_SIZE" > /dev/null; fi
 
 ARGS=(-environment emulator)
 if [ "$UID_ARG" != "none" ]; then ARGS+=(-testUser "$UID_ARG"); fi
@@ -53,4 +56,5 @@ done
 cp "$TMP/now.png" "$OUT"
 xcrun simctl terminate "$UDID" "$BUNDLE" > /dev/null 2>&1 || true
 xcrun simctl status_bar "$UDID" clear > /dev/null 2>&1 || true
+if [ -n "${SCREENSHOT_CONTENT_SIZE:-}" ]; then xcrun simctl ui "$UDID" content_size large > /dev/null 2>&1 || true; fi
 echo "[screenshot] saved $OUT"

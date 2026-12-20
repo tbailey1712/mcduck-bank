@@ -64,7 +64,7 @@ struct HomeView: View {
                          photoURL: model.isOwner ? photoURL : nil)
             VStack(spacing: Theme.Spacing.gutterSm) {
                 balanceCard(account)
-                SummaryGrid(summary: model.summary, retry: model.retry)
+                SummaryGrid(summary: model.summary, pending: model.pendingAmount, retry: model.retry)
             }
         }
     }
@@ -91,7 +91,7 @@ struct HomeView: View {
                     .textStyle(Theme.Typography.displayLgMobile)
                     .foregroundStyle(Theme.gold)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.5)
+                    .minimumScaleFactor(0.3)
                     .accessibilityLabel("Balance, \(DisplayText.spoken(account.balance))")
                 MoneyText(text: "Available " + Money.format(account.available),
                           spoken: "Available, " + DisplayText.spoken(account.available))
@@ -102,7 +102,7 @@ struct HomeView: View {
             }
             Button("Request withdrawal") { showingRequest = true }
                 .buttonStyle(PrimaryButtonStyle())
-                .disabled(!model.isOwner)
+                .disabled(!model.canRequestWithdrawal)
         }
         .padding(Theme.Spacing.gutterXl)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -194,19 +194,23 @@ private struct PendingRow: View {
     let request: WithdrawalRequest
     let model: HomeModel
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var isCancelling: Bool { model.cancelling.contains(request.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) {
-            HStack(spacing: Theme.Spacing.gutterMd) {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.gutterSm))
+                                                      : AnyLayout(HStackLayout(spacing: Theme.Spacing.gutterMd))
+            layout {
                 VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
                     Text(request.description).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
                         .lineLimit(2)
                     Text(DisplayText.sentText(createdAt: request.createdAt, now: Date()))
                         .textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.onSurfaceVariant)
                 }
-                Spacer(minLength: Theme.Spacing.gutterSm)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: Theme.Spacing.gutterSm) }
                 MoneyText(request.amount).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+                    .lineLimit(1).minimumScaleFactor(0.5)
                 if model.canCancel {
                     Button { Task { await model.cancel(request) } } label: {
                         Group {
@@ -239,6 +243,7 @@ private struct PendingRow: View {
 }
 
 private struct IdentityCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let name: String
     let email: String
     let role: Role
@@ -249,7 +254,9 @@ private struct IdentityCard: View {
         VStack(spacing: Theme.Spacing.gutterMd) {
             avatar
             VStack(spacing: Theme.Spacing.gutterXs) {
-                HStack(spacing: Theme.Spacing.gutterSm) {
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: Theme.Spacing.gutterSm))
+                                                          : AnyLayout(HStackLayout(spacing: Theme.Spacing.gutterSm))
+                layout {
                     Text(name).textStyle(Theme.Typography.headlineMd).foregroundStyle(Theme.onSurface)
                     Text(role == .manager ? "Banker" : "Member")
                         .textStyle(Theme.Typography.labelSm)
@@ -259,6 +266,7 @@ private struct IdentityCard: View {
                         .background(Theme.surfaceContainerHigh, in: Capsule())
                 }
                 Text(email).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant)
+                    .lineLimit(1).minimumScaleFactor(0.5)
             }
             .multilineTextAlignment(.center)
             if let rateText {
@@ -302,9 +310,26 @@ private struct IdentityCard: View {
 
 private struct SummaryGrid: View {
     let summary: Loadable<HomeModel.Summary>
+    /// From the account, not the ledger: shown whatever the history is doing.
+    let pending: Cents?
     let retry: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        if typeSize.isAccessibilitySize {
+            // One tile per row: two columns cannot hold an amount at these sizes.
+            VStack(spacing: Theme.Spacing.gutterSm) {
+                tile("Total Deposits", .deposits)
+                tile("Total Withdrawals", .withdrawals)
+                tile("Interest Paid", .interest)
+                tile("Pending", .pending)
+            }
+        } else {
+            grid
+        }
+    }
+
+    private var grid: some View {
         Grid(horizontalSpacing: Theme.Spacing.gutterSm, verticalSpacing: Theme.Spacing.gutterSm) {
             GridRow {
                 tile("Total Deposits", .deposits)
@@ -331,6 +356,19 @@ private struct SummaryGrid: View {
     }
 
     @ViewBuilder private func value(_ kind: Kind, _ label: String) -> some View {
+        if kind == .pending {
+            if let pending {
+                MoneyText(pending).textStyle(Theme.Typography.headlineMd).foregroundStyle(Theme.gold)
+                    .lineLimit(1).minimumScaleFactor(0.5)
+            } else {
+                SkeletonBar(width: 72, height: 24)
+            }
+        } else {
+            ledgerValue(kind)
+        }
+    }
+
+    @ViewBuilder private func ledgerValue(_ kind: Kind) -> some View {
         switch summary {
         case .loading:
             SkeletonBar(width: 72, height: 24)
@@ -351,8 +389,7 @@ private struct SummaryGrid: View {
             case .deposits: amount(s.deposits, direction: .credit, color: Theme.green)
             case .withdrawals: amount(s.withdrawals, direction: .debit, color: Theme.onSurface)
             case .interest: amount(s.interest, direction: .credit, color: Theme.green)
-            case .pending: MoneyText(s.pending).textStyle(Theme.Typography.headlineMd).foregroundStyle(Theme.gold)
-                    .lineLimit(1).minimumScaleFactor(0.6)
+            case .pending: EmptyView()   // not a ledger total; see `value`
             }
         }
     }
@@ -364,7 +401,7 @@ private struct SummaryGrid: View {
         }
         .textStyle(Theme.Typography.headlineMd)
         .lineLimit(1)
-        .minimumScaleFactor(0.6)
+        .minimumScaleFactor(0.5)
     }
 }
 
