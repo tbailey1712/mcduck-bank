@@ -54,6 +54,12 @@ public final class HomeModel {
         return a.available.value > 0
     }
 
+    /// A fresh request form for the owner, seeded with what is available now; nil when `canRequestWithdrawal` is false.
+    public func makeRequestWithdrawalModel() -> RequestWithdrawalModel? {
+        guard canRequestWithdrawal, case .loaded(let a) = account else { return nil }
+        return RequestWithdrawalModel(available: a.available, calls: calls)
+    }
+
     /// Deposits, withdrawals and interest from the whole ledger, never from part of it (it is `.failed` if any
     /// page failed or any row could not be read). Pending is not here: it is `pendingAmount`, from the account.
     public var summary: Loadable<Summary> {

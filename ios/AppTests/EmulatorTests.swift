@@ -130,7 +130,7 @@ final class EmulatorTests: XCTestCase {
         return nil
     }
 
-    // MARK: the eleven emulator tests
+    // MARK: the twelve emulator tests
 
     func test_memberSignsInAndReadsOwnAccount() async throws {
         let claims = try await signIn("member-1")
@@ -303,5 +303,40 @@ final class EmulatorTests: XCTestCase {
         XCTAssertEqual(change.proposedPercent, Decimal(string: "2.25"))
         XCTAssertEqual(change.benchmarkPercent, Decimal(string: "4.14"))
         XCTAssertEqual(change.premiumPercent, Decimal(string: "-1.89"))
+    }
+
+    /// Member-2 (Sam) is used because other tests assert on member-1's seeded state; the other member-2 tests
+    /// assert on deltas and Sam has no seeded request, so `held` starts at zero. 111 cents is far below
+    /// the 5000 balance and is cancelled again, so the amounts the other tests see are unchanged afterwards.
+    @MainActor
+    func test_member2_requestFromModel_appearsInPendingAndHolds() async throws {
+        try await signIn("member-2")
+        let loaded = await account("member-2")
+        let before = try XCTUnwrap(loaded)
+        let pending = watch { self.reads.requests(uid: "member-2", status: .pending, onChange: $0) }
+        _ = await waitUntil(pending) { if case .loaded = $0 { return true } else { return false } }
+
+        let model = RequestWithdrawalModel(available: before.available, calls: calls, locale: Locale(identifier: "en_US"))
+        model.amountText = "1.11"
+        model.description = "  Model test request  "
+        XCTAssertEqual(model.validation, .ok)
+        await model.send()
+        XCTAssertEqual(model.state, .sent)
+
+        let listed = await waitUntil(pending) { if case .loaded(let r) = $0 { return r.contains { $0.description == "Model test request" } } else { return false } }
+        guard case .loaded(let rows) = listed, let mine = rows.first(where: { $0.description == "Model test request" }) else {
+            return XCTFail("The request is not in the member's pending requests")
+        }
+        XCTAssertEqual(mine.amount, Cents(value: 111))
+        XCTAssertEqual(mine.status, .pending)
+        let held = await account("member-2") { $0.held.value == before.held.value + 111 }
+        XCTAssertEqual(held?.held, Cents(value: before.held.value + 111), "held rose by exactly the amount")
+        XCTAssertEqual(held?.balance, before.balance, "no money moved")
+
+        try await calls.cancelWithdrawalRequest(key: .new(), requestId: mine.id)
+        let gone = await waitUntil(pending) { if case .loaded(let r) = $0 { return !r.contains { $0.id == mine.id } } else { return false } }
+        guard case .loaded = gone else { return XCTFail("Not loaded") }
+        let back = await account("member-2") { $0.held == before.held }
+        XCTAssertEqual(back?.held, before.held, "cancelling released the hold")
     }
 }

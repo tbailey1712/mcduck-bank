@@ -407,6 +407,16 @@ final class HomeModelTests: XCTestCase {
         XCTAssertEqual(s.interest, Cents(value: 0))
     }
 
+    func test_makeRequestWithdrawalModel_seedsAvailableFromTheAccount_andOnlyWhenAllowed() {
+        let (m, reads, _) = make()
+        m.start()
+        XCTAssertNil(m.makeRequestWithdrawalModel())
+        reads.accountListeners.push(.loaded(account(balance: 100_000, held: 2_000)))
+        XCTAssertEqual(m.makeRequestWithdrawalModel()?.available, Cents(value: 98_000))
+        reads.accountListeners.push(.loaded(account(balance: 2_000, held: 2_000)))
+        XCTAssertNil(m.makeRequestWithdrawalModel())
+    }
+
     func test_canRequestWithdrawal_onlyForOwnerWithMoneyAvailable() {
         let (m, reads, _) = make()
         m.start()

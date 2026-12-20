@@ -6,7 +6,7 @@ struct HomeView: View {
     let model: HomeModel
     var photoURL: URL?
     var onSeeAll: () -> Void = {}
-    @State private var showingRequest = false
+    @State private var requestModel: RequestWithdrawalModel?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -24,9 +24,12 @@ struct HomeView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Theme.surface)
-        .sheet(isPresented: $showingRequest) { RequestWithdrawalPlaceholder() }
+        .sheet(isPresented: Binding(get: { requestModel != nil }, set: { if !$0 { requestModel = nil } })) {
+            if let requestModel { RequestWithdrawalView(model: requestModel) }
+        }
         #if DEBUG
         // `-homeScrolled` (screenshots only): scroll to the Recent section once it has loaded.
+        .onChange(of: model.canRequestWithdrawal) { _, can in openRequestForScreenshot(can) }
         .onChange(of: model.recent) { _, value in
             if case .loaded = value, ProcessInfo.processInfo.arguments.contains("-homeScrolled") {
                 Task { try? await Task.sleep(nanoseconds: 300_000_000); proxy.scrollTo("recent", anchor: .top) }
@@ -35,6 +38,18 @@ struct HomeView: View {
         #endif
         }
     }
+
+    #if DEBUG
+    /// Screenshot launch arguments: `-openRequestWithdrawal` opens the sheet once Home allows it; `-requestAmount <text>` and
+    /// `-requestDescription <text>` pre-fill it; `-requestSend` (read by the sheet) sends once it is up.
+    private func openRequestForScreenshot(_ can: Bool) {
+        let args = ProcessInfo.processInfo.arguments
+        guard can, requestModel == nil, args.contains("-openRequestWithdrawal"), let m = model.makeRequestWithdrawalModel() else { return }
+        if let i = args.firstIndex(of: "-requestAmount"), i + 1 < args.count { m.amountText = args[i + 1] }
+        if let i = args.firstIndex(of: "-requestDescription"), i + 1 < args.count { m.description = args[i + 1] }
+        requestModel = m
+    }
+    #endif
 
     // MARK: Account
 
@@ -100,7 +115,7 @@ struct HomeView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
             }
-            Button("Request withdrawal") { showingRequest = true }
+            Button("Request withdrawal") { requestModel = model.makeRequestWithdrawalModel() }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(!model.canRequestWithdrawal)
         }
@@ -402,24 +417,6 @@ private struct SummaryGrid: View {
         .textStyle(Theme.Typography.headlineMd)
         .lineLimit(1)
         .minimumScaleFactor(0.5)
-    }
-}
-
-/// Request withdrawal is a later task; this sheet only marks the place.
-struct RequestWithdrawalPlaceholder: View {
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: Theme.Spacing.gutterLg) {
-            Text("Request withdrawal").textStyle(Theme.Typography.headlineMd).foregroundStyle(Theme.onSurface)
-            Text("Requesting a withdrawal is coming soon.")
-                .textStyle(Theme.Typography.bodyLg).foregroundStyle(Theme.onSurfaceVariant)
-            Button("Close") { dismiss() }.buttonStyle(SecondaryButtonStyle())
-        }
-        .padding(Theme.Spacing.gutterXl)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.surface)
-        .presentationDetents([.medium])
     }
 }
 
