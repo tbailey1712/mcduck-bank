@@ -1,0 +1,101 @@
+#if DEBUG
+import Foundation
+import BankCore
+
+/// Small in-app stand-ins for `BankReading` and `BankCalling` for SwiftUI previews and screenshots. Made-up data only
+/// (Robin, Sam, Pat). Listeners answer at once on the calling thread, which previews run on the main thread.
+/// Modes: `.normal` (Robin with activity), `.empty` (Sam, new account), `.loading` (nothing ever arrives),
+/// `.failing` (every read fails offline).
+final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
+    enum Mode { case normal, empty, loading, failing }
+    let mode: Mode
+    init(_ mode: Mode = .normal) { self.mode = mode }
+
+    static let robin = Identity.preview(uid: "member-1", role: .member, displayName: "Robin", email: "robin@example.com")
+    static let sam = Identity.preview(uid: "member-2", role: .member, displayName: "Sam", email: "sam@example.com")
+    static let pat = Identity.preview(uid: "manager-1", role: .manager, displayName: "Pat", email: "pat@example.com")
+
+    private final class Quiet: Listening { func stop() {} }
+
+    private func deliver<T>(_ value: T, _ onChange: (Loadable<T>) -> Void) -> Listening {
+        switch mode {
+        case .loading: break
+        case .failing: onChange(.failed(.offline))
+        case .normal, .empty: onChange(.loaded(value))
+        }
+        return Quiet()
+    }
+
+    private func row(_ id: String, _ type: EntryType, _ cents: Int, _ direction: Direction, _ text: String, _ date: String) -> LedgerRow {
+        LedgerRow(id: id, userId: "member-1", amount: Cents(value: cents), direction: direction, type: type, rawType: type.rawValue,
+                  description: text, timestamp: Date(), businessDate: date, transferId: "t-\(id)", balanceAfter: nil,
+                  requestId: nil, reverses: nil, reversedBy: nil)
+    }
+
+    private var recent: [LedgerRow] {
+        mode == .empty ? [] : [
+            row("r5", .interest, 146, .credit, "Interest", "2026-12-01"),
+            row("r4", .deposit, 2_500, .credit, "Deposit", "2026-11-28"),
+            row("r3", .withdrawal, 1_500, .debit, "Withdrawal", "2026-11-20"),
+            row("r2", .deposit, 5_000, .credit, "Deposit", "2026-11-12"),
+            row("r1", .interest, 141, .credit, "Interest", "2026-11-01"),
+        ]
+    }
+
+    func account(uid: String, onChange: @escaping (Loadable<Account>) -> Void) -> Listening {
+        deliver(mode == .empty
+                ? Account(id: "member-2", displayName: "Sam", email: "sam@example.com", balance: Cents(value: 0), held: Cents(value: 0))
+                : Account(id: "member-1", displayName: "Robin", email: "robin@example.com", balance: Cents(value: 100_000), held: Cents(value: 2_000)),
+                onChange)
+    }
+    func accounts(onChange: @escaping (Loadable<[Account]>) -> Void) -> Listening { deliver([], onChange) }
+    func bank(onChange: @escaping (Loadable<Bank>) -> Void) -> Listening {
+        deliver(Bank(id: "bank-1", name: "Family Bank", allowNewUsers: false, ratePercent: 2, premiumPercent: Decimal(string: "-2.14")!,
+                     benchmarkPercent: Decimal(string: "4.14")!), onChange)
+    }
+    func settings(onChange: @escaping (Loadable<BankSettings>) -> Void) -> Listening {
+        deliver(BankSettings(houseAccountUid: "manager-1", managerUids: ["manager-1"], pendingRateChangeId: nil,
+                             latestBenchmarkPercent: nil, latestBenchmarkDate: nil), onChange)
+    }
+    func requests(uid: String, status: RequestStatus, onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening {
+        deliver(mode == .empty ? [] : [WithdrawalRequest(id: "req-1", userId: uid, amount: Cents(value: 2_000), description: "Birthday gift",
+                                                         status: .pending, createdAt: Date(), reason: nil, transferId: nil, reversedByTransferId: nil)],
+                onChange)
+    }
+    func pendingRequests(onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening { deliver([], onChange) }
+    func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening { deliver([], onChange) }
+    func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
+        deliver(Array(recent.prefix(limit)), onChange)
+    }
+    func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> (rows: [LedgerRow], next: LedgerCursor?) {
+        switch mode {
+        case .failing: throw BankError.offline
+        case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return ([], nil)
+        case .empty: return ([], nil)
+        case .normal:
+            return (rows: [row("h1", .deposit, 105_000, .credit, "Deposits", "2026-10-01"),
+                           row("h2", .withdrawal, 6_500, .debit, "Withdrawals", "2026-10-02"),
+                           row("h3", .interest, 1_500, .credit, "Interest", "2026-10-03")], next: nil)
+        }
+    }
+    func rows(uid: String, transferId: String) async throws -> [LedgerRow] { [] }
+    func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> (entries: [AuditEntry], next: AuditCursor?) { ([], nil) }
+
+    // Every call succeeds, after a moment so progress states can be seen.
+    private func ok() async throws { try await Task.sleep(nanoseconds: 600_000_000) }
+    func createAccount() async throws -> (bankId: String, created: Bool) { ("bank-1", false) }
+    func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String { try await ok(); return key.value }
+    func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws { try await ok() }
+    func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String { try await ok(); return "t-1" }
+    func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws { try await ok() }
+    func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents { try await ok(); return amount }
+    func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] { try await ok(); return [] }
+    func approveRateChange(key: OperationKey, rateChangeId: String) async throws { try await ok() }
+    func rejectRateChange(key: OperationKey, rateChangeId: String) async throws { try await ok() }
+    func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? { try await ok(); return nil }
+    func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult {
+        try await ok(); return StatementsResult(year: 2026, month: 11, sent: 0, skipped: 0)
+    }
+    func setupAdmin(key: OperationKey, uid: String) async throws { try await ok() }
+}
+#endif

@@ -102,6 +102,7 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
 
     private let lock = NSLock()
     private var _rowsPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = .success((rows: [], next: nil))
+    private var _rowsPageQueue: [Result<(rows: [LedgerRow], next: LedgerCursor?), Error>] = []
     private var _rowsResult: Result<[LedgerRow], Error> = .success([])
     private var _auditPageResult: Result<(entries: [AuditEntry], next: AuditCursor?), Error> = .success((entries: [], next: nil))
     private var _rowsPageCalls: [(uid: String, after: Int?, limit: Int)] = []
@@ -110,6 +111,10 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
 
     var rowsPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> {
         get { lock.withLock { _rowsPageResult } } set { lock.withLock { _rowsPageResult = newValue } }
+    }
+    /// Pages handed out first, one per `rowsPage` call; `rowsPageResult` answers once the queue is empty.
+    func enqueueRowsPage(_ result: Result<(rows: [LedgerRow], next: LedgerCursor?), Error>) {
+        lock.withLock { _rowsPageQueue.append(result) }
     }
     var rowsResult: Result<[LedgerRow], Error> {
         get { lock.withLock { _rowsResult } } set { lock.withLock { _rowsResult = newValue } }
@@ -145,7 +150,7 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> (rows: [LedgerRow], next: LedgerCursor?) {
         let r: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = lock.withLock {
             _rowsPageCalls.append((uid, after?.token as? Int, limit))
-            return _rowsPageResult
+            return _rowsPageQueue.isEmpty ? _rowsPageResult : _rowsPageQueue.removeFirst()
         }
         return try r.get()
     }

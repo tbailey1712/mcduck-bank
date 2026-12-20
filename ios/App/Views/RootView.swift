@@ -1,0 +1,113 @@
+import SwiftUI
+import BankCore
+import FirebaseAuth
+
+/// Switches on the session: sign-in, working, failure, or the signed-in tabs.
+struct RootView: View {
+    let session: Session
+    let auth: FirebaseAuthClient
+    let calls: BankCalling
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Group {
+            switch session.state {
+            case .signedOut, .registrationClosed:
+                SignInView(state: session.state, onSignIn: signIn, onTestSignIn: testSignIn)
+            case .working:
+                WorkingView()
+            case .failed(let error):
+                FailureView(error: error, onRetry: retry, onSignOut: signOut)
+            case .signedIn(let identity):
+                SignedInView(identity: identity, reads: FirebaseBankReads(bankId: identity.bankId), calls: calls,
+                             photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
+                    .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)")
+            }
+        }
+        .background(Theme.surface)
+        .preferredColorScheme(.dark)
+        .task { await launch() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await session.refreshRole() } }
+        }
+    }
+
+    private func signIn() { Task { await session.signIn() } }
+    private func signOut() { Task { await session.signOut(before: {}) } }
+
+    /// After a failure: with a person still signed in, run the session steps again (this also finishes a sign-out that
+    /// did not complete); with nobody signed in there is nothing to resume, so start a new sign-in.
+    private func retry() {
+        Task {
+            if auth.currentUid == nil { await session.signIn() } else { await session.start() }
+        }
+    }
+
+    private var testSignIn: ((String) -> Void)? {
+        #if DEBUG
+        guard AppEnvironment.current == .emulator else { return nil }
+        return { uid in
+            Task {
+                do { try await auth.signInAsTestUser(uid) } catch { return }
+                await session.start()
+            }
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    private func launch() async {
+        #if DEBUG
+        // `-testUser <uid>` (emulator only) signs in as a seeded person, then the normal flow runs.
+        let args = ProcessInfo.processInfo.arguments
+        if AppEnvironment.current == .emulator, let i = args.firstIndex(of: "-testUser"), i + 1 < args.count,
+           auth.currentUid == nil {
+            try? await auth.signInAsTestUser(args[i + 1])
+        }
+        #endif
+        await session.start()
+    }
+}
+
+/// The tabs. Only Home is real so far; the other sections are placeholders that later tasks replace one by one.
+struct SignedInView: View {
+    let identity: Identity
+    let photoURL: URL?
+    let calls: BankCalling
+    let onSignOut: () -> Void
+    @State private var selection: AppSection = .home
+    @State private var home: HomeModel
+
+    init(identity: Identity, reads: BankReading, calls: BankCalling, photoURL: URL?, onSignOut: @escaping () -> Void) {
+        self.identity = identity
+        self.calls = calls
+        self.photoURL = photoURL
+        self.onSignOut = onSignOut
+        _home = State(initialValue: HomeModel(identity: identity, accountUid: identity.uid, reads: reads, calls: calls))
+    }
+
+    var body: some View {
+        TabView(selection: $selection) {
+            ForEach(AppSection.sections(for: identity.role), id: \.self) { section in
+                content(for: section)
+                    .tabItem { Label(section.title, systemImage: section.symbol) }
+                    .tag(section)
+            }
+        }
+        .tint(Theme.gold)
+        .onAppear { home.start() }
+        .onDisappear { home.stop() }
+    }
+
+    @ViewBuilder private func content(for section: AppSection) -> some View {
+        switch section {
+        case .home:
+            HomeView(model: home, photoURL: photoURL, onSeeAll: { selection = .transactions })
+        case .profile, .settings:
+            PlaceholderSectionView(section: section, onSignOut: onSignOut)
+        default:
+            PlaceholderSectionView(section: section)
+        }
+    }
+}

@@ -1,0 +1,56 @@
+#!/bin/bash
+# Usage: screenshot.sh <uid|none> <output.png> [extra launch args...]
+# Boots the iPhone 17 Pro simulator (resolved by sim-destination.sh), builds and installs the Debug app, launches it
+# with `-environment emulator -testUser <uid>` (no -testUser when the uid is "none", which shows the sign-in screen),
+# waits until two screenshots a second apart are identical (at most 40 s; a spinner never settles), and saves the screenshot.
+# The seeded emulators must be running: ios/scripts/with-emulators.sh ios/scripts/screenshot.sh member-1 out.png
+# Debug-only launch arguments the app understands: -testUser <uid>, -showGoogleButton.
+# Each run starts from a clean keychain and app data, so a previous run's sign-in cannot leak into this one.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+UID_ARG="${1:?usage: screenshot.sh <uid|none> <output.png> [extra launch args...]}"
+OUT="${2:?usage: screenshot.sh <uid|none> <output.png> [extra launch args...]}"
+shift 2
+mkdir -p build/logs "$(dirname "$OUT")"
+
+DEST="$(./scripts/sim-destination.sh "iPhone 17 Pro")"
+UDID="${DEST#id=}"
+BUNDLE="com.mcducklabs.mcduckbank"
+
+xcodebuild build -project McDuckBank.xcodeproj -scheme McDuckBank -configuration Debug -derivedDataPath build \
+  -disableAutomaticPackageResolution -destination "$DEST" CODE_SIGNING_ALLOWED=YES > build/logs/screenshot-build.log 2>&1 || {
+  echo "[screenshot] build FAILED, see ios/build/logs/screenshot-build.log" >&2; tail -n 40 build/logs/screenshot-build.log >&2; exit 1; }
+APP="build/Build/Products/Debug-iphonesimulator/McDuckBank.app"
+
+WE_BOOTED=0
+if ! xcrun simctl list devices booted | grep -q "$UDID"; then
+  xcrun simctl boot "$UDID"; WE_BOOTED=1
+fi
+cleanup() { if [ "$WE_BOOTED" = 1 ]; then xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true; fi; }
+trap cleanup EXIT
+xcrun simctl bootstatus "$UDID" -b > /dev/null
+
+xcrun simctl terminate "$UDID" "$BUNDLE" > /dev/null 2>&1 || true
+xcrun simctl uninstall "$UDID" "$BUNDLE" > /dev/null 2>&1 || true
+xcrun simctl keychain "$UDID" reset > /dev/null 2>&1 || true
+xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 > /dev/null 2>&1 || true
+xcrun simctl install "$UDID" "$APP"
+
+ARGS=(-environment emulator)
+if [ "$UID_ARG" != "none" ]; then ARGS+=(-testUser "$UID_ARG"); fi
+xcrun simctl launch "$UDID" "$BUNDLE" "${ARGS[@]}" "$@" > build/logs/screenshot-launch.log
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"; cleanup' EXIT
+sleep 3
+prev=""
+for i in $(seq 1 40); do
+  xcrun simctl io "$UDID" screenshot "$TMP/now.png" > /dev/null 2>&1
+  if [ -n "$prev" ] && cmp -s "$prev" "$TMP/now.png"; then break; fi
+  cp "$TMP/now.png" "$TMP/prev.png"; prev="$TMP/prev.png"
+  sleep 1
+done
+cp "$TMP/now.png" "$OUT"
+xcrun simctl terminate "$UDID" "$BUNDLE" > /dev/null 2>&1 || true
+xcrun simctl status_bar "$UDID" clear > /dev/null 2>&1 || true
+echo "[screenshot] saved $OUT"

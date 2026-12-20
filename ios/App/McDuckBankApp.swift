@@ -1,4 +1,5 @@
 import SwiftUI
+import BankCore
 import FirebaseCore
 import FirebaseAuth
 import FirebaseFirestore
@@ -6,14 +7,22 @@ import FirebaseFunctions
 
 @main
 struct McDuckBankApp: App {
+    @State private var session: Session
+    private let auth: FirebaseAuthClient
+    private let calls: FirebaseBankCalls
+
     init() {
         Self.configureFirebase(for: AppEnvironment.current)
+        let auth = FirebaseAuthClient()
+        let calls = FirebaseBankCalls()
+        self.auth = auth
+        self.calls = calls
+        _session = State(initialValue: Session(auth: auth, calls: calls))
     }
 
     var body: some Scene {
         WindowGroup {
-            PlaceholderView(environment: AppEnvironment.current)
-                .preferredColorScheme(.dark)
+            RootView(session: session, auth: auth, calls: calls)
         }
     }
 
@@ -46,22 +55,5 @@ struct McDuckBankApp: App {
             }
             FirebaseApp.configure(options: options)
         }
-    }
-}
-
-struct PlaceholderView: View {
-    let environment: AppEnvironment
-
-    var body: some View {
-        VStack(spacing: Theme.Spacing.gutterMd) {
-            Text("McDuck Bank")
-                .textStyle(Theme.Typography.headlineLg)
-                .foregroundStyle(Theme.gold)
-            Text(environment.displayName)
-                .textStyle(Theme.Typography.bodyLg)
-                .foregroundStyle(Theme.onSurfaceVariant)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.surface)
     }
 }

@@ -1,0 +1,47 @@
+import Foundation
+
+/// Wording helpers that screens share and tests can pin.
+public enum DisplayText {
+    private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    /// "2026-12-01" -> "Dec 1". Nil when the text is not a calendar date.
+    public static func shortDate(businessDate: String) -> String? {
+        let parts = businessDate.split(separator: "-")
+        guard parts.count == 3, parts[0].count == 4, let m = Int(parts[1]), let d = Int(parts[2]),
+              (1...12).contains(m), (1...31).contains(d) else { return nil }
+        return "\(months[m - 1]) \(d)"
+    }
+
+    /// "Sent today" or "Sent Dec 14", by the bank's Central-time calendar day.
+    public static func sentText(createdAt: Date, now: Date) -> String {
+        let day = CentralDate.string(from: createdAt)
+        if day == CentralDate.today(now: now) { return "Sent today" }
+        return "Sent " + (shortDate(businessDate: day) ?? day)
+    }
+
+    /// Up to two capital letters for a missing photo: "Robin Smith" -> "RS", "Robin" -> "R".
+    public static func initials(_ name: String) -> String {
+        let words = name.split(whereSeparator: { $0.isWhitespace || $0 == "@" || $0 == "." })
+        let letters = words.prefix(2).compactMap { $0.first }.map { String($0).uppercased() }
+        return letters.isEmpty ? "?" : letters.joined()
+    }
+
+    /// What VoiceOver reads for an amount: "20 dollars and 5 cents".
+    public static func spoken(_ cents: Cents) -> String {
+        let magnitude = cents.value.magnitude
+        let dollars = Int(magnitude / 100), rest = Int(magnitude % 100)
+        var parts: [String] = []
+        if dollars > 0 || rest == 0 { parts.append("\(grouped(dollars)) \(dollars == 1 ? "dollar" : "dollars")") }
+        if rest > 0 { parts.append("\(rest) \(rest == 1 ? "cent" : "cents")") }
+        return (cents.value < 0 ? "minus " : "") + parts.joined(separator: " and ")
+    }
+
+    private static func grouped(_ n: Int) -> String {
+        var out = ""
+        for (i, ch) in String(n).reversed().enumerated() {
+            if i > 0 && i % 3 == 0 { out.append(",") }
+            out.append(ch)
+        }
+        return String(out.reversed())
+    }
+}

@@ -19,6 +19,15 @@ public struct Identity: Equatable, Sendable {
     }
 }
 
+#if DEBUG
+extension Identity {
+    /// For SwiftUI previews and test doubles only: a real identity comes from `Session`.
+    public static func preview(uid: String, bankId: String = "bank-1", role: Role, displayName: String, email: String) -> Identity {
+        Identity(uid: uid, bankId: bankId, role: role, displayName: displayName, email: email)
+    }
+}
+#endif
+
 /// Thrown by an `AuthClient` when the person closes the Google sheet without choosing an account.
 public struct SignInCancelled: Error, Equatable, Sendable { public init() {} }
 
