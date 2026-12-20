@@ -4,24 +4,15 @@ import BankCore
 // Small account rows shared by Profile (member) and Settings (manager): the header card, one label/value row,
 // the rate, notifications and version rows, and Sign out. Each row is one accessibility element (label then value).
 
-/// A card holding rows with a hairline between them.
+/// A card holding rows with a hairline between them: the rows sit one point apart on a hairline-coloured ground, and each
+/// row paints the card colour (see `InfoRow`), so only supported SwiftUI is used.
 struct RowGroup<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(spacing: 0) { _VariadicView.Tree(DividedLayout()) { content } }
-            .card()
+        VStack(spacing: 1) { content }
+            .background(Theme.outlineVariant)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg))
-    }
-}
-
-private struct DividedLayout: _VariadicView_MultiViewRoot {
-    @ViewBuilder func body(children: _VariadicView.Children) -> some View {
-        let last = children.last?.id
-        ForEach(children) { child in
-            child
-            if child.id != last { Divider().overlay(Theme.outlineVariant) }
-        }
     }
 }
 
@@ -89,6 +80,7 @@ struct InfoRow<Value: View>: View {
         .padding(.vertical, Theme.Spacing.gutterMd)
         .frame(minHeight: 52)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surfaceContainer)
     }
 }
 

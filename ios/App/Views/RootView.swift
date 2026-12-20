@@ -72,7 +72,7 @@ struct RootView: View {
     }
 }
 
-/// The tabs. Home, Transactions, Profile, Requests and Customers are real so far; the other sections are placeholders that later tasks replace one by one.
+/// The tabs. Home, Transactions, Profile, Requests, Customers and Settings are real so far; the other sections are placeholders that later tasks replace one by one.
 struct SignedInView: View {
     let identity: Identity
     let photoURL: URL?
@@ -86,6 +86,8 @@ struct SignedInView: View {
     @State private var requests: RequestsModel?
     /// Managers only: the accounts (and who has requests waiting) for the Customers tab and its sheets.
     @State private var customers: CustomersModel?
+    /// Managers only: Settings (interest, registration, statements).
+    @State private var settings: SettingsModel?
     private let reads: BankReading
 
     init(identity: Identity, reads: BankReading, calls: BankCalling, session: SigningOut, photoURL: URL?, onSignOut: @escaping () -> Void) {
@@ -98,6 +100,7 @@ struct SignedInView: View {
         _transactions = State(initialValue: TransactionsModel(identity: identity, accountUid: identity.uid, reads: reads))
         _requests = State(initialValue: identity.role == .manager ? RequestsModel(identity: identity, reads: reads, calls: Self.requestCalls(calls)) : nil)
         _customers = State(initialValue: identity.role == .manager ? CustomersModel(identity: identity, reads: reads) : nil)
+        _settings = State(initialValue: identity.role == .manager ? SettingsModel(identity: identity, reads: reads, calls: calls) : nil)
         _profile = State(initialValue: ProfileModel(identity: identity, reads: reads, session: session,
                                                     notifications: PlaceholderNotificationStatus(), info: .current))
         var first = AppSection.home
@@ -129,7 +132,9 @@ struct SignedInView: View {
         }
         .tint(Theme.gold)
         .onAppear { home.start(); requests?.start(); customers?.start() }
-        .onDisappear { home.stop(); transactions.stop(); profile.stop(); requests?.stop(); customers?.stop() }
+        .onDisappear { home.stop(); transactions.stop(); profile.stop(); requests?.stop(); customers?.stop(); settings?.stop() }
+        // A refreshed identity (a changed name or email) must reach Profile and Settings while they are open.
+        .onChange(of: identity) { _, new in profile.updateIdentity(new) }
     }
 
     @ViewBuilder private func content(for section: AppSection) -> some View {
@@ -146,7 +151,8 @@ struct SignedInView: View {
             if let customers { CustomersView(model: customers, identity: identity, reads: reads, calls: calls) }
             else { PlaceholderSectionView(section: section) }
         case .settings:
-            PlaceholderSectionView(section: section, onSignOut: onSignOut)
+            if let settings { SettingsView(model: settings, profile: profile, photoURL: photoURL, onOpenRequests: { selection = .requests }) }
+            else { PlaceholderSectionView(section: section) }
         default:
             PlaceholderSectionView(section: section)
         }

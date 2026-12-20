@@ -53,7 +53,7 @@ public final class ProfileModel {
     public private(set) var notification: NotificationPermission = .notAsked
     public private(set) var isSigningOut = false
 
-    public let identity: Identity
+    public private(set) var identity: Identity
     public let info: AppInfo
     @ObservationIgnored private let reads: BankReading
     @ObservationIgnored private let session: SigningOut
@@ -68,6 +68,9 @@ public final class ProfileModel {
         self.identity = identity; self.reads = reads; self.session = session
         self.notifications = notifications; self.info = info; self.cleanup = cleanup
     }
+
+    /// The session refreshed the identity (name or email changed) while the screen is open.
+    public func updateIdentity(_ new: Identity) { identity = new }
 
     public var name: String { identity.displayName }
     public var email: String { identity.email }

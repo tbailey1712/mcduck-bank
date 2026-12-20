@@ -22,6 +22,7 @@ struct PrimaryButtonStyle: ButtonStyle {
 /// Grey secondary action (design: button-secondary).
 struct SecondaryButtonStyle: ButtonStyle {
     var tint: Color = Theme.onSurface
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -33,6 +34,8 @@ struct SecondaryButtonStyle: ButtonStyle {
             .frame(minHeight: 44)
             .background(configuration.isPressed ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh,
                         in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
+            // Disabled must look disabled: the label and the grey both fade, inside the style so it always shows.
+            .opacity(isEnabled ? 1 : 0.4)
             .animation(Theme.Motion.stateChange, value: configuration.isPressed)
     }
 }

@@ -155,6 +155,29 @@ final class ProfileModelTests: XCTestCase {
         XCTAssertEqual(AppInfo(version: "1.2", build: "", environmentName: "").environmentText, nil)
     }
 
+    func test_updateIdentity_changesNameAndEmailWhileOpen() {
+        let (m, _, _, _) = make()
+        m.updateIdentity(Identity(uid: "member-1", bankId: "bank-1", role: .member, displayName: "Robin R", email: "robin.r@example.com"))
+        XCTAssertEqual(m.name, "Robin R")
+        XCTAssertEqual(m.email, "robin.r@example.com")
+    }
+
+    func test_start_twice_startsOneListener() {
+        let (m, reads, _, _) = make()
+        m.start()
+        m.start()
+        XCTAssertEqual(reads.bankListeners.startedCount, 1)
+        XCTAssertEqual(reads.bankListeners.activeCount, 1)
+        m.stop()
+        XCTAssertEqual(reads.bankListeners.activeCount, 0)
+    }
+
+    func test_versionText_buildOnly() {
+        XCTAssertEqual(AppInfo(version: nil, build: "14", environmentName: nil).versionText, "build 14")
+        XCTAssertEqual(AppInfo(version: "", build: "14", environmentName: nil).versionText, "build 14")
+        XCTAssertEqual(AppInfo(version: "1.0", build: "14", environmentName: nil).versionText, "1.0 (14)")
+    }
+
     func test_bundleInfo_readsTheDictionary() {
         let info = AppInfo(infoDictionary: ["CFBundleShortVersionString": "3.1", "CFBundleVersion": "77"], environmentName: "Emulator")
         XCTAssertEqual(info.versionText, "3.1 (77)")

@@ -45,7 +45,6 @@ struct DecisionButtons: View {
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 .disabled(!model.canReject(id))
-                .opacity(model.canReject(id) ? 1 : 0.4)
                 .accessibilityLabel(canTryAgain && locked == .rejected ? "Try again: \(rejectLabel)" : rejectLabel)
                 Button(action: canTryAgain && locked == .approved ? onTryAgain : onApprove) {
                     label(canTryAgain && locked == .approved ? "Try again" : "Approve", progress: working && locked == .approved)

@@ -665,4 +665,115 @@ final class EmulatorTests: XCTestCase {
         let houseAfter = await account("manager-1")
         XCTAssertEqual(houseAfter?.balance, house.balance)
     }
+
+    // MARK: Settings (Task 13)
+
+    /// Polls a condition on the model (main actor) until it holds.
+    @MainActor
+    private func waitFor(_ what: String, timeout: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line,
+                         _ ok: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if ok() { return true }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTFail("Timed out waiting for \(what)", file: file, line: line)
+        return false
+    }
+
+    /// Settings as Pat, all four listeners loaded. The locale is fixed so the premium text does not depend on the simulator.
+    @MainActor
+    private func loadedSettings() async -> SettingsModel? {
+        let model = SettingsModel(identity: manager, reads: reads, calls: calls, locale: Locale(identifier: "en_US"))
+        model.start()
+        let ok = await waitFor("the settings listeners") {
+            if case .loaded = model.interest, case .loaded = model.accounts { return true } else { return false }
+        }
+        if !ok { model.stop(); return nil }
+        return model
+    }
+
+    /// Proposing the premium already in force is `noChange` on the real server. The server also supersedes the pending
+    /// rate change (it returns to the rate in force), so the seeded change is gone afterwards; the same premium it carried
+    /// (-1.89) is proposed again at the end on every path, which makes an identical pending change (new id, same figures)
+    /// that the other tests read. Nothing else is proposed.
+    @MainActor
+    func test_manager_settingsModel_noChange_thenTheSeededProposalIsRestored() async throws {
+        try await signIn("manager-1")
+        guard let model = await loadedSettings() else { return }
+        defer { model.stop() }
+        do {
+            XCTAssertEqual(model.rateBreakdown?.rateText, "2.00%")
+            XCTAssertEqual(model.rateBreakdown?.fedRateText, "4.14%")
+            XCTAssertEqual(model.rateBreakdown?.premiumText, "-2.14%")
+            XCTAssertEqual(model.premiumText, "-2.14", "the field starts as the premium in force")
+            _ = await waitFor("the seeded pending change") { model.pendingChange != nil }
+            XCTAssertEqual(model.pendingChangeText, "A change to 2.25% is waiting for approval in Requests.")
+            let outcome = await model.proposePremium()
+            XCTAssertEqual(outcome, .noChange)
+            XCTAssertEqual(model.premiumResultText, "Nothing to approve: the premium is already -2.14%. The change that was waiting for approval was cancelled.")
+            _ = await waitFor("the pending change to leave") { model.pendingChange == nil }
+        }
+        // Restore, whatever happened above.
+        model.premiumText = "-1.89"
+        let restored = await model.proposePremium()
+        if case .proposed = restored {} else { XCTFail("the seeded proposal could not be restored: \(String(describing: restored))") }
+        _ = await waitFor("the restored pending change") {
+            model.pendingChange?.proposedPercent == Decimal(string: "2.25") && model.pendingChange?.premiumPercent == Decimal(string: "-1.89")
+        }
+        XCTAssertEqual(model.pendingChangeText, "A change to 2.25% is waiting for approval in Requests.")
+    }
+
+    /// Registration opened and closed through the model; each change is seen through the bank listener. Restored to closed
+    /// on every path (another test needs it closed).
+    @MainActor
+    func test_manager_settingsModel_registrationOpensThenClosesAgain() async throws {
+        try await signIn("manager-1")
+        guard let model = await loadedSettings() else { return }
+        defer { model.stop() }
+        XCTAssertEqual(model.registrationOpen, false, "seeded closed")
+        await model.setRegistration(true)
+        _ = await waitFor("the listener to show registration open") { model.registrationOpen == true }
+        XCTAssertNil(model.registrationFailure)
+        XCTAssertEqual(model.rateBreakdown?.premiumText, "-2.14%", "only allowNewUsers was sent: the premium did not move")
+        await model.setRegistration(false)
+        _ = await waitFor("the listener to show registration closed") { model.registrationOpen == false }
+        // Restore on every path.
+        if model.registrationOpen == true {
+            await model.setRegistration(false)
+            _ = await waitFor("registration closed again") { model.registrationOpen == false }
+        }
+        XCTAssertEqual(model.registrationOpen, false)
+    }
+
+    /// Statements for a past month. The emulator sends no email (functions/lib/wiring.js: `lazyEmailSender` returns a function
+    /// that only logs "Email skipped: running in the emulator" when `FUNCTIONS_EMULATOR` is set), so nothing leaves the machine;
+    /// the accounts that have an address count as sent. Every account is accounted for, and the same key again is a replay.
+    @MainActor
+    func test_manager_settingsModel_statements_everyAccountAccountedFor_replayWithSameKeyIsRefused() async throws {
+        try await signIn("manager-1")
+        guard let model = await loadedSettings() else { return }
+        defer { model.stop() }
+        guard case .loaded(let accounts) = model.accounts else { return XCTFail("accounts") }
+        let month = model.selectedMonth
+        XCTAssertEqual(month, StatementMonth.current(now: Date()).previous)
+        await model.sendStatements()
+        let result = try XCTUnwrap(model.statementsResult, "failure: \(String(describing: model.statementsFailureText))")
+        XCTAssertFalse(result.alreadyRequested)
+        XCTAssertEqual(result.sent + result.skipped + result.failed.count, accounts.count, "every account is sent, skipped or failed")
+        XCTAssertEqual(Set(result.sentUids + result.skippedUids + result.failed.map(\.uid)), Set(accounts.map(\.id)))
+        XCTAssertEqual(model.statementLines.count, accounts.count)
+        XCTAssertFalse(model.statementLines.contains { $0.name == SettingsModel.unknownAccountName })
+
+        // The same key again (through the adapter, which the model does not re-use after success): a replay that sends nothing.
+        let key = OperationKey.new()
+        let first = try await calls.sendStatements(key: key, uid: nil, year: month.year, month: month.month)
+        XCTAssertFalse(first.alreadyRequested)
+        XCTAssertEqual(first.sent + first.skipped + first.failed.count, accounts.count)
+        let replay = try await calls.sendStatements(key: key, uid: nil, year: month.year, month: month.month)
+        XCTAssertTrue(replay.alreadyRequested)
+        XCTAssertEqual(replay.sent, 0)
+        XCTAssertEqual(replay.year, month.year)
+        XCTAssertEqual(replay.month, month.month)
+    }
 }
