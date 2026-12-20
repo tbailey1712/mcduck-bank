@@ -271,3 +271,52 @@ final class FakeBankCalling: BankCalling, @unchecked Sendable {
         try result(.setupAdmin(key: key, uid: uid), .setupAdmin, default: ())
     }
 }
+
+// FakeAuth: an AuthClient for Session tests.
+//   let auth = FakeAuth(uid: nil)              // uid is what `currentUid` reports
+//   auth.claims = .success((bankId: "bank-1", role: "member", displayName: "Robin", email: "robin@example.com"))
+//   auth.signInResult = .failure(SignInCancelled())
+//   auth.refreshHook = { ... }                // runs inside refreshClaims, before it returns
+//   auth.events                                // "signIn", "refresh", "signOut" in order
+final class FakeAuth: AuthClient, @unchecked Sendable {
+    typealias Claims = (bankId: String?, role: String?, displayName: String, email: String)
+    private let lock = NSLock()
+    private var _uid: String?
+    private var _events: [String] = []
+    private var _claims: Result<Claims, Error> = .success((bankId: "bank-1", role: "member", displayName: "Robin", email: "robin@example.com"))
+    private var _signInResult: Result<Void, Error> = .success(())
+    private var _signOutResult: Result<Void, Error> = .success(())
+    private var _refreshHook: (() -> Void)?
+
+    init(uid: String? = nil) { _uid = uid }
+
+    var currentUid: String? { lock.withLock { _uid } }
+    var events: [String] { lock.withLock { _events } }
+    var claims: Result<Claims, Error> {
+        get { lock.withLock { _claims } } set { lock.withLock { _claims = newValue } }
+    }
+    var signInResult: Result<Void, Error> {
+        get { lock.withLock { _signInResult } } set { lock.withLock { _signInResult = newValue } }
+    }
+    var signOutResult: Result<Void, Error> {
+        get { lock.withLock { _signOutResult } } set { lock.withLock { _signOutResult = newValue } }
+    }
+    var refreshHook: (() -> Void)? {
+        get { lock.withLock { _refreshHook } } set { lock.withLock { _refreshHook = newValue } }
+    }
+
+    func signInWithGoogle() async throws {
+        lock.withLock { _events.append("signIn") }
+        try signInResult.get()
+        lock.withLock { _uid = "member-1" }
+    }
+    func refreshClaims() async throws -> (bankId: String?, role: String?, displayName: String, email: String) {
+        lock.withLock { _events.append("refresh") }
+        refreshHook?()
+        return try claims.get()
+    }
+    func signOut() throws {
+        lock.withLock { _events.append("signOut"); _uid = nil }
+        try signOutResult.get()
+    }
+}
