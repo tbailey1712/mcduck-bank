@@ -6,6 +6,8 @@ struct HomeView: View {
     let model: HomeModel
     var photoURL: URL?
     var onSeeAll: () -> Void = {}
+    /// Set when a manager is looking at a customer: "Add transaction" takes the place of "Request withdrawal".
+    var onAddTransaction: (() -> Void)?
     @State private var requestModel: RequestWithdrawalModel?
 
     var body: some View {
@@ -68,13 +70,13 @@ struct HomeView: View {
                 balanceSkeleton
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Loading your account")
+            .accessibilityLabel(model.isOwner ? "Loading your account" : "Loading the account")
         case .failed(let error):
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
                 Text(model.identity.displayName)
                     .textStyle(Theme.Typography.headlineLgMobile)
                     .foregroundStyle(Theme.onSurface)
-                ErrorStateView(title: "Couldn't load your account",
+                ErrorStateView(title: model.isOwner ? "Couldn't load your account" : "Couldn't load this account",
                                message: ErrorStateView.message(for: error, offlineSuffix: " Your balance is safe."),
                                retry: model.retry)
             }
@@ -122,9 +124,14 @@ struct HomeView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
             }
-            Button("Request withdrawal") { requestModel = model.makeRequestWithdrawalModel() }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(!model.canRequestWithdrawal)
+            if let onAddTransaction {
+                Button("Add transaction", action: onAddTransaction)
+                    .buttonStyle(PrimaryButtonStyle())
+            } else if model.isOwner {
+                Button("Request withdrawal") { requestModel = model.makeRequestWithdrawalModel() }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(!model.canRequestWithdrawal)
+            }
         }
         .padding(Theme.Spacing.gutterXl)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -180,8 +187,13 @@ struct HomeView: View {
                             errorTitle: "Couldn't load recent activity", retry: model.retry,
                             loading: { SkeletonRows(rows: 3) },
                             empty: {
-                                EmptyStateView(symbol: "wallet.bifold", title: "Your account is ready",
-                                               message: "Deposits, withdrawals, and monthly interest will appear here once your banker adds your first deposit.")
+                                if onAddTransaction != nil {
+                                    EmptyStateView(symbol: "wallet.bifold", title: "No activity yet",
+                                                   message: "Deposits, withdrawals, and monthly interest will appear here once an entry is added.")
+                                } else {
+                                    EmptyStateView(symbol: "wallet.bifold", title: "Your account is ready",
+                                                   message: "Deposits, withdrawals, and monthly interest will appear here once your banker adds your first deposit.")
+                                }
                             }) { rows in
                 VStack(spacing: 0) {
                     ForEach(rows, id: \.id) { row in

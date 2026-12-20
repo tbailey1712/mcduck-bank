@@ -58,12 +58,12 @@ run test-mac     test  -destination "platform=macOS"
 # (when ios/scripts/with-emulators.sh has the emulators up; otherwise they skip too).
 echo "[test-mac] note: EmulatorTests skip on Mac by design (no keychain without a signing team); they run in test-iphone."
 run test-iphone  test  -destination "$IPHONE" CODE_SIGNING_ALLOWED=YES
-# Under with-emulators.sh (TEST_RUNNER_REQUIRE_EMULATORS=1) the fifteen emulator tests must have run, none skipped.
+# Under with-emulators.sh (TEST_RUNNER_REQUIRE_EMULATORS=1) the nineteen emulator tests must have run, none skipped.
 if [ "${TEST_RUNNER_REQUIRE_EMULATORS:-}" = "1" ]; then
   ran=$(grep -cE "Test Case '-\[McDuckBankAppTests\.EmulatorTests [A-Za-z0-9_]+\]' passed" build/logs/test-iphone.log || true)
   skipped=$(grep -cE "Test Case '-\[McDuckBankAppTests\.EmulatorTests [A-Za-z0-9_]+\]' skipped" build/logs/test-iphone.log || true)
-  if [ "$ran" -ne 15 ] || [ "$skipped" -ne 0 ]; then
-    echo "[test-iphone] FAILED: expected the 15 EmulatorTests to pass with none skipped (passed=$ran skipped=$skipped)" >&2
+  if [ "$ran" -ne 19 ] || [ "$skipped" -ne 0 ]; then
+    echo "[test-iphone] FAILED: expected the 19 EmulatorTests to pass with none skipped (passed=$ran skipped=$skipped)" >&2
     exit 1
   fi
   echo "[test-iphone] EmulatorTests: $ran passed, $skipped skipped"

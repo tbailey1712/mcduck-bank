@@ -130,7 +130,7 @@ final class EmulatorTests: XCTestCase {
         return nil
     }
 
-    // MARK: the fifteen emulator tests
+    // MARK: the first emulator tests
 
     func test_memberSignsInAndReadsOwnAccount() async throws {
         let claims = try await signIn("member-1")
@@ -463,5 +463,193 @@ final class EmulatorTests: XCTestCase {
             let result = await waitUntil(rejected) { if case .loaded(let r) = $0 { return r.contains { $0.id == id } } else { return false } }
             if case .loaded(let rows) = result { XCTAssertEqual(rows.first { $0.id == id }?.reason, "Not this time", "trimmed note") }
         }
+    }
+
+    // MARK: manager Add transaction and Reverse (the models with the real adapters)
+
+    private let us = Locale(identifier: "en_US")
+
+    @MainActor
+    private func managerAccounts() async -> [Account] {
+        let box = watch { self.reads.accounts(onChange: $0) }
+        let result = await waitUntil(box) { if case .loaded = $0 { return true } else { return false } }
+        if case .loaded(let all) = result { return all }
+        return []
+    }
+
+    private func newestRows(_ uid: String) async throws -> [LedgerRow] {
+        try await reads.rowsPage(uid: uid, after: nil, limit: 100).rows
+    }
+
+    /// Reverses whatever the test posted that is still standing, so a failing assertion (or a throw) cannot leave
+    /// member-2's balance changed. A refusal (already reversed, or never posted) is fine here.
+    private func cleanUp(transfers: [String]) async {
+        for t in transfers { _ = try? await calls.reverseTransaction(key: .new(), transferId: t, reason: "Test cleanup") }
+    }
+
+    /// Posts a deposit of `amount` into member-2 through the Add transaction model and returns the row it made.
+    @MainActor
+    private func depositIntoSam(_ amount: String, description: String, date: String? = nil) async throws -> (model: AddTransactionModel, row: LedgerRow?) {
+        let everyone = await managerAccounts()
+        let model = AddTransactionModel(accounts: everyone, uid: "member-2", houseUid: "manager-1", calls: calls, locale: us)
+        model.amountText = amount
+        model.description = description
+        if let date { model.businessDate = date }
+        model.review()
+        XCTAssertEqual(model.step, .confirm)
+        await model.send()
+        let rows = try await newestRows("member-2")
+        return (model, rows.first { $0.description == description })
+    }
+
+    /// A deposit of its own distinctive amount (12.34) dated today: the balance rises by exactly that and one new row appears
+    /// with today's Central business date.
+    @MainActor
+    func test_manager_addTransactionModel_depositsIntoMember2_dated_today() async throws {
+        try await signIn("manager-1")
+        let beforeAccount = await account("member-2")
+        let before = try XCTUnwrap(beforeAccount)
+        let rowsBefore = try await newestRows("member-2")
+        var posted: [String] = []
+        do {
+            let (model, row) = try await depositIntoSam("12.34", description: "Task 12 deposit today")
+            if let t = row?.transferId { posted.append(t) }
+            XCTAssertEqual(model.step, .sent)
+            XCTAssertEqual(model.sentBalanceAfter, Cents(value: before.balance.value + 1_234))
+            XCTAssertEqual(model.successSentence, "Deposited $12.34 into Sam's account.")
+            let after = await account("member-2") { $0.balance.value == before.balance.value + 1_234 }
+            XCTAssertEqual(after?.balance, Cents(value: before.balance.value + 1_234), "the balance rose by exactly the amount")
+            XCTAssertEqual(after?.held, before.held)
+            let rowsAfter = try await newestRows("member-2")
+            XCTAssertEqual(rowsAfter.count, rowsBefore.count + 1, "exactly one new ledger row")
+            XCTAssertEqual(row?.amount, Cents(value: 1_234))
+            XCTAssertEqual(row?.direction, .credit)
+            XCTAssertEqual(row?.type, .deposit)
+            XCTAssertEqual(row?.businessDate, CentralDate.today(now: Date()))
+            XCTAssertEqual(row?.balanceAfter, Cents(value: before.balance.value + 1_234))
+        } catch {
+            await cleanUp(transfers: posted)
+            throw error
+        }
+        await cleanUp(transfers: posted)
+    }
+
+    /// A back-dated deposit lands under the date that was chosen, not today's.
+    @MainActor
+    func test_manager_addTransactionModel_backDatedDeposit_landsUnderThatBusinessDate() async throws {
+        try await signIn("manager-1")
+        let beforeAccount = await account("member-2")
+        let before = try XCTUnwrap(beforeAccount)
+        var posted: [String] = []
+        do {
+            let (model, row) = try await depositIntoSam("23.45", description: "Task 12 deposit back-dated", date: "2026-11-15")
+            if let t = row?.transferId { posted.append(t) }
+            XCTAssertEqual(model.step, .sent)
+            XCTAssertEqual(row?.businessDate, "2026-11-15")
+            XCTAssertNotEqual(row?.businessDate, CentralDate.today(now: Date()))
+            XCTAssertEqual(row?.amount, Cents(value: 2_345))
+            let after = await account("member-2") { $0.balance.value == before.balance.value + 2_345 }
+            XCTAssertEqual(after?.balance, Cents(value: before.balance.value + 2_345))
+            // A future date never reaches the server: the model blocks it.
+            let everyone = await managerAccounts()
+            let blocked = AddTransactionModel(accounts: everyone, uid: "member-2", calls: calls, locale: us)
+            blocked.amountText = "1.00"
+            blocked.businessDate = "2999-01-01"
+            XCTAssertFalse(blocked.canReview)
+        } catch {
+            await cleanUp(transfers: posted)
+            throw error
+        }
+        await cleanUp(transfers: posted)
+    }
+
+    /// Reverses its own 34.56 deposit with a reason: the balance returns, the original row shows reversed, a reversal row
+    /// carries the reason; a second attempt (from a stale copy of the row) is refused with the server's words.
+    @MainActor
+    func test_manager_reverseModel_reversesDeposit_thenASecondAttemptIsRefused() async throws {
+        try await signIn("manager-1")
+        let beforeAccount = await account("member-2")
+        let before = try XCTUnwrap(beforeAccount)
+        var posted: [String] = []
+        do {
+            let (_, original) = try await depositIntoSam("34.56", description: "Task 12 deposit to reverse")
+            let row = try XCTUnwrap(original)
+            posted.append(row.transferId)
+            _ = await account("member-2") { $0.balance.value == before.balance.value + 3_456 }
+
+            let everyone = await managerAccounts()
+            let reverse = ReverseModel(row: row, calls: calls, accounts: everyone, houseUid: "manager-1")
+            XCTAssertFalse(reverse.canSend, "no reason yet")
+            reverse.reason = "  Entered by mistake \n"
+            XCTAssertTrue(reverse.canSend)
+            let negative = await reverse.send()
+            XCTAssertEqual(reverse.state, .sent)
+            XCTAssertEqual(negative, [], "member-2 is not below zero")
+            XCTAssertEqual(reverse.negativeNotes, [])
+            let back = await account("member-2") { $0.balance == before.balance }
+            XCTAssertEqual(back?.balance, before.balance, "the balance returned")
+
+            let rows = try await newestRows("member-2")
+            let originalNow = rows.first { $0.id == row.id }
+            XCTAssertNotNil(originalNow?.reversedBy, "the original row shows as reversed")
+            let reversal = rows.first { $0.reverses == row.id }
+            XCTAssertEqual(reversal?.type, .reversal)
+            XCTAssertEqual(reversal?.description, "Entered by mistake", "the reason, trimmed")
+            XCTAssertEqual(reversal?.id, originalNow?.reversedBy)
+            XCTAssertEqual(reversal?.direction, .debit)
+            XCTAssertEqual(reversal?.amount, Cents(value: 3_456))
+            XCTAssertFalse(ReverseModel.isReversible(try XCTUnwrap(originalNow)))
+            XCTAssertFalse(ReverseModel.isReversible(try XCTUnwrap(reversal)))
+
+            let second = ReverseModel(row: row, calls: calls, accounts: everyone, houseUid: "manager-1")   // stale copy
+            second.reason = "Again"
+            XCTAssertTrue(second.canSend, "the stale row still looks reversible")
+            let none = await second.send()
+            XCTAssertEqual(none, [])
+            XCTAssertEqual(second.failureMessage, "This entry has already been reversed.")
+            XCTAssertFalse(second.needsDismissWarning, "a definite refusal")
+            let still = await account("member-2")
+            XCTAssertEqual(still?.balance, before.balance, "nothing moved")
+            let reversalRows = try await newestRows("member-2").filter { $0.reverses == row.id }
+            XCTAssertEqual(reversalRows.count, 1, "still one reversal")
+        } catch {
+            await cleanUp(transfers: posted)
+            throw error
+        }
+        await cleanUp(transfers: posted)
+    }
+
+    /// A withdrawal far above what member-2 has is not blocked by the form; the server refuses it in its own words and
+    /// nothing changes anywhere.
+    @MainActor
+    func test_manager_addTransactionModel_withdrawalAboveAvailable_isRefusedByTheServer_nothingChanges() async throws {
+        try await signIn("manager-1")
+        let beforeAccount = await account("member-2")
+        let before = try XCTUnwrap(beforeAccount)
+        let houseAccount = await account("manager-1")
+        let house = try XCTUnwrap(houseAccount)
+        let rowsBefore = try await newestRows("member-2")
+        let houseRowsBefore = try await newestRows("manager-1")
+        let everyone = await managerAccounts()
+        let model = AddTransactionModel(accounts: everyone, uid: "member-2", houseUid: "manager-1", calls: calls, locale: us)
+        model.type = .withdrawal
+        model.amountText = "99999.00"
+        model.description = "Task 12 too much"
+        XCTAssertNotNil(model.advisory, "the form only says it may be refused")
+        XCTAssertTrue(model.canReview)
+        model.review()
+        await model.send()
+        XCTAssertEqual(model.step, .failed(.refused("Not enough available balance.")))
+        XCTAssertEqual(model.failureMessage, "Not enough available balance.")
+        XCTAssertFalse(model.needsDismissWarning)
+        let after = await account("member-2")
+        XCTAssertEqual(after?.balance, before.balance)
+        XCTAssertEqual(after?.held, before.held)
+        let rowsAfter = try await newestRows("member-2")
+        let houseRowsAfter = try await newestRows("manager-1")
+        XCTAssertEqual(rowsAfter.count, rowsBefore.count, "no row was added")
+        XCTAssertEqual(houseRowsAfter.count, houseRowsBefore.count, "the house account saw nothing")
+        let houseAfter = await account("manager-1")
+        XCTAssertEqual(houseAfter?.balance, house.balance)
     }
 }

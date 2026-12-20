@@ -4,6 +4,8 @@ import BankCore
 /// Full history, grouped by month, paged (design: member_transactions_*). Tapping a row opens the entry in a sheet.
 struct TransactionsView: View {
     let model: TransactionsModel
+    /// Set for a manager: entries that can be reversed get a "Reverse" action in their detail.
+    var reverse: ReverseSupport?
     @State private var selected: LedgerRow?
     @State private var sentinelVisible = false
     @State private var isRefreshing = false
@@ -50,8 +52,11 @@ struct TransactionsView: View {
                                     errorTitle: "Couldn't load transactions", retry: model.retry,
                                     loading: { SkeletonRows(rows: 3) },
                                     empty: {
+                                        // A manager looking at someone else's account must not be told "your".
                                         EmptyStateView(symbol: "list.bullet.rectangle.portrait", title: "No transactions yet",
-                                                       message: "Your deposits, withdrawals, and monthly interest will appear here.")
+                                                       message: model.identity.uid == model.accountUid
+                                                           ? "Your deposits, withdrawals, and monthly interest will appear here."
+                                                           : "Deposits, withdrawals, and monthly interest will appear here.")
                                     }) { sections in
                         // Lazy: a row's onAppear means it scrolled into view, so only the first page loads until then.
                         LazyVStack(alignment: .leading, spacing: Theme.Spacing.section) {
@@ -74,7 +79,9 @@ struct TransactionsView: View {
             .onAppear { model.start() }
             .refreshable { await model.refresh() }
             .sheet(item: $selected) { row in
-                EntryDetailView(detail: model.detail(for: row), onClose: { selected = nil })
+                EntryDetailView(detail: model.detail(for: row), onClose: { selected = nil },
+                                reverse: model.canReverse(row) ? reverse : nil,
+                                onReversed: { selected = nil })
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
                     .presentationBackground(Theme.surfaceContainer)

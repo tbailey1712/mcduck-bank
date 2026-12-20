@@ -6,6 +6,13 @@ import BankCore
 struct EntryDetailView: View {
     let detail: EntryDetail
     let onClose: () -> Void
+    /// Managers only, and only for an entry that can still be reversed.
+    var reverse: ReverseSupport?
+    /// Called after the entry was reversed and the Reverse sheet closed.
+    var onReversed: () -> Void = {}
+    @State private var reversing: ReverseModel?
+    /// The model of the Reverse sheet that was last opened, to see after it closes whether the entry was reversed.
+    @State private var lastReversal: ReverseModel?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var amountColor: Color {
@@ -51,12 +58,43 @@ struct EntryDetailView: View {
                 .frame(maxWidth: .infinity)
                 .background(Theme.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg))
+                if let reverse {
+                    Button(role: .destructive) { open(reverse) } label: { Text("Reverse") }
+                        .buttonStyle(SecondaryButtonStyle(tint: Theme.softRed))
+                        .accessibilityHint("Undoes this entry. You will be asked for a reason.")
+                }
             }
             .padding(Theme.Spacing.gutterXl)
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
         }
         .background(Theme.surfaceContainer)
+        .sheet(item: $reversing, onDismiss: {
+            // After a success (Done, or a swipe once it is over) the history reloads and this stale detail closes;
+            // anything else leaves the entry as it was.
+            let reversed = lastReversal?.state == .sent
+            lastReversal = nil
+            if reversed { reverse?.onReversed(); onReversed() }
+        }) { model in
+            ReverseView(model: model)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Theme.surfaceContainer)
+                .presentationCornerRadius(Theme.Radius.xl)
+        }
+        #if DEBUG
+        .onAppear {   // `-openReverseSheet` (screenshots only)
+            if ProcessInfo.processInfo.arguments.contains("-openReverseSheet"), let reverse {
+                Task { try? await Task.sleep(nanoseconds: 500_000_000); if reversing == nil { open(reverse) } }
+            }
+        }
+        #endif
+    }
+
+    private func open(_ support: ReverseSupport) {
+        let model = support.makeModel(detail.row)
+        lastReversal = model
+        reversing = model
     }
 
     private var divider: some View { Divider().overlay(Theme.outlineVariant) }

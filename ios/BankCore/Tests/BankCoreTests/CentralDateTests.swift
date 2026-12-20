@@ -43,4 +43,14 @@ final class CentralDateTests: XCTestCase {
         XCTAssertEqual(CentralDate.string(from: f.date(from: "2026-11-01T05:00:00Z")!), "2026-11-01")
         XCTAssertFalse(CentralDate.isValidBusinessDate("2026-12-20x", now: now))
     }
+
+    func testDateFromString_isNoonCentral_andRoundTrips() {
+        let d = CentralDate.date(from: "2026-12-20")
+        XCTAssertNotNil(d)
+        XCTAssertEqual(d.map(CentralDate.string(from:)), "2026-12-20")
+        XCTAssertEqual(d, ISO8601DateFormatter().date(from: "2026-12-20T18:00:00Z"), "noon in Chicago (UTC-6 in winter)")
+        XCTAssertEqual(CentralDate.date(from: "2026-07-04").map(CentralDate.string(from:)), "2026-07-04")
+        XCTAssertNil(CentralDate.date(from: "2026-02-30"))
+        XCTAssertNil(CentralDate.date(from: "tomorrow"))
+    }
 }

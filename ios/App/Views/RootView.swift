@@ -72,7 +72,7 @@ struct RootView: View {
     }
 }
 
-/// The tabs. Home, Transactions, Profile and Requests are real so far; the other sections are placeholders that later tasks replace one by one.
+/// The tabs. Home, Transactions, Profile, Requests and Customers are real so far; the other sections are placeholders that later tasks replace one by one.
 struct SignedInView: View {
     let identity: Identity
     let photoURL: URL?
@@ -84,15 +84,20 @@ struct SignedInView: View {
     @State private var transactions: TransactionsModel
     /// Managers only: the queue's listeners also feed the tab's badge, so it runs while any tab is showing.
     @State private var requests: RequestsModel?
+    /// Managers only: the accounts (and who has requests waiting) for the Customers tab and its sheets.
+    @State private var customers: CustomersModel?
+    private let reads: BankReading
 
     init(identity: Identity, reads: BankReading, calls: BankCalling, session: SigningOut, photoURL: URL?, onSignOut: @escaping () -> Void) {
         self.identity = identity
         self.calls = calls
         self.photoURL = photoURL
         self.onSignOut = onSignOut
+        self.reads = reads
         _home = State(initialValue: HomeModel(identity: identity, accountUid: identity.uid, reads: reads, calls: calls))
         _transactions = State(initialValue: TransactionsModel(identity: identity, accountUid: identity.uid, reads: reads))
         _requests = State(initialValue: identity.role == .manager ? RequestsModel(identity: identity, reads: reads, calls: calls) : nil)
+        _customers = State(initialValue: identity.role == .manager ? CustomersModel(identity: identity, reads: reads) : nil)
         _profile = State(initialValue: ProfileModel(identity: identity, reads: reads, session: session,
                                                     notifications: PlaceholderNotificationStatus(), info: .current))
         var first = AppSection.home
@@ -115,8 +120,8 @@ struct SignedInView: View {
             }
         }
         .tint(Theme.gold)
-        .onAppear { home.start(); requests?.start() }
-        .onDisappear { home.stop(); transactions.stop(); profile.stop(); requests?.stop() }
+        .onAppear { home.start(); requests?.start(); customers?.start() }
+        .onDisappear { home.stop(); transactions.stop(); profile.stop(); requests?.stop(); customers?.stop() }
     }
 
     @ViewBuilder private func content(for section: AppSection) -> some View {
@@ -129,6 +134,9 @@ struct SignedInView: View {
             ProfileView(model: profile, photoURL: photoURL)
         case .requests:
             if let requests { RequestsView(model: requests) } else { PlaceholderSectionView(section: section) }
+        case .customers:
+            if let customers { CustomersView(model: customers, identity: identity, reads: reads, calls: calls) }
+            else { PlaceholderSectionView(section: section) }
         case .settings:
             PlaceholderSectionView(section: section, onSignOut: onSignOut)
         default:

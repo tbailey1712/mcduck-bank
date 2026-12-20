@@ -30,6 +30,16 @@ public enum CentralDate {
         return s <= today(now: now)
     }
 
+    /// Noon on that Central calendar day (so no zone change can move it to another day); nil if it is not a real date.
+    public static func date(from s: String) -> Date? {
+        let scalars = Array(s.unicodeScalars)
+        guard scalars.count == 10, scalars[4] == "-", scalars[7] == "-",
+              let y = Int(s.prefix(4)), let m = Int(s.dropFirst(5).prefix(2)), let d = Int(s.suffix(2)), y >= 1 else { return nil }
+        let cal = calendar
+        guard let date = cal.date(from: DateComponents(year: y, month: m, day: d, hour: 12)) else { return nil }
+        return string(from: date) == s ? date : nil
+    }
+
     private static func pad(_ n: Int, _ width: Int) -> String {
         let s = String(n)
         return String(repeating: "0", count: max(0, width - s.count)) + s

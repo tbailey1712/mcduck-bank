@@ -213,7 +213,7 @@ struct RejectNoteSheet: View {
 }
 
 /// Soft red action (design: the reverse sheet's button).
-private struct DestructiveButtonStyle: ButtonStyle {
+struct DestructiveButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {

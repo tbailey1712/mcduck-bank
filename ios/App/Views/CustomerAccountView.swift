@@ -1,0 +1,79 @@
+import SwiftUI
+import BankCore
+
+/// One customer's account, for the manager (design: manager_customers_detail_mobile). The same Home summary and history a
+/// member sees, read for that customer's uid, with "Add transaction" in place of "Request withdrawal" (a manager cannot
+/// request or cancel for someone else), and "Reverse" in an entry's detail.
+struct CustomerAccountView: View {
+    let uid: String
+    let identity: Identity
+    let customers: CustomersModel
+    let calls: BankCalling
+    @State private var home: HomeModel
+    @State private var transactions: TransactionsModel
+    @State private var adding: AddTransactionModel?
+    @State private var showHistory = false
+
+    init(uid: String, identity: Identity, reads: BankReading, calls: BankCalling, customers: CustomersModel) {
+        self.uid = uid
+        self.identity = identity
+        self.calls = calls
+        self.customers = customers
+        let models = CustomerAccount.models(identity: identity, uid: uid, reads: reads, calls: calls)
+        _home = State(initialValue: models.home)
+        _transactions = State(initialValue: models.transactions)
+    }
+
+    private var title: String {
+        customers.accounts.first { $0.id == uid }.map { $0.displayName.isEmpty ? $0.email : $0.displayName } ?? "Account"
+    }
+
+    var body: some View {
+        HomeView(model: home, photoURL: nil, onSeeAll: { showHistory = true }, onAddTransaction: openAdd)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .navigationTitle(title)
+            .navigationDestination(isPresented: $showHistory) {
+                TransactionsView(model: transactions, reverse: ReverseSupport(
+                    makeModel: { row in ReverseModel(row: row, calls: calls, accounts: customers.accounts, houseUid: customers.houseUid) },
+                    onReversed: { Task { await transactions.refresh() } }))
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+                    .navigationTitle(title)
+            }
+            .sheet(item: $adding, onDismiss: { Task { await transactions.refresh() } }) { model in
+                AddTransactionView(model: model)
+            }
+            .onAppear {
+                home.start()
+                #if DEBUG
+                debugOpen()
+                #endif
+            }
+            .onDisappear { if !showHistory { home.stop(); transactions.stop() } }
+    }
+
+    private func openAdd() {
+        guard !customers.accounts.isEmpty else { return }
+        adding = AddTransactionModel(accounts: customers.accounts, uid: uid, houseUid: customers.houseUid, calls: calls)
+    }
+
+    #if DEBUG
+    /// Screenshots only: `-openAddTransaction` opens the Add transaction sheet for this customer; `-openHistory` pushes the history.
+    private func debugOpen() {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-openHistory") { showHistory = true }
+        if args.contains("-openAddTransaction") {
+            Task { try? await Task.sleep(nanoseconds: 800_000_000); if adding == nil { openAdd() } }
+        }
+    }
+    #endif
+}
+
+/// What the history screen needs to offer "Reverse" on an entry's detail (managers only; nil for everyone else).
+struct ReverseSupport {
+    let makeModel: (LedgerRow) -> ReverseModel
+    let onReversed: () -> Void
+}
