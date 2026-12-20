@@ -12,7 +12,7 @@ import BankCore
 ///
 /// Seed (server/functions/test/e2e/seed-app.js): manager-1 (Pat, house account, balance 0), member-1 (Robin,
 /// balance 100000, one pending request of 2000 "Birthday gift", rows Opening deposit / Interest / Allowance),
-/// member-2 (Sam, balance 5000), rate 2.00, premium -2.14, benchmark 4.14, registration closed, one pending
+/// member-2 (Sam, balance 5000), member-3 (Jo, 70 ledger rows: 69 back-dated entries and one reversal), rate 2.00, premium -2.14, benchmark 4.14, registration closed, one pending
 /// rate change to 2.25. Tests that change data use their own amounts and keys and assert on deltas, and
 /// leave member-1 exactly as seeded.
 final class EmulatorTests: XCTestCase {
@@ -130,7 +130,7 @@ final class EmulatorTests: XCTestCase {
         return nil
     }
 
-    // MARK: the ten emulator tests
+    // MARK: the eleven emulator tests
 
     func test_memberSignsInAndReadsOwnAccount() async throws {
         let claims = try await signIn("member-1")
@@ -245,6 +245,27 @@ final class EmulatorTests: XCTestCase {
         let page2 = try await reads.rowsPage(uid: "member-1", after: cursor, limit: 2)
         XCTAssertEqual(page2.rows.map(\.description), ["Opening deposit"])
         XCTAssertNil(page2.next)
+    }
+
+    func test_member3_pagesThroughWholeHistory() async throws {
+        try await signIn("member-3")
+        var cursor: LedgerCursor?
+        var ids: [String] = []
+        var sizes: [Int] = []
+        var timestamps: [Date] = []
+        repeat {
+            let page = try await reads.rowsPage(uid: "member-3", after: cursor, limit: 30)
+            XCTAssertEqual(page.skipped, 0)
+            sizes.append(page.rows.count)
+            ids += page.rows.map(\.id)
+            timestamps += page.rows.map(\.timestamp)
+            cursor = page.next
+        } while cursor != nil && sizes.count < 10
+        XCTAssertNil(cursor, "the last page has no cursor")
+        XCTAssertEqual(sizes, [30, 30, 10])
+        XCTAssertEqual(ids.count, 70, "the seed makes 69 entries and one reversal for member-3")
+        XCTAssertEqual(Set(ids).count, ids.count, "no row appears on two pages")
+        XCTAssertEqual(timestamps, timestamps.sorted(by: >), "newest first across pages")
     }
 
     func test_rowsByTransferId() async throws {

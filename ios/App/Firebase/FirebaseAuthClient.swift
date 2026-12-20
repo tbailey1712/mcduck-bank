@@ -84,12 +84,12 @@ final class FirebaseAuthClient: AuthClient, @unchecked Sendable {
 
     /// The fake Google identity for a test user. Emulator only.
     /// The emulator's Google sign-in accepts an unsigned JSON "ID token": its `sub` picks the user. The seed
-    /// (server/functions/test/e2e/seed-app.js) links google.com with id == uid to manager-1, member-1 and member-2, so
+    /// (server/functions/test/e2e/seed-app.js) links google.com with id == uid to manager-1, member-1, member-2 and member-3, so
     /// those sign in as the seeded users. Any other uid is a new Google user with that `sub` and no account.
     #if DEBUG
     static func fakeGoogleToken(for uid: String) -> String {
         let people = ["manager-1": ("Pat", "pat@example.com"), "member-1": ("Robin", "robin@example.com"),
-                      "member-2": ("Sam", "sam@example.com")]
+                      "member-2": ("Sam", "sam@example.com"), "member-3": ("Jo", "jo@example.com")]
         let (name, email) = people[uid] ?? ("New Person", "\(uid)@example.com")
         let json: [String: Any] = ["sub": uid, "email": email, "name": name, "email_verified": true]
         let data = try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])

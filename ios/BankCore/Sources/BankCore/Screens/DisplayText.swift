@@ -12,6 +12,28 @@ public enum DisplayText {
         return "\(months[m - 1]) \(d)"
     }
 
+    private static let longMonths = ["January", "February", "March", "April", "May", "June", "July", "August",
+                                     "September", "October", "November", "December"]
+
+    private static func ymd(_ businessDate: String) -> (y: Int, m: Int, d: Int)? {
+        let parts = businessDate.split(separator: "-")
+        guard parts.count == 3, parts[0].count == 4, let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
+              (1...12).contains(m), (1...31).contains(d) else { return nil }
+        return (y, m, d)
+    }
+
+    /// "2026-12-01" -> "December 2026". Nil when the text is not a calendar date.
+    public static func monthTitle(businessDate: String) -> String? {
+        guard let p = ymd(businessDate) else { return nil }
+        return "\(longMonths[p.m - 1]) \(p.y)"
+    }
+
+    /// "2026-11-19" -> "Nov 19, 2026". Nil when the text is not a calendar date.
+    public static func longDate(businessDate: String) -> String? {
+        guard let p = ymd(businessDate) else { return nil }
+        return "\(months[p.m - 1]) \(p.d), \(p.y)"
+    }
+
     /// "Sent today" or "Sent Dec 14", by the bank's Central-time calendar day.
     public static func sentText(createdAt: Date, now: Date) -> String {
         let day = CentralDate.string(from: createdAt)

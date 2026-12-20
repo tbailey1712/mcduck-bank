@@ -9,6 +9,9 @@
 //   member-1   Robin  balance 100000 cents; rows Opening deposit, Interest, Allowance (oldest first);
 //                     one pending request of 2000 "Birthday gift" (id SEED_REQUEST_ID)
 //   member-2   Sam    balance 5000
+//   member-3   Jo     70 rows over Oct to Dec 2026 (for paging and month grouping): 69 entries back-dated with
+//                     businessDate, oldest first, then one reversal of a recent service charge. No withdrawals, so
+//                     the house account stays at 0. Balance see the check at the end of main().
 //   bank-1: rate 2.00, premium -2.14, benchmark 4.14, registration CLOSED, one pending rate change to 2.25
 //
 // The Auth users have a linked google.com provider whose id equals the user's uid, so the app signing in with a
@@ -20,6 +23,8 @@ const { getAuth } = require('firebase-admin/auth');
 const PROJECT = 'demo-mcduck';
 const BANK = 'bank-1';
 const SEED_REQUEST_ID = 'seed-request-member-1-0001';
+const MEMBER3_ENTRIES = 69;           // plus one reversal: 70 rows
+const MEMBER3_REVERSED_INDEX = 66;    // a service charge near the newest end, so the reversal and the struck-through row share a page
 
 function need(name) {
   const v = process.env[name];
@@ -43,6 +48,7 @@ const USERS = [
   { uid: 'manager-1', name: 'Pat', email: 'pat@example.com', role: 'manager' },
   { uid: 'member-1', name: 'Robin', email: 'robin@example.com', role: 'member' },
   { uid: 'member-2', name: 'Sam', email: 'sam@example.com', role: 'member' },
+  { uid: 'member-3', name: 'Jo', email: 'jo@example.com', role: 'member' },
 ];
 
 let counter = 0;
@@ -105,6 +111,25 @@ async function main() {
   await deposit('member-1', 'deposit', 19500, 'Allowance');
   await deposit('member-2', 'deposit', 5000, 'Opening deposit');
 
+  // member-3 (Jo): back-dated from 2026-10-01 to 2026-12-19 (before today, 2026-12-20), oldest first so that the newest
+  // posted row is also the newest date. Credits and service charges only (a withdrawal would credit the house).
+  const day = (n) => new Date(Date.UTC(2026, 9, 1 + n)).toISOString().slice(0, 10);
+  let member3Balance = 0;
+  let reversed;
+  for (let i = 0; i < MEMBER3_ENTRIES; i += 1) {
+    let type = 'deposit'; let amountCents = 500 + i * 10; let description = `Allowance ${i + 1}`;
+    if (i === 0) { amountCents = 50000; description = 'Opening deposit'; }
+    else if (i % 10 === 0) { type = 'interest'; amountCents = 100 + i; description = 'Interest'; }
+    else if (i % 7 === 3) { type = 'service_charge'; amountCents = 150; description = `Service charge ${i + 1}`; }
+    const k = key('member3');
+    await call('manager-1', 'adminCreateTransaction', { key: k, uid: 'member-3', type, amountCents, description, businessDate: day(Math.floor((i * 80) / MEMBER3_ENTRIES)) }); // eslint-disable-line no-await-in-loop
+    member3Balance += type === 'service_charge' ? -amountCents : amountCents;
+    if (i === MEMBER3_REVERSED_INDEX) { reversed = { k, amountCents }; }
+    await sleep(30); // eslint-disable-line no-await-in-loop
+  }
+  await call('manager-1', 'reverseTransaction', { key: key('member3rev'), transferId: reversed.k, reason: 'Charged by mistake' });
+  member3Balance += reversed.amountCents;
+
   await call('member-1', 'createWithdrawalRequest', { key: SEED_REQUEST_ID, amountCents: 2000, description: 'Birthday gift' });
 
   // Fed 4.14 + premium -1.89 = 2.25 proposed; the rate in force stays 2.00 until a manager approves.
@@ -115,12 +140,15 @@ async function main() {
 
   const m1 = (await db.doc(`banks/${BANK}/accounts/member-1`).get()).data();
   const m2 = (await db.doc(`banks/${BANK}/accounts/member-2`).get()).data();
+  const m3 = (await db.doc(`banks/${BANK}/accounts/member-3`).get()).data();
+  const m3Rows = (await db.collection(`banks/${BANK}/transactions`).where('user_id', '==', 'member-3').get()).size;
   const house = (await db.doc(`banks/${BANK}/accounts/manager-1`).get()).data();
   const closed = (await bank.get()).data().allow_new_users === false;
-  if (m1.balance_cents !== 100000 || m1.held_cents !== 2000 || m2.balance_cents !== 5000 || house.balance_cents !== 0 || !closed) {
+  if (m1.balance_cents !== 100000 || m1.held_cents !== 2000 || m2.balance_cents !== 5000 || house.balance_cents !== 0 || !closed
+      || m3.balance_cents !== member3Balance || m3Rows !== MEMBER3_ENTRIES + 1) {
     throw new Error('the seeded data is not what was expected');
   }
-  console.log(`seeded ${PROJECT}/${BANK}: manager-1, member-1, member-2; request ${SEED_REQUEST_ID}; rate change ${rateChangeId}`);
+  console.log(`seeded ${PROJECT}/${BANK}: manager-1, member-1, member-2, member-3; request ${SEED_REQUEST_ID}; rate change ${rateChangeId}`);
 }
 
 main().then(() => process.exit(0), (err) => { console.error(`seed failed: ${err.message}`); process.exit(1); });

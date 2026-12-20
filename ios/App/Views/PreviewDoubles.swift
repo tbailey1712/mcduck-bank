@@ -5,9 +5,10 @@ import BankCore
 /// Small in-app stand-ins for `BankReading` and `BankCalling` for SwiftUI previews and screenshots. Made-up data only
 /// (Robin, Sam, Pat). Listeners answer at once on the calling thread, which previews run on the main thread.
 /// Modes: `.normal` (Robin with activity), `.empty` (Sam, new account), `.loading` (nothing ever arrives),
-/// `.failing` (every read fails offline).
+/// `.failing` (every read fails offline), `.history` (like `.normal`, and `rowsPage` gives the Transactions design's
+/// entries, two pages).
 final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
-    enum Mode { case normal, empty, loading, failing }
+    enum Mode { case normal, empty, loading, failing, history }
     let mode: Mode
     init(_ mode: Mode = .normal) { self.mode = mode }
 
@@ -21,7 +22,7 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
         switch mode {
         case .loading: break
         case .failing: onChange(.failed(.offline))
-        case .normal, .empty: onChange(.loaded(value))
+        case .normal, .empty, .history: onChange(.loaded(value))
         }
         return Quiet()
     }
@@ -72,6 +73,24 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
         case .failing: throw BankError.offline
         case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return LedgerPage(rows: [], next: nil)
         case .empty: return LedgerPage(rows: [], next: nil)
+        case .history:
+            func entry(_ id: String, _ type: EntryType, _ cents: Int, _ dir: Direction, _ text: String, _ date: String, after: Int,
+                       reverses: String? = nil, reversedBy: String? = nil) -> LedgerRow {
+                LedgerRow(id: id, userId: "member-1", amount: Cents(value: cents), direction: dir, type: type, rawType: type.rawValue,
+                          description: text, timestamp: Date(), businessDate: date, transferId: "t-\(id)", balanceAfter: Cents(value: after),
+                          requestId: nil, reverses: reverses, reversedBy: reversedBy)
+            }
+            if after != nil {
+                return LedgerPage(rows: [entry("e6", .deposit, 1_000, .credit, "Birthday money", "2026-10-02", after: 96_000),
+                                         entry("e7", .interest, 141, .credit, "Interest", "2026-10-01", after: 95_000)], next: nil, skipped: 1)
+            }
+            return LedgerPage(rows: [
+                entry("e1", .interest, 146, .credit, "Interest", "2026-12-01", after: 100_000),
+                entry("e2", .deposit, 2_500, .credit, "Weekly allowance", "2026-11-28", after: 99_854),
+                entry("e3", .withdrawal, 1_500, .debit, "Books from the fair", "2026-11-20", after: 97_354),
+                entry("e4", .reversal, 1_200, .credit, "Paid in cash by Pat", "2026-11-19", after: 98_854, reverses: "e5"),
+                entry("e5", .withdrawal, 1_200, .debit, "Movie tickets", "2026-11-18", after: 97_654, reversedBy: "e4"),
+            ], next: LedgerCursor(1))
         case .normal:
             return LedgerPage(rows: [row("h1", .deposit, 105_000, .credit, "Deposits", "2026-10-01"),
                                      row("h2", .withdrawal, 6_500, .debit, "Withdrawals", "2026-10-02"),

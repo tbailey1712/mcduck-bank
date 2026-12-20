@@ -72,14 +72,15 @@ struct RootView: View {
     }
 }
 
-/// The tabs. Only Home is real so far; the other sections are placeholders that later tasks replace one by one.
+/// The tabs. Home and Transactions are real so far; the other sections are placeholders that later tasks replace one by one.
 struct SignedInView: View {
     let identity: Identity
     let photoURL: URL?
     let calls: BankCalling
     let onSignOut: () -> Void
-    @State private var selection: AppSection = .home
+    @State private var selection: AppSection
     @State private var home: HomeModel
+    @State private var transactions: TransactionsModel
 
     init(identity: Identity, reads: BankReading, calls: BankCalling, photoURL: URL?, onSignOut: @escaping () -> Void) {
         self.identity = identity
@@ -87,6 +88,15 @@ struct SignedInView: View {
         self.photoURL = photoURL
         self.onSignOut = onSignOut
         _home = State(initialValue: HomeModel(identity: identity, accountUid: identity.uid, reads: reads, calls: calls))
+        _transactions = State(initialValue: TransactionsModel(identity: identity, accountUid: identity.uid, reads: reads))
+        var first = AppSection.home
+        #if DEBUG
+        // `-startTab <section>` (screenshots only): open on that tab, for example `-startTab transactions`.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-startTab"), i + 1 < args.count, let s = AppSection(rawValue: args[i + 1]),
+           AppSection.sections(for: identity.role).contains(s) { first = s }
+        #endif
+        _selection = State(initialValue: first)
     }
 
     var body: some View {
@@ -99,13 +109,15 @@ struct SignedInView: View {
         }
         .tint(Theme.gold)
         .onAppear { home.start() }
-        .onDisappear { home.stop() }
+        .onDisappear { home.stop(); transactions.stop() }
     }
 
     @ViewBuilder private func content(for section: AppSection) -> some View {
         switch section {
         case .home:
             HomeView(model: home, photoURL: photoURL, onSeeAll: { selection = .transactions })
+        case .transactions:
+            TransactionsView(model: transactions)
         case .profile, .settings:
             PlaceholderSectionView(section: section, onSignOut: onSignOut)
         default:
