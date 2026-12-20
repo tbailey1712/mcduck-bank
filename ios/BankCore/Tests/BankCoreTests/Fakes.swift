@@ -393,6 +393,8 @@ final class FakeAuth: AuthClient, @unchecked Sendable {
     var refreshHook: (() -> Void)? {
         get { lock.withLock { _refreshHook } } set { lock.withLock { _refreshHook = newValue } }
     }
+    /// Changes who the fake reports as signed in, without a signOut call (as if another sign-in replaced it).
+    func setUid(_ uid: String?) { lock.withLock { _uid = uid } }
     func holdRefresh() -> Gate { let g = Gate(); lock.withLock { refreshGate = g }; return g }
     func holdSignIn() -> Gate { let g = Gate(); lock.withLock { signInGate = g }; return g }
 
@@ -438,9 +440,8 @@ final class GatedBankCalling: BankCalling, @unchecked Sendable {
 
     func createAccount() async throws -> (bankId: String, created: Bool) {
         let g = lock.withLock { () -> Gate? in defer { gate = nil }; return gate }
-        let r = try await inner.createAccount()
         await g?.wait()
-        return r
+        return try await inner.createAccount()
     }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
         try await inner.createWithdrawalRequest(key: key, amount: amount, description: description)

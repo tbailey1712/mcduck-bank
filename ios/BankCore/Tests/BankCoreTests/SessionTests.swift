@@ -287,4 +287,75 @@ final class SessionTests: XCTestCase {
         await t.value
         XCTAssertEqual(calls.calls.filter { $0 == .createAccount }.count, 1)
     }
+
+    // MARK: - Round 2
+
+    func test_signOutDuringGoogleSignIn_signsTheLateUserOut() async {
+        let (s, auth, _) = makeGated()
+        let gate = auth.holdSignIn()
+        let t = Task { @MainActor in await s.signIn() }
+        await gate.waitUntilEntered()
+        await s.signOut(before: {})
+        gate.release()
+        await t.value
+        XCTAssertEqual(s.state, .signedOut)
+        XCTAssertNil(auth.currentUid)
+        await s.start()
+        XCTAssertEqual(s.state, .signedOut)
+    }
+
+    // Only the epoch can catch this: the uid never changes.
+    func test_signOutDuringCreateAccount_thenRetryableError_staysSignedOut() async {
+        let (s, auth, calls) = makeGated()
+        calls.inner.enqueueError(.createAccount, BankError.retryable(code: "unavailable", message: "Try again."))
+        let gate = calls.holdCreateAccount()
+        let t = Task { @MainActor in await s.signIn() }
+        await gate.waitUntilEntered()
+        await s.signOut(before: {})
+        gate.release()
+        await t.value
+        XCTAssertEqual(s.state, .signedOut)
+        XCTAssertNil(auth.currentUid)
+    }
+
+    // Only the uid check can catch these: no signOut call, so the epoch does not change.
+    func test_uidChangesDuringRefreshRole_staleClaimsDropped() async {
+        let (s, auth, _) = makeGated()
+        await s.signIn()
+        let before = s.state
+        let gate = auth.holdRefresh()
+        let t = Task { @MainActor in await s.refreshRole() }
+        await gate.waitUntilEntered()
+        auth.setUid("member-2")
+        auth.claims = .success((bankId: "bank-1", role: "manager", displayName: "Sam", email: "sam@example.com"))
+        gate.release()
+        await t.value
+        XCTAssertEqual(s.state, before)
+    }
+
+    func test_uidChangesDuringSignInRefresh_staleClaimsDropped() async {
+        let (s, auth, _) = makeGated()
+        let gate = auth.holdRefresh()
+        let t = Task { @MainActor in await s.signIn() }
+        await gate.waitUntilEntered()
+        auth.setUid("member-2")
+        auth.claims = .success((bankId: "bank-1", role: "manager", displayName: "Sam", email: "sam@example.com"))
+        gate.release()
+        await t.value
+        XCTAssertEqual(s.state, .signedOut)  // dropped: no Identity is published for the stale claims
+    }
+
+    func test_pendingSignOut_clearedByLaterSuccessfulSignIn() async {
+        let (s, auth, calls) = makeGated()
+        await s.signIn()
+        auth.signOutFailures = 100
+        await s.signOut(before: {})
+        auth.signOutFailures = 0
+        let err = BankError.retryable(code: "unavailable", message: "Try again.")
+        calls.inner.enqueueError(.createAccount, err)
+        await s.signIn()
+        XCTAssertEqual(s.state, .failed(err))
+        await s.start()  // "Try again": must establish, not sign out
+        guard case .signedIn = s.state else { return XCTFail("\(s.state)") }
+    }
 }

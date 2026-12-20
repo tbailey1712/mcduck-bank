@@ -84,7 +84,13 @@ public final class Session {
             if e == epoch { state = .failed(Self.bankError(error)) }
             return
         }
-        guard e == epoch else { return }
+        guard e == epoch else {
+            // Signed out while the Google sheet was open: the late user must not stay signed in to Firebase.
+            // (If a sign-out is still running it signs out last; if a newer sign-in owns the session, leave it.)
+            if !signingOut, state == .signedOut, auth.currentUid != nil { finishSignOut(clean: performAuthSignOut()) }
+            return
+        }
+        signOutPending = false
         await establish(e)
     }
 
@@ -150,7 +156,8 @@ public final class Session {
             if e == epoch { state = .failed(Self.bankError(error)) }
             return
         }
-        guard e == epoch, auth.currentUid == uid else { return }
+        guard e == epoch else { return }
+        guard auth.currentUid == uid else { state = .signedOut; return }
         switch Self.identity(uid: uid, claims: claims) {
         case .success(let id): state = .signedIn(id)
         case .failure(let err): state = .failed(err)
