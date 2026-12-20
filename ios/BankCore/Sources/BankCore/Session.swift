@@ -14,7 +14,7 @@ public struct Identity: Equatable, Sendable {
         self.uid = uid
         self.bankId = bankId
         self.role = role
-        self.displayName = displayName.isEmpty ? email : displayName
+        self.displayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? email : displayName
         self.email = email
     }
 }
@@ -42,6 +42,11 @@ public final class Session {
     @ObservationIgnored private let auth: AuthClient
     @ObservationIgnored private let calls: BankCalling
     @ObservationIgnored private let cleanupLimit: Duration
+    /// Bumped by every sign-in and every sign-out. An operation that finds it changed after an `await` is stale and drops its result.
+    @ObservationIgnored private var epoch = 0
+    @ObservationIgnored private var signingOut = false
+    /// Set when `auth.signOut()` failed: `start()` retries it before anything else.
+    @ObservationIgnored private var signOutPending = false
 
     public init(auth: AuthClient, calls: BankCalling, cleanupLimit: Duration = .seconds(5)) {
         self.auth = auth
@@ -51,66 +56,104 @@ public final class Session {
 
     /// On launch: if a user exists, run the same steps as after sign-in.
     public func start() async {
-        guard state != .working, auth.currentUid != nil else { return }
-        await establish()
+        switch state {
+        case .signedOut, .failed: break
+        default: return
+        }
+        if signOutPending {
+            state = .working
+            finishSignOut(clean: performAuthSignOut())
+            return
+        }
+        guard auth.currentUid != nil else { return }
+        epoch += 1
+        await establish(epoch)
     }
 
     public func signIn() async {
         guard state != .working else { return }
         state = .working
+        epoch += 1
+        let e = epoch
         do {
             try await auth.signInWithGoogle()
         } catch is SignInCancelled {
-            state = .signedOut
+            if e == epoch { state = .signedOut }
             return
         } catch {
-            state = .failed(Self.bankError(error))
+            if e == epoch { state = .failed(Self.bankError(error)) }
             return
         }
-        await establish()
+        guard e == epoch else { return }
+        await establish(e)
     }
 
     /// On return to foreground: refresh the token and update the identity. Does nothing unless signed in.
     public func refreshRole() async {
         guard case .signedIn(let current) = state else { return }
+        let e = epoch
         let claims: (bankId: String?, role: String?, displayName: String, email: String)
         do { claims = try await auth.refreshClaims() } catch { return }  // a network blip keeps the identity
+        guard e == epoch, auth.currentUid == current.uid else { return }
         switch Self.identity(uid: current.uid, claims: claims) {
         case .success(let id): state = .signedIn(id)
-        case .failure(let e): state = .failed(e)
+        case .failure(let err): state = .failed(err)
         }
     }
 
     /// Runs `before` (device cleanup) for at most the time limit, then always signs out.
+    /// `before` should honour cancellation and must not write after it is cancelled: a cleanup that
+    /// outlives the limit is abandoned, not stopped, and a cleanup that blocks the main actor cannot be bounded.
     public func signOut(before: @escaping () async -> Void) async {
+        guard !signingOut else { return }
+        signingOut = true
+        defer { signingOut = false }
+        epoch += 1
+        state = .working
         await runLimited(before)
-        try? auth.signOut()
-        state = .signedOut
+        finishSignOut(clean: performAuthSignOut())
     }
 
     // MARK: - Private
 
-    private func establish() async {
+    private func performAuthSignOut() -> Bool {
+        for _ in 0..<2 {
+            try? auth.signOut()
+            if auth.currentUid == nil { return true }
+        }
+        return false
+    }
+
+    private func finishSignOut(clean: Bool) {
+        signOutPending = !clean
+        state = clean ? .signedOut
+            : .failed(.retryable(code: "sign-out-failed", message: "Sign-out did not complete. Try again."))
+    }
+
+    private func establish(_ e: Int) async {
         state = .working
         guard let uid = auth.currentUid else { state = .signedOut; return }
         do {
             _ = try await calls.createAccount()
-        } catch let e as BankError where e == .registrationClosed {
-            try? auth.signOut()
-            state = .registrationClosed
+        } catch let err as BankError where err == .registrationClosed {
+            guard e == epoch else { return }
+            finishSignOut(clean: performAuthSignOut())
+            if state == .signedOut { state = .registrationClosed }
             return
         } catch {
-            state = .failed(Self.bankError(error))
+            if e == epoch { state = .failed(Self.bankError(error)) }
             return
         }
+        guard e == epoch else { return }
         let claims: (bankId: String?, role: String?, displayName: String, email: String)
         do { claims = try await auth.refreshClaims() } catch {
-            state = .failed(Self.bankError(error))
+            if e == epoch { state = .failed(Self.bankError(error)) }
             return
         }
+        guard e == epoch, auth.currentUid == uid else { return }
         switch Self.identity(uid: uid, claims: claims) {
         case .success(let id): state = .signedIn(id)
-        case .failure(let e): state = .failed(e)
+        case .failure(let err): state = .failed(err)
         }
     }
 
@@ -124,7 +167,7 @@ public final class Session {
 
     private static func bankError(_ error: Error) -> BankError {
         if let e = error as? BankError { return e }
-        return .retryable(code: "unknown", message: error.localizedDescription)
+        return .retryable(code: "unknown", message: "Something went wrong. Try again.")
     }
 
     /// Waits for `work`, or for the limit, whichever is first. A hung `work` is abandoned.
@@ -132,13 +175,17 @@ public final class Session {
         let limit = cleanupLimit
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             let once = Once(cont)
+            let timer = Task {
+                try? await Task.sleep(for: limit)
+                once.resume()
+            }
             let job = Task { @MainActor in
                 await work()
+                timer.cancel()
                 once.resume()
             }
             Task {
-                try? await Task.sleep(for: limit)
-                once.resume()
+                await timer.value
                 job.cancel()
             }
         }

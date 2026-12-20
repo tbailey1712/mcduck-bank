@@ -272,11 +272,46 @@ final class FakeBankCalling: BankCalling, @unchecked Sendable {
     }
 }
 
+// Gate: holds a call open until the test releases it.
+//   let g = Gate(); ... in the fake: await g.wait() ... in the test: await g.waitUntilEntered(); g.release()
+final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entered = false
+    private var released = false
+    private var cont: CheckedContinuation<Void, Never>?
+    var hasEntered: Bool { lock.withLock { entered } }
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let resumeNow = lock.withLock { () -> Bool in
+                entered = true
+                if released { return true }
+                cont = c
+                return false
+            }
+            if resumeNow { c.resume() }
+        }
+    }
+    func release() {
+        let c = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            defer { cont = nil }
+            return cont
+        }
+        c?.resume()
+    }
+    func waitUntilEntered() async {
+        while !hasEntered { await Task.yield() }
+    }
+}
+
 // FakeAuth: an AuthClient for Session tests.
 //   let auth = FakeAuth(uid: nil)              // uid is what `currentUid` reports
 //   auth.claims = .success((bankId: "bank-1", role: "member", displayName: "Robin", email: "robin@example.com"))
 //   auth.signInResult = .failure(SignInCancelled())
-//   auth.refreshHook = { ... }                // runs inside refreshClaims, before it returns
+//   auth.signInUid = "member-2"                // the uid a successful sign-in produces
+//   auth.signOutFailures = 1                   // the next n signOut() calls throw and leave the user signed in
+//   auth.refreshHook = { ... }                 // runs inside refreshClaims, before it returns
+//   auth.holdRefresh() -> Gate                 // the next refreshClaims waits on the gate (one shot); same for holdSignIn()
 //   auth.events                                // "signIn", "refresh", "signOut" in order
 final class FakeAuth: AuthClient, @unchecked Sendable {
     typealias Claims = (bankId: String?, role: String?, displayName: String, email: String)
@@ -285,8 +320,11 @@ final class FakeAuth: AuthClient, @unchecked Sendable {
     private var _events: [String] = []
     private var _claims: Result<Claims, Error> = .success((bankId: "bank-1", role: "member", displayName: "Robin", email: "robin@example.com"))
     private var _signInResult: Result<Void, Error> = .success(())
-    private var _signOutResult: Result<Void, Error> = .success(())
+    private var _signInUid = "member-1"
+    private var _signOutFailures = 0
     private var _refreshHook: (() -> Void)?
+    private var refreshGate: Gate?
+    private var signInGate: Gate?
 
     init(uid: String? = nil) { _uid = uid }
 
@@ -298,25 +336,95 @@ final class FakeAuth: AuthClient, @unchecked Sendable {
     var signInResult: Result<Void, Error> {
         get { lock.withLock { _signInResult } } set { lock.withLock { _signInResult = newValue } }
     }
-    var signOutResult: Result<Void, Error> {
-        get { lock.withLock { _signOutResult } } set { lock.withLock { _signOutResult = newValue } }
+    var signInUid: String {
+        get { lock.withLock { _signInUid } } set { lock.withLock { _signInUid = newValue } }
+    }
+    var signOutFailures: Int {
+        get { lock.withLock { _signOutFailures } } set { lock.withLock { _signOutFailures = newValue } }
     }
     var refreshHook: (() -> Void)? {
         get { lock.withLock { _refreshHook } } set { lock.withLock { _refreshHook = newValue } }
     }
+    func holdRefresh() -> Gate { let g = Gate(); lock.withLock { refreshGate = g }; return g }
+    func holdSignIn() -> Gate { let g = Gate(); lock.withLock { signInGate = g }; return g }
 
     func signInWithGoogle() async throws {
-        lock.withLock { _events.append("signIn") }
+        let gate = lock.withLock { () -> Gate? in
+            _events.append("signIn")
+            defer { signInGate = nil }
+            return signInGate
+        }
+        await gate?.wait()
         try signInResult.get()
-        lock.withLock { _uid = "member-1" }
+        lock.withLock { _uid = _signInUid }
     }
     func refreshClaims() async throws -> (bankId: String?, role: String?, displayName: String, email: String) {
-        lock.withLock { _events.append("refresh") }
+        let gate = lock.withLock { () -> Gate? in
+            _events.append("refresh")
+            defer { refreshGate = nil }
+            return refreshGate
+        }
         refreshHook?()
+        await gate?.wait()
         return try claims.get()
     }
     func signOut() throws {
-        lock.withLock { _events.append("signOut"); _uid = nil }
-        try signOutResult.get()
+        try lock.withLock {
+            _events.append("signOut")
+            if _signOutFailures > 0 {
+                _signOutFailures -= 1
+                throw FakeFailure()
+            }
+            _uid = nil
+        }
+    }
+}
+
+// GatedBankCalling: forwards to a FakeBankCalling, but createAccount can be held open.
+final class GatedBankCalling: BankCalling, @unchecked Sendable {
+    let inner = FakeBankCalling()
+    private let lock = NSLock()
+    private var gate: Gate?
+    func holdCreateAccount() -> Gate { let g = Gate(); lock.withLock { gate = g }; return g }
+    var calls: [FakeCall] { inner.calls }
+
+    func createAccount() async throws -> (bankId: String, created: Bool) {
+        let g = lock.withLock { () -> Gate? in defer { gate = nil }; return gate }
+        let r = try await inner.createAccount()
+        await g?.wait()
+        return r
+    }
+    func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
+        try await inner.createWithdrawalRequest(key: key, amount: amount, description: description)
+    }
+    func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws {
+        try await inner.cancelWithdrawalRequest(key: key, requestId: requestId)
+    }
+    func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String {
+        try await inner.approveWithdrawalRequest(key: key, requestId: requestId)
+    }
+    func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws {
+        try await inner.rejectWithdrawalRequest(key: key, requestId: requestId, reason: reason)
+    }
+    func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents {
+        try await inner.adminCreateTransaction(key: key, uid: uid, type: type, amount: amount, description: description, businessDate: businessDate)
+    }
+    func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] {
+        try await inner.reverseTransaction(key: key, transferId: transferId, reason: reason)
+    }
+    func approveRateChange(key: OperationKey, rateChangeId: String) async throws {
+        try await inner.approveRateChange(key: key, rateChangeId: rateChangeId)
+    }
+    func rejectRateChange(key: OperationKey, rateChangeId: String) async throws {
+        try await inner.rejectRateChange(key: key, rateChangeId: rateChangeId)
+    }
+    func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? {
+        try await inner.updateBankSettings(key: key, premiumPercent: premiumPercent, allowNewUsers: allowNewUsers)
+    }
+    func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult {
+        try await inner.sendStatements(key: key, uid: uid, year: year, month: month)
+    }
+    func setupAdmin(key: OperationKey, uid: String) async throws {
+        try await inner.setupAdmin(key: key, uid: uid)
     }
 }

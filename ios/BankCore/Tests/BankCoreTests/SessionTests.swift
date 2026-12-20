@@ -21,11 +21,19 @@ final class SessionTests: XCTestCase {
     }
 
     func test_listenersStartOnlyAfterClaims() async {
-        let (s, auth, _) = make()
-        var stateDuringRefresh: Session.State?
-        auth.refreshHook = { stateDuringRefresh = s.state }
-        await s.signIn()
-        XCTAssertEqual(stateDuringRefresh, .working)
+        let auth = FakeAuth()
+        let calls = GatedBankCalling()
+        let s = Session(auth: auth, calls: calls)
+        let createGate = calls.holdCreateAccount()
+        let refreshGate = auth.holdRefresh()
+        let t = Task { @MainActor in await s.signIn() }
+        await createGate.waitUntilEntered()
+        XCTAssertEqual(s.state, .working)
+        createGate.release()
+        await refreshGate.waitUntilEntered()
+        XCTAssertEqual(s.state, .working)
+        refreshGate.release()
+        await t.value
         guard case .signedIn = s.state else { return XCTFail("\(s.state)") }
     }
 
@@ -49,7 +57,7 @@ final class SessionTests: XCTestCase {
         let (s, auth, _) = make()
         auth.claims = .success((bankId: "bank-1", role: "owner", displayName: "Robin", email: "robin@example.com"))
         await s.signIn()
-        guard case .failed = s.state else { return XCTFail("\(s.state)") }
+        XCTAssertEqual(s.state, .failed(.refused("This account has a role this app does not recognise.")))
     }
 
     func test_start_withExistingUser_repairsAndSignsIn() async {
@@ -122,9 +130,13 @@ final class SessionTests: XCTestCase {
     func test_signOut_completesWhenCleanupHangs() async {
         let (s, auth, _) = make(limit: .milliseconds(50))
         await s.signIn()
-        await s.signOut(before: { try? await Task.sleep(for: .seconds(30)) })
+        let never = Gate()  // a cleanup that waits on this ignores cancellation
+        let started = Date()
+        await s.signOut(before: { await never.wait() })
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
         XCTAssertEqual(auth.events.last, "signOut")
         XCTAssertEqual(s.state, .signedOut)
+        never.release()
     }
 
     func test_signIn_cancelled_returnsToSignedOutWithoutError() async {
@@ -162,5 +174,117 @@ final class SessionTests: XCTestCase {
         await s.signIn()
         guard case .signedIn(let id) = s.state else { return XCTFail("\(s.state)") }
         XCTAssertEqual(id.displayName, "sam@example.com")
+    }
+
+    // MARK: - Interleavings
+
+    private func makeGated(uid: String? = nil, limit: Duration = .seconds(5)) -> (Session, FakeAuth, GatedBankCalling) {
+        let auth = FakeAuth(uid: uid)
+        let calls = GatedBankCalling()
+        return (Session(auth: auth, calls: calls, cleanupLimit: limit), auth, calls)
+    }
+
+    func test_signOutDuringCreateAccount_staysSignedOut() async {
+        let (s, auth, calls) = makeGated()
+        let gate = calls.holdCreateAccount()
+        let t = Task { @MainActor in await s.signIn() }
+        await gate.waitUntilEntered()
+        await s.signOut(before: {})
+        gate.release()
+        await t.value
+        XCTAssertEqual(s.state, .signedOut)
+        XCTAssertNil(auth.currentUid)
+    }
+
+    func test_signOutDuringClaimsRefresh_staysSignedOut() async {
+        let (s, auth, _) = makeGated()
+        let gate = auth.holdRefresh()
+        let t = Task { @MainActor in await s.signIn() }
+        await gate.waitUntilEntered()
+        await s.signOut(before: {})
+        gate.release()
+        await t.value
+        XCTAssertEqual(s.state, .signedOut)
+        XCTAssertNil(auth.currentUid)
+    }
+
+    func test_signOutDuringRefreshRole_staysSignedOut() async {
+        let (s, auth, _) = makeGated()
+        await s.signIn()
+        let gate = auth.holdRefresh()
+        let t = Task { @MainActor in await s.refreshRole() }
+        await gate.waitUntilEntered()
+        await s.signOut(before: {})
+        gate.release()
+        await t.value
+        XCTAssertEqual(s.state, .signedOut)
+    }
+
+    func test_refreshRoleInFlight_thenAnotherPersonSignsIn_keepsTheirOwnIdentity() async {
+        let (s, auth, _) = makeGated()
+        await s.signIn()  // Robin, member-1
+        let gate = auth.holdRefresh()
+        let t = Task { @MainActor in await s.refreshRole() }
+        await gate.waitUntilEntered()
+        await s.signOut(before: {})
+        auth.signInUid = "member-2"
+        auth.claims = .success((bankId: "bank-1", role: "manager", displayName: "Sam", email: "sam@example.com"))
+        await s.signIn()
+        gate.release()
+        await t.value
+        XCTAssertEqual(s.state, .signedIn(Identity(uid: "member-2", bankId: "bank-1", role: .manager, displayName: "Sam", email: "sam@example.com")))
+    }
+
+    func test_signOut_whenAuthSignOutThrowsOnce_retriesAndSignsOut() async {
+        let (s, auth, _) = makeGated()
+        await s.signIn()
+        auth.signOutFailures = 1
+        await s.signOut(before: {})
+        XCTAssertEqual(s.state, .signedOut)
+        XCTAssertNil(auth.currentUid)
+        XCTAssertEqual(auth.events.filter { $0 == "signOut" }.count, 2)
+    }
+
+    func test_signOut_whenAuthSignOutAlwaysThrows_failsAndStartTriesAgainFirst() async {
+        let (s, auth, calls) = makeGated()
+        await s.signIn()
+        auth.signOutFailures = 100
+        await s.signOut(before: {})
+        XCTAssertEqual(s.state, .failed(.retryable(code: "sign-out-failed", message: "Sign-out did not complete. Try again.")))
+        XCTAssertNotNil(auth.currentUid)
+        auth.signOutFailures = 0
+        let createCountBefore = calls.calls.count
+        await s.start()
+        XCTAssertEqual(s.state, .signedOut)
+        XCTAssertNil(auth.currentUid)
+        XCTAssertEqual(calls.calls.count, createCountBefore)  // did not re-establish
+    }
+
+    func test_secondSignOutDuringCleanup_doesNothing() async {
+        let (s, auth, _) = makeGated()
+        await s.signIn()
+        let cleanupGate = Gate()
+        var cleanups = 0
+        let t = Task { @MainActor in await s.signOut(before: { cleanups += 1; await cleanupGate.wait() }) }
+        await cleanupGate.waitUntilEntered()
+        XCTAssertEqual(s.state, .working)
+        await s.signOut(before: { cleanups += 1 })
+        await s.refreshRole()
+        cleanupGate.release()
+        await t.value
+        XCTAssertEqual(cleanups, 1)
+        XCTAssertEqual(auth.events.filter { $0 == "signOut" }.count, 1)
+        XCTAssertEqual(s.state, .signedOut)
+    }
+
+    func test_start_whileWorking_doesNothing() async {
+        let (s, _, calls) = makeGated(uid: "member-1")
+        let gate = calls.holdCreateAccount()
+        let t = Task { @MainActor in await s.start() }
+        await gate.waitUntilEntered()
+        await s.start()
+        gate.release()
+        await t.value
+        XCTAssertEqual(calls.calls.filter { $0 == .createAccount }.count, 1)
     }
 }
