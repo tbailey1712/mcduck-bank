@@ -201,8 +201,10 @@ public final class SettingsModel {
         if case .failed(let e) = settings { return .failed(e) }
         if case .failed(let e) = rateChanges { return .failed(e) }
         guard case .loaded(let b) = bank, case .loaded(let s) = settings, case .loaded = rateChanges else { return .loading }
-        if let latest = s.latestBenchmarkPercent {
-            return .loaded(RateBreakdown(rate: b.ratePercent, fedRate: latest, premium: b.premiumPercent, fedRateDate: s.latestBenchmarkDate))
+        // The server uses the newest figure only when it is not negative and its date is a real YYYY-MM-DD (rates.js readLatest).
+        if let latest = s.latestBenchmarkPercent, latest >= 0, let date = s.latestBenchmarkDate,
+           date.range(of: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", options: .regularExpression) != nil {
+            return .loaded(RateBreakdown(rate: b.ratePercent, fedRate: latest, premium: b.premiumPercent, fedRateDate: date))
         }
         let fed = pendingChange?.benchmarkPercent ?? b.benchmarkPercent
         return .loaded(RateBreakdown(rate: b.ratePercent, fedRate: fed, premium: b.premiumPercent, fedRateDate: nil))
@@ -250,13 +252,44 @@ public final class SettingsModel {
         return p == b.premiumPercent
     }
 
-    public var proposalReplacesAChange: Bool { pendingChange != nil }
+    /// What the server will do with the typed premium (rates.js `writeProposal`), judged from the same inputs: the newest Fed
+    /// figure, the rate and premium in force, and the waiting change. Rounded to hundredths, as the server rounds to basis points.
+    public enum ProposalCase: Equatable, Sendable {
+        /// The resulting rate and the premium are both what is in force: nothing is proposed, a waiting change is cancelled.
+        case noChange
+        /// Identical to the change already waiting (same Fed figure, premium and rate): nothing new, nothing replaced.
+        case sameAsWaiting
+        /// A new change; a waiting one, if any, is replaced.
+        case newChange
+    }
 
-    /// Propose may be tapped: valid, the figures loaded, nothing in flight, and something to do (a different premium, or a
-    /// waiting change that proposing the premium in force would cancel).
+    public var proposalCase: ProposalCase? {
+        guard case .valid(let p) = premiumValidation, case .loaded(let b) = bank, let fed = rateBreakdown?.fedRate else { return nil }
+        let proposed = max(0, Self.hundredths(fed + p))
+        if proposed == Self.hundredths(b.ratePercent) && p == Self.hundredths(b.premiumPercent) { return .noChange }
+        if let c = pendingChange, Self.hundredths(c.benchmarkPercent) == Self.hundredths(fed), Self.hundredths(c.premiumPercent) == p,
+           Self.hundredths(c.proposedPercent) == proposed { return .sameAsWaiting }
+        return .newChange
+    }
+
+    private static func hundredths(_ d: Decimal) -> Decimal {
+        var value = d, rounded = Decimal()
+        NSDecimalRound(&rounded, &value, 2, .plain)
+        return rounded
+    }
+
+    /// A new change would replace the one that is waiting.
+    public var proposalReplacesAChange: Bool { pendingChange != nil && proposalCase == .newChange }
+
+    /// Proposing would cancel or replace a waiting change, so the manager is asked first.
+    public var proposalNeedsConfirmation: Bool { pendingChange != nil && proposalCase != .sameAsWaiting && proposalCase != nil }
+
+    /// Propose may be tapped: valid, the figures loaded, nothing in flight, and the server would do something (a new change,
+    /// or cancel the waiting one). Never disabled while the preview shows a rate the server would accept as new.
     public var canPropose: Bool {
-        guard !isProposing, rateBreakdown != nil, case .valid = premiumValidation else { return false }
-        return !premiumIsInForce || pendingChange != nil
+        guard !isProposing, let kind = proposalCase else { return false }
+        if kind == .noChange { return pendingChange != nil }
+        return true
     }
 
     /// The problem with the typed text, or nil (also nil for an empty field).
@@ -275,17 +308,17 @@ public final class SettingsModel {
         return text
     }
 
-    /// The confirmation question for Propose.
+    /// The confirmation question for Propose, true to what the server will do.
     public var proposeQuestion: String {
-        guard case .valid(let p) = premiumValidation else { return "" }
+        guard case .valid(let p) = premiumValidation, let kind = proposalCase else { return "" }
         var text = "Propose a Fed funds premium of \(Money.formatPercent(p))?"
-        if let c = pendingChange {
-            let rate = Money.formatPercent(c.proposedPercent)
-            if premiumIsInForce {
-                text += " That is the premium in force, so nothing new is proposed and the change to \(rate) that is waiting for approval is cancelled."
-            } else {
-                text += " This replaces the change to \(rate) that is waiting for approval."
-            }
+        guard let c = pendingChange else { return text }
+        let rate = Money.formatPercent(c.proposedPercent)
+        switch kind {
+        case .newChange: text += " This replaces the change to \(rate) that is waiting for approval."
+        case .noChange:
+            text += " That leaves the rate and the premium as they are, so nothing new is proposed and the change to \(rate) that is waiting for approval is cancelled."
+        case .sameAsWaiting: text += " That is the change to \(rate) that is already waiting for approval."
         }
         return text
     }
@@ -310,6 +343,8 @@ public final class SettingsModel {
         guard !isProposing, rateBreakdown != nil, case .valid(let p) = premiumValidation else { return nil }
         let preview = rateBreakdown.map { max(0, $0.fedRate + p) }
         let hadPending = pendingChange != nil
+        let proposalCaseAtTap = proposalCase
+        let waitingId = pendingChange?.id
         let retrying = proposal?.premium == p
         let attempt: Proposal
         if let kept = proposal, kept.premium == p {
@@ -329,6 +364,11 @@ public final class SettingsModel {
         do {
             let id = try await attempt.operation.send()
             abandonedPremiums = []     // this answer settles what the bank holds now
+            if let id, id == waitingId, proposalCaseAtTap == .sameAsWaiting {
+                premiumResultText = "That change is already waiting for approval in Requests. Nothing new was proposed."
+                offersRequests = true
+                return .proposed(rateChangeId: id)
+            }
             if let id {
                 let rate = preview.map { Money.formatPercent($0) } ?? "the new rate"
                 premiumResultText = "Proposed a Fed funds premium of \(Money.formatPercent(p)), a rate of \(rate) a year. It is waiting for your approval in Requests."
@@ -419,7 +459,13 @@ public final class SettingsModel {
 
     public var selectedMonth: StatementMonth {
         get { _selectedMonth }
-        set { if canChooseMonth, statementMonths.contains(newValue) { _selectedMonth = newValue } }
+        set {
+            guard canChooseMonth, statementMonths.contains(newValue), newValue != _selectedMonth else { return }
+            _selectedMonth = newValue
+            // A result or a message belongs to the month it was for; it must not sit under another month.
+            statementsResult = nil
+            statementsFailure = nil
+        }
     }
 
     /// Locked while a send is out and while an unconfirmed send is kept (it belongs to one month).
@@ -427,22 +473,31 @@ public final class SettingsModel {
     public var canSendStatements: Bool { !isSendingStatements }
     public var statementsOutcomeUnknown: Bool { statementAttempt != nil }
 
-    /// "Send December 2026 statements to everyone with an email address?" plus what else the person should know.
+    /// "Send December 2026 statements to everyone with an email address?" It always says that this emails everyone again:
+    /// the bank sends each month's statements by itself on the 1st, and this screen cannot know about sends from other
+    /// devices or earlier sessions.
     public var sendQuestion: String {
         let month = _selectedMonth
         var text = "Send \(month.title) statements to everyone with an email address?"
         if month == currentMonth { text += " This month is not over, so each statement covers entries so far." }
+        text += " This emails everyone again, including anyone who already has this statement."
+        if month != currentMonth { text += " The bank also emails each month's statements by itself on the 1st." }
         if sentMonths.contains(month) {
-            text += " You already sent them from this screen, so everyone who has an email address will get a second copy."
+            text += " You also sent them from this screen earlier."
         } else if unknownMonths.contains(month) {
-            text += " An earlier try may already have been sent, so some people may get a second copy."
+            text += " An earlier try may already have been sent."
         }
         return text
     }
 
+    /// The month the shown result is for ("December 2026"), from the result itself.
+    public var statementsResultTitle: String? {
+        statementsResult.map { StatementMonth(year: $0.year, month: $0.month).title }
+    }
+
     public var statementsSummary: String? {
-        guard let r = statementsResult, !r.alreadyRequested else { return nil }
-        return "\(r.sent) sent, \(r.skipped) skipped, \(r.failed.count) failed"
+        guard let r = statementsResult, !r.alreadyRequested, let title = statementsResultTitle else { return nil }
+        return "\(title): \(r.sent) sent, \(r.skipped) skipped, \(r.failed.count) failed"
     }
 
     public var statementsReplayText: String? {
@@ -518,10 +573,11 @@ public final class SettingsModel {
         statementAttempt = nil
         isSendingStatements = true
         statementsFailure = nil
+        statementsResult = nil
         defer { isSendingStatements = false }
         do {
             let r = try await attempt.operation.send()
-            sentMonths.insert(month)
+            if r.alreadyRequested { unknownMonths.insert(month) } else { sentMonths.insert(month) }
             resultFollowedUnknown = retrying && r.alreadyRequested
             if retrying && !r.alreadyRequested { unknownMonths.remove(month) }
             statementsResult = r
@@ -548,7 +604,10 @@ public final class SettingsModel {
 
     /// Parses a typed premium exactly (no floating point), with the locale's decimal separator, "-" or the minus sign.
     nonisolated public static func parsePremium(_ text: String, locale: Locale) -> PremiumValidation {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Locales such as Hebrew, Arabic and Persian put direction marks (format characters) around a number.
+        var plain = String.UnicodeScalarView()
+        plain.append(contentsOf: text.unicodeScalars.filter { $0.properties.generalCategory != .format })
+        let trimmed = String(plain).trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return .empty }
         let bad = PremiumValidation.invalid(premiumProblemText)
         var chars = Substring(trimmed)

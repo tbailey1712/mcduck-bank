@@ -224,7 +224,7 @@ struct SettingsView: View {
 
     private func proposeTapped() {
         premiumFocused = false
-        if model.proposalReplacesAChange { confirmingPropose = true } else { Task { _ = await model.proposePremium() } }
+        if model.proposalNeedsConfirmation { confirmingPropose = true } else { Task { _ = await model.proposePremium() } }
     }
 
     // MARK: Registration
@@ -396,6 +396,7 @@ struct SettingsView: View {
         }
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         if let text = value("-settingsPremium") { model.premiumText = text }
+        if args.contains("-settingsConfirmStatements") { confirmingStatements = true }
         if args.contains("-settingsSendStatements") { await model.sendStatements() }
         if let id = value("-settingsScroll") {
             try? await Task.sleep(nanoseconds: 800_000_000)

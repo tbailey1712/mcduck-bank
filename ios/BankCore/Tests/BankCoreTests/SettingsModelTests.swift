@@ -106,16 +106,88 @@ final class SettingsModelTests: XCTestCase {
         XCTAssertTrue(m.premiumIsInForce)
         m.premiumText = "-2.11"
         XCTAssertFalse(m.premiumIsInForce)
-        m.premiumText = "-2.1"
-        XCTAssertFalse(m.canPropose, "nothing to propose: it is the premium in force and nothing is waiting")
         m.premiumText = "-1.89"
         XCTAssertTrue(m.canPropose)
+    }
+
+    func test_noChange_isNothingToDo_whenTheRateAndThePremiumAreBothInForce() {
+        let (m, _, _) = loaded()       // Fed 4.14, premium -2.14 = rate 2.00: exactly what is in force
+        m.premiumText = "-2.14"
+        XCTAssertEqual(m.proposalCase, .noChange)
+        XCTAssertFalse(m.canPropose)
+    }
+
+    func test_movedFedRate_samePremium_isANewChange_notNoChange() {
+        // The rate check has read Fed 4.39: -2.14 now means 2.25%, not the 2.00% in force.
+        let (m, _, _) = loaded(settings: privateSettings(fed: "4.39", date: "2026-11-25"))
+        m.premiumText = "-2.14"
+        XCTAssertEqual(m.previewText, "Fed 4.39% + premium -2.14% = 2.25% a year")
+        XCTAssertEqual(m.proposalCase, .newChange)
+        XCTAssertTrue(m.canPropose, "the preview shows a rate the server would accept")
+        XCTAssertEqual(m.proposeQuestion, "Propose a Fed funds premium of -2.14%?")
+        XCTAssertFalse(m.proposalNeedsConfirmation)
+    }
+
+    func test_movedFedRate_theRateChecksOwnProposalWaiting_isTheSameAsWaiting() {
+        let waiting = change("rc-check", proposed: "2.25", premium: "-2.14", fed: "4.39")
+        let (m, _, _) = loaded(settings: privateSettings(fed: "4.39", date: "2026-11-25"), pending: [waiting])
+        m.premiumText = "-2.14"
+        XCTAssertEqual(m.proposalCase, .sameAsWaiting)
+        XCTAssertTrue(m.canPropose)
+        XCTAssertFalse(m.proposalNeedsConfirmation)
+        XCTAssertFalse(m.proposeQuestion.contains("cancelled"), m.proposeQuestion)
+        XCTAssertFalse(m.proposeQuestion.contains("replaces"), m.proposeQuestion)
+        XCTAssertTrue(m.proposeQuestion.contains("already waiting"), m.proposeQuestion)
+    }
+
+    func test_movedFedRate_aWaitingChangeOfAnotherPremium_isReplaced_notCancelled() {
+        let (m, _, _) = loaded(settings: privateSettings(fed: "4.39", date: "2026-11-25"), pending: [change()])
+        m.premiumText = "-2.14"
+        XCTAssertEqual(m.proposalCase, .newChange)
+        XCTAssertTrue(m.proposalNeedsConfirmation)
+        XCTAssertEqual(m.proposeQuestion, "Propose a Fed funds premium of -2.14%? This replaces the change to 2.25% that is waiting for approval.")
+    }
+
+    func test_sameRateAndPremiumAsInForce_withAChangeWaiting_isCancelled() {
+        let (m, _, _) = loaded(pending: [change()])
+        m.premiumText = "-2.14"
+        XCTAssertEqual(m.proposalCase, .noChange)
+        XCTAssertTrue(m.proposalNeedsConfirmation)
+        XCTAssertTrue(m.proposeQuestion.contains("cancelled"), m.proposeQuestion)
+    }
+
+    func test_flooredRate_butADifferentPremium_isStillANewChange() {
+        // Rate 0.00 with premium -5.00 (Fed 4.14): -6.00 also floors to 0.00, but the premium differs.
+        let (m, _, _) = loaded(bank: bank(rate: "0.00", premium: "-5.00"))
+        m.premiumText = "-6"
+        XCTAssertEqual(m.proposalCase, .newChange)
+        XCTAssertTrue(m.canPropose)
+        m.premiumText = "-5"
+        XCTAssertEqual(m.proposalCase, .noChange)
+    }
+
+    func test_proposingTheChangeAlreadyWaiting_saysSo() async {
+        let waiting = change("rc-1")
+        let (m, _, calls) = loaded(pending: [waiting])
+        calls.enqueue(.updateBankSettings, "rc-1" as String?)
+        m.premiumText = "-1.89"
+        let outcome = await m.proposePremium()
+        XCTAssertEqual(outcome, .proposed(rateChangeId: "rc-1"))
+        XCTAssertEqual(m.premiumResultText, "That change is already waiting for approval in Requests. Nothing new was proposed.")
+        XCTAssertTrue(m.offersRequests)
+    }
+
+    func test_aLatestFedFigureWithoutAValidDate_isIgnored_asTheServerDoes() {
+        let (m, _, _) = loaded(settings: privateSettings(fed: "4.39", date: nil))
+        XCTAssertEqual(m.rateBreakdown?.fedRateText, "4.14%")
+        let (bad, _, _) = loaded(settings: privateSettings(fed: "4.39", date: "Nov 25"))
+        XCTAssertEqual(bad.rateBreakdown?.fedRateText, "4.14%")
     }
 
     func test_sameAsInForce_canProposeWhenAChangeIsWaiting() {
         let (m, _, _) = loaded(pending: [change()])
         m.premiumText = "-2.14"
-        XCTAssertTrue(m.canPropose, "proposing the premium in force cancels the waiting change")
+        XCTAssertTrue(m.canPropose, "proposing what is in force cancels the waiting change")
     }
 
     func test_preview_isOneSentence_andFloorsAtZero() {
@@ -409,7 +481,7 @@ final class SettingsModelTests: XCTestCase {
                                                         sentUids: ["member-1"], skippedUids: ["member-2"],
                                                         failed: [StatementFailure(uid: "manager-1", code: "email/timeout")]))
         await m.sendStatements()
-        XCTAssertEqual(m.statementsSummary, "1 sent, 1 skipped, 1 failed")
+        XCTAssertEqual(m.statementsSummary, "December 2026: 1 sent, 1 skipped, 1 failed")
         XCTAssertEqual(m.statementLines, [
             StatementLine(uid: "member-1", name: "Robin", status: .sent, detail: "Sent"),
             StatementLine(uid: "member-2", name: "Sam", status: .skipped, detail: "Skipped, no email address"),
@@ -435,7 +507,7 @@ final class SettingsModelTests: XCTestCase {
         let (m, _, calls) = loaded()
         calls.enqueue(.sendStatements, StatementsResult(year: 2026, month: 12, sent: 2, skipped: 0))
         await m.sendStatements()
-        XCTAssertEqual(m.statementsSummary, "2 sent, 0 skipped, 0 failed")
+        XCTAssertEqual(m.statementsSummary, "December 2026: 2 sent, 0 skipped, 0 failed")
         XCTAssertTrue(m.statementLines.isEmpty)
     }
 
@@ -532,22 +604,70 @@ final class SettingsModelTests: XCTestCase {
         await t.value
     }
 
-    func test_statementConfirmation_saysWhatItDoes() async {
+    private let everyoneAgain = "This emails everyone again, including anyone who already has this statement."
+    private let monthlyJob = "The bank also emails each month's statements by itself on the 1st."
+
+    func test_statementConfirmation_alwaysSaysItEmailsEveryoneAgain() async {
         let (m, _, _) = loaded()
-        XCTAssertEqual(m.sendQuestion, "Send December 2026 statements to everyone with an email address?")
+        XCTAssertEqual(m.sendQuestion, "Send December 2026 statements to everyone with an email address? \(everyoneAgain) \(monthlyJob)")
         m.selectedMonth = StatementMonth(year: 2027, month: 1)
         XCTAssertEqual(m.sendQuestion,
-                       "Send January 2027 statements to everyone with an email address? This month is not over, so each statement covers entries so far.")
+                       "Send January 2027 statements to everyone with an email address? This month is not over, so each statement covers entries so far. \(everyoneAgain)")
+        m.selectedMonth = StatementMonth(year: 2026, month: 6)
+        XCTAssertTrue(m.sendQuestion.contains(everyoneAgain), "whatever the month, and with nothing sent from this screen")
     }
 
-    func test_statementConfirmation_aSecondSendInTheSameMonthSaysEveryoneGetsItAgain() async {
+    func test_statementConfirmation_aSendFromThisScreenIsMentionedToo() async {
         let (m, _, calls) = loaded()
         calls.enqueue(.sendStatements, StatementsResult(year: 2026, month: 12, sent: 1, skipped: 0, sentUids: ["member-1"]))
         await m.sendStatements()
         XCTAssertEqual(m.sendQuestion,
-                       "Send December 2026 statements to everyone with an email address? You already sent them from this screen, so everyone who has an email address will get a second copy.")
+                       "Send December 2026 statements to everyone with an email address? \(everyoneAgain) \(monthlyJob) You also sent them from this screen earlier.")
         await m.sendStatements()
         XCTAssertNotEqual(skey(calls, 0), skey(calls, 1), "a second send is a new request")
+    }
+
+    func test_statementConfirmation_afterAReplay_saysItMayAlreadyHaveBeenSent_notThatItWas() async {
+        let (m, _, calls) = loaded()
+        calls.enqueueError(.sendStatements, BankError.offline)
+        calls.enqueue(.sendStatements, StatementsResult(year: 2026, month: 12, sent: 0, skipped: 0, alreadyRequested: true))
+        await m.sendStatements()
+        await m.sendStatements()
+        XCTAssertFalse(m.sendQuestion.contains("You also sent them"), m.sendQuestion)
+        XCTAssertTrue(m.sendQuestion.contains("may already have been sent"), m.sendQuestion)
+    }
+
+    func test_result_namesItsOwnMonth_andIsClearedWhenAnotherMonthIsPicked() async {
+        let (m, _, calls) = loaded()
+        calls.enqueue(.sendStatements, StatementsResult(year: 2026, month: 12, sent: 1, skipped: 0, sentUids: ["member-1"]))
+        await m.sendStatements()
+        XCTAssertEqual(m.statementsResultTitle, "December 2026")
+        XCTAssertEqual(m.statementsSummary, "December 2026: 1 sent, 0 skipped, 0 failed")
+        m.selectedMonth = StatementMonth(year: 2026, month: 10)
+        XCTAssertNil(m.statementsResult)
+        XCTAssertNil(m.statementsSummary)
+        XCTAssertTrue(m.statementLines.isEmpty)
+        XCTAssertNil(m.statementsFailureText)
+    }
+
+    func test_result_isClearedWhenANewSendStarts() async {
+        let (m, _, calls) = loaded()
+        calls.enqueue(.sendStatements, StatementsResult(year: 2026, month: 12, sent: 1, skipped: 0, sentUids: ["member-1"]))
+        await m.sendStatements()
+        let held = calls.enqueuePending(.sendStatements)
+        let t = Task { await m.sendStatements() }
+        await held.waitUntilEntered()
+        XCTAssertNil(m.statementsResult, "the earlier result must not sit beside a send that is out")
+        held.succeed(StatementsResult(year: 2026, month: 12, sent: 0, skipped: 0))
+        await t.value
+        XCTAssertNotNil(m.statementsResult)
+    }
+
+    func test_replayText_namesItsMonth() async {
+        let (m, _, calls) = loaded()
+        calls.enqueue(.sendStatements, StatementsResult(year: 2026, month: 12, sent: 0, skipped: 0, alreadyRequested: true))
+        await m.sendStatements()
+        XCTAssertEqual(m.statementsResultTitle, "December 2026")
     }
 
     func test_statementConfirmation_unknownEarlierTryIsMentioned_forTheSameMonth() async {
@@ -556,6 +676,73 @@ final class SettingsModelTests: XCTestCase {
         await m.sendStatements()
         m.startNewStatementsRequest()
         XCTAssertTrue(m.sendQuestion.contains("may already have been sent"), m.sendQuestion)
+    }
+
+    // MARK: a sign-in or role answer to a retry proves nothing about the unknown earlier attempt
+
+    func test_propose_timeoutThenNotSignedIn_keepsTheKeyAndTheNote() async {
+        let (m, _, calls) = loaded()
+        calls.enqueueError(.updateBankSettings, BankError.offline)
+        calls.enqueueError(.updateBankSettings, BankError.notSignedIn)
+        m.premiumText = "-1.89"
+        _ = await m.proposePremium()
+        _ = await m.proposePremium()
+        XCTAssertEqual(m.premiumFailure, .notSignedIn)
+        XCTAssertTrue(m.premiumFailureText?.contains("not create a second") == true, m.premiumFailureText ?? "")
+        _ = await m.proposePremium()
+        XCTAssertEqual(ukey(calls, 0), ukey(calls, 1))
+        XCTAssertEqual(ukey(calls, 1), ukey(calls, 2), "still the first key: the first call may have landed")
+    }
+
+    func test_registration_timeoutThenManagersOnly_keepsTheKeyAndTheNote() async {
+        let (m, _, calls) = loaded()
+        calls.enqueueError(.updateBankSettings, BankError.offline)
+        calls.enqueueError(.updateBankSettings, BankError.managersOnly)
+        await m.setRegistration(true)
+        await m.setRegistration(true)
+        XCTAssertEqual(m.registrationFailure, .managersOnly)
+        XCTAssertTrue(m.registrationOutcomeUnknown)
+        XCTAssertTrue(m.registrationFailureText?.contains("could not confirm") == true, m.registrationFailureText ?? "")
+        await m.setRegistration(true)
+        XCTAssertEqual(ukey(calls, 0), ukey(calls, 1))
+        XCTAssertEqual(ukey(calls, 1), ukey(calls, 2))
+    }
+
+    func test_statements_timeoutThenNotInABank_keepsTheKeyAndTheNote() async {
+        let (m, _, calls) = loaded()
+        calls.enqueueError(.sendStatements, BankError.offline)
+        calls.enqueueError(.sendStatements, BankError.notInABank)
+        await m.sendStatements()
+        await m.sendStatements()
+        XCTAssertTrue(m.statementsOutcomeUnknown)
+        XCTAssertTrue(m.statementsFailureText?.contains("Some may have been sent") == true, m.statementsFailureText ?? "")
+        XCTAssertFalse(m.canChooseMonth)
+        await m.sendStatements()
+        XCTAssertEqual(skey(calls, 0), skey(calls, 1))
+        XCTAssertEqual(skey(calls, 1), skey(calls, 2))
+    }
+
+    // MARK: bidi marks and other format characters
+
+    func test_premium_roundTripsThroughEveryLocalesOwnFormatting() {
+        for id in ["en_US", "de_DE", "he_IL", "ar_SA", "ar_EG", "fa_IR", "sv_SE", "fr_FR", "hi_IN"] {
+            let locale = Locale(identifier: id)
+            for value in ["-2.14", "0.25", "20", "-20", "0"] {
+                let text = SettingsModel.formatPremium(Decimal(string: value)!, locale: locale)
+                XCTAssertEqual(SettingsModel.parsePremium(text, locale: locale), .valid(Decimal(string: value)!), "\(id): \(value) -> \(text.unicodeScalars.map { String($0.value, radix: 16) })")
+            }
+        }
+    }
+
+    func test_premium_ignoresFormatCharacters() {
+        let us = Locale(identifier: "en_US")
+        XCTAssertEqual(SettingsModel.parsePremium("\u{200E}-2.14\u{200F}", locale: us), .valid(Decimal(string: "-2.14")!))
+        XCTAssertEqual(SettingsModel.parsePremium("\u{061C}-2.14", locale: us), .valid(Decimal(string: "-2.14")!))
+        XCTAssertEqual(SettingsModel.parsePremium("\u{2066}1.5\u{2069}", locale: us), .valid(Decimal(string: "1.5")!))
+        // A hebrew-locale model starts with a valid field.
+        let (m, _, _) = loaded(locale: Locale(identifier: "he_IL"))
+        XCTAssertEqual(m.premiumValidation, .valid(Decimal(string: "-2.14")!))
+        XCTAssertNil(m.premiumProblem)
     }
 
     // MARK: listeners
