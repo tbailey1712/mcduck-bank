@@ -26,6 +26,15 @@ public enum BankError: Error, Equatable {
         return false
     }
 
+    /// The server checks sign-in and role before it looks at the key (contract 2.1), so these answers to a retry prove
+    /// nothing about an earlier attempt whose outcome was unknown: that attempt may still have been applied.
+    public var saysNothingAboutEarlierAttempt: Bool {
+        switch self {
+        case .notSignedIn, .notInABank, .managersOnly: return true
+        default: return false
+        }
+    }
+
     /// `code` is the Firebase callable error code, lower-case and hyphenated.
     public static func from(code: String, message: String) -> BankError {
         let message = message.isEmpty ? "Something went wrong. Please try again." : message

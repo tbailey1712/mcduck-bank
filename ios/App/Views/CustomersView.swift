@@ -12,6 +12,14 @@ struct CustomersView: View {
     @State private var path: [String] = []
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    /// Screenshots only: `-debugFailingAccount` makes the customer's account fail to load (labelled preview data source).
+    private var accountReads: BankReading {
+        #if DEBUG
+        if AppEnvironment.current == .emulator, ProcessInfo.processInfo.arguments.contains("-debugFailingAccount") { return PreviewBank(.failing) }
+        #endif
+        return reads
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
@@ -57,7 +65,8 @@ struct CustomersView: View {
             .toolbar(.hidden, for: .navigationBar)
             #endif
             .navigationDestination(for: String.self) { uid in
-                CustomerAccountView(uid: uid, identity: identity, reads: reads, calls: calls, customers: model)
+                CustomerAccountView(uid: uid, identity: identity, reads: accountReads, calls: calls, customers: model)
+                    .id(uid)
             }
             #if DEBUG
             // `-openCustomer <uid>` (screenshots only): open that customer's account once the list has loaded.

@@ -43,4 +43,14 @@ final class BankErrorTests: XCTestCase {
     func test_emptyServerMessageGetsAGenericSentence() {
         XCTAssertFalse(BankError.from(code: "unknown", message: "").message.isEmpty)
     }
+
+    func test_saysNothingAboutEarlierAttempt_onlyForSignInAndRoleAnswers() {
+        // The server checks sign-in and role before it looks at the key (contract 2.1), so these say nothing about a
+        // first attempt whose outcome was unknown.
+        for e in [BankError.notSignedIn, .notInABank, .managersOnly] { XCTAssertTrue(e.saysNothingAboutEarlierAttempt, "\(e)") }
+        let retryable = BankError.retryable(code: "internal", message: "x")
+        for e in [BankError.refused("x"), .keyReused, .offline, .registrationClosed, retryable] {
+            XCTAssertFalse(e.saysNothingAboutEarlierAttempt, "\(e)")
+        }
+    }
 }

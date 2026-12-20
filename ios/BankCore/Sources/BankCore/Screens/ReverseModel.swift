@@ -84,25 +84,56 @@ public final class ReverseModel {
     public var dateText: String { DisplayText.longDate(businessDate: row.businessDate) ?? row.businessDate }
     /// "Withdrawal (-$15.00)"
     public var summaryTitle: String { "\(row.displayTitle) (\(Money.formatSigned(row.amount, direction: row.direction)))" }
-    public var summaryLines: [String] { ["Account: \(accountName)", "Dated: \(dateText)"] }
+    public var summaryLines: [String] {
+        ["Account: \(accountName)" + (row.userId == houseUid ? " (house account)" : ""), "Dated: \(dateText)"]
+    }
 
-    /// What else changes: a withdrawal also paid the house account, and everything posted together is reversed together.
-    public var scopeNotes: [String] {
-        var notes: [String] = []
-        if row.type == .withdrawal, row.userId != houseUid {
-            notes.append("This also reverses the matching deposit in the house account.")
+    private enum Scope { case single, memberSideOfTwoLegs, houseSideOfTwoLegs, maybeTwoLegs }
+
+    /// Which accounts the reversal touches, from the row alone (the other row is not loaded). A withdrawal is posted as
+    /// `{key}_0` on the member and `{key}_1`, a deposit, on the house account (contract 2.8; approvals and migrated
+    /// withdrawals the same way, with the request id or the withdrawal's `migrated_` transfer id on the house row).
+    private var scope: Scope {
+        let isHouseRow = row.userId == houseUid
+        let houseLeg = row.type == .deposit && (row.id == row.transferId + "_1" || row.requestId != nil
+            || (row.transferId.hasPrefix("migrated_") && row.transferId != "migrated_" + row.id))
+        if houseLeg && (isHouseRow || houseUid == nil) { return .houseSideOfTwoLegs }
+        if row.type == .withdrawal && !isHouseRow {
+            return houseUid == nil ? .maybeTwoLegs : .memberSideOfTwoLegs
         }
-        notes.append("Everything posted together with this entry is reversed with it.")
-        return notes
+        return .single
+    }
+
+    private var houseLabel: String {
+        houseUid.flatMap(name(of:)).map { "the house account (\($0))" } ?? "the house account"
+    }
+
+    /// What else changes, said only when it is true: another account is also reversed and, on the house side, its owner is told.
+    public var scopeNotes: [String] {
+        switch scope {
+        case .single: return []
+        case .memberSideOfTwoLegs: return ["This also reverses the matching deposit in \(houseLabel)."]
+        case .maybeTwoLegs: return ["If this withdrawal also paid the house account, that deposit is reversed too."]
+        case .houseSideOfTwoLegs:
+            return ["This is the house side of a customer's withdrawal. Reversing it also returns the money to that customer's account, and they will be notified."]
+        }
     }
 
     public var ownerNotice: String {
+        if scope == .houseSideOfTwoLegs {      // the server tells the customer and not the house (contract 2.9)
+            return "The customer who made the withdrawal will be notified and will see this reason in their transaction history."
+        }
         let who = name(of: row.userId) ?? "The account owner"
         return "\(who) will be notified and will see this reason in their transaction history."
     }
 
     public var successSentence: String {
-        "Reversed the \(row.displayTitle.lowercased()) of \(Money.format(row.amount)) on \(accountName == "This account" ? "this account" : accountName + "'s account")."
+        let base = "Reversed the \(row.displayTitle.lowercased()) of \(Money.format(row.amount)) on \(accountName == "This account" ? "this account" : accountName + "'s account")."
+        switch scope {
+        case .memberSideOfTwoLegs: return base + " It also reversed the matching deposit in the house account."
+        case .houseSideOfTwoLegs: return base + " It also reversed the matching withdrawal on a customer's account."
+        case .single, .maybeTwoLegs: return base
+        }
     }
 
     /// "Robin's balance is now below zero." for each account the server reports, after a success.
@@ -132,6 +163,8 @@ public final class ReverseModel {
     }
     public var canSend: Bool { fieldsEnabled && unavailableReason == nil && !trimmedReason.isEmpty && !reasonTooLong }
     /// Not while the call is in flight: the reversal may happen, and closing would hide the outcome.
+    /// The history on screen may be out of date: the reversal went through, or its outcome is unknown.
+    public var mayHaveChangedTheLedger: Bool { state == .sent || mayHaveBeenSent || earlierAttemptMayExist }
     public var canDismiss: Bool { state != .sending }
     public var needsDismissWarning: Bool {
         (mayHaveBeenSent || earlierAttemptMayExist) && state != .sent && state != .sending
@@ -190,6 +223,8 @@ public final class ReverseModel {
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Please try again.")
             if Self.outcomeIsUnknown(e) {
                 mayHaveBeenSent = true       // keep `operation`: the retry must reuse its key
+            } else if mayHaveBeenSent && e.saysNothingAboutEarlierAttempt {
+                // A sign-in or role refusal of the retry proves nothing about the first attempt: still unknown.
             } else {
                 operation = nil              // definite refusal: nothing was reversed
                 mayHaveBeenSent = false

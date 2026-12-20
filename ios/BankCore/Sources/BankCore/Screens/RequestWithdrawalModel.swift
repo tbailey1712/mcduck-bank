@@ -200,6 +200,8 @@ public final class RequestWithdrawalModel {
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Please try again.")
             if Self.outcomeIsUnknown(e) {
                 mayHaveBeenSent = true                             // keep `operation`: the retry must reuse its key
+            } else if mayHaveBeenSent && e.saysNothingAboutEarlierAttempt {
+                // A sign-in or role refusal of the retry proves nothing about the first attempt: still unknown.
             } else {
                 operation = nil                                    // definite refusal: nothing was created
                 operationAmount = nil

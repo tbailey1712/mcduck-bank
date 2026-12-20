@@ -638,4 +638,28 @@ final class RequestsModelTests: XCTestCase {
         XCTAssertNil(m.errors["req-1"])
         XCTAssertNil(m.lockedDecision(for: "req-1"))
     }
+
+    func test_signInRefusalOnTryAgain_keepsTheKeyOfTheUnknownDecision() async {
+        let (m, _, calls) = loaded(requests: [request()], accounts: [account()])
+        calls.enqueueError(.approveWithdrawalRequest, BankError.offline)
+        await m.approve(request())
+        calls.enqueueError(.approveWithdrawalRequest, BankError.notSignedIn)
+        await m.approve(request())
+        XCTAssertTrue(m.canApprove("req-1"))
+        XCTAssertFalse(m.canReject("req-1"), "the first attempt may have gone through: only the same decision can be retried")
+        await m.approve(request())
+        let keys = calls.calls.compactMap { $0.key }
+        XCTAssertEqual(keys.count, 3)
+        XCTAssertEqual(Set(keys).count, 1)
+    }
+
+    func test_signInRefusalOnAFirstDecision_endsTheAction() async {
+        let (m, _, calls) = loaded(requests: [request()], accounts: [account()])
+        calls.enqueueError(.approveWithdrawalRequest, BankError.notSignedIn)
+        await m.approve(request())
+        await m.approve(request())
+        let keys = calls.calls.compactMap { $0.key }
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertNotEqual(keys[0], keys[1])
+    }
 }

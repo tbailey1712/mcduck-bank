@@ -562,6 +562,82 @@ final class AddTransactionModelTests: XCTestCase {
         await t.value
         XCTAssertTrue(m.canDismiss)
     }
+
+    // MARK: fix round 1
+
+    func test_signInRefusalOnTryAgain_doesNotSettleAnUnknownAttempt() async {
+        let (m, calls) = make()
+        review(m)
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        await m.send()
+        calls.enqueueError(.adminCreateTransaction, BankError.notSignedIn)
+        await m.send()
+        XCTAssertTrue(m.mayHaveBeenSent)
+        XCTAssertTrue(m.needsDismissWarning)
+        XCTAssertEqual(m.failureMessage, "Sign in to continue.")
+        await m.send()
+        let p = posts(calls)
+        XCTAssertEqual(p.count, 3)
+        XCTAssertEqual(Set(p.map(\.key)).count, 1)
+        XCTAssertEqual(m.step, .sent)
+        XCTAssertNil(m.earlierAttemptNote)
+    }
+
+    func test_signInRefusalOnAFirstSend_isDefinite() async {
+        let (m, calls) = make()
+        review(m)
+        calls.enqueueError(.adminCreateTransaction, BankError.managersOnly)
+        await m.send()
+        XCTAssertFalse(m.mayHaveBeenSent)
+        XCTAssertFalse(m.needsDismissWarning)
+    }
+
+    func test_confirmationAndCall_comeFromTheSameValues() async {
+        let (m, calls) = make(uid: "member-2")
+        m.type = .withdrawal
+        m.businessDate = "2026-11-20"
+        review(m, "15.50", "Books")
+        XCTAssertEqual(m.confirmationSentence, "Withdraw $15.50 from Sam's account, dated Nov 20, 2026?")
+        await m.send()
+        let p = posts(calls)
+        XCTAssertEqual(p.count, 1)
+        XCTAssertEqual(p.at(0)?.uid, "member-2")
+        XCTAssertEqual(p.at(0)?.type, .withdrawal)
+        XCTAssertEqual(p.at(0)?.amount, Cents(value: 1_550))
+        XCTAssertEqual(p.at(0)?.date, "2026-11-20")
+    }
+
+    func test_changingOnlyTheTypeOrOnlyTheDate_afterAnUnknownOutcome_keepsTheNoteAndWarning() async {
+        let edits: [(String, (AddTransactionModel) -> Void)] = [
+            ("account", { $0.uid = "member-2" }), ("type", { $0.type = .interest }),
+            ("date", { $0.businessDate = "2026-12-19" }), ("description", { $0.description = "Other" })]
+        for (what, edit) in edits {
+            let (m, calls) = make()
+            review(m)
+            calls.enqueueError(.adminCreateTransaction, timeout)
+            await m.send()
+            m.editEntry()
+            edit(m)
+            XCTAssertNotNil(m.earlierAttemptNote, what)
+            XCTAssertTrue(m.needsDismissWarning, what)
+        }
+    }
+
+    func test_addAnother_afterABackDatedEntry_isCentralTodayAgain() async {
+        let (m, _) = make()
+        m.businessDate = "2026-11-15"
+        review(m)
+        await m.send()
+        m.addAnother()
+        XCTAssertEqual(m.businessDate, "2026-12-20")
+    }
+
+    func test_withdrawalNote_whenTheHouseIsNotKnown_isHedged() {
+        let (m, _) = make(houseUid: nil)
+        m.type = .withdrawal
+        review(m, "15.00")
+        XCTAssertEqual(m.confirmationNotes, ["Unless this is the house account, the same amount is also added to the house account."])
+    }
 }
 
 extension Array {

@@ -70,9 +70,9 @@ struct EntryDetailView: View {
         }
         .background(Theme.surfaceContainer)
         .sheet(item: $reversing, onDismiss: {
-            // After a success (Done, or a swipe once it is over) the history reloads and this stale detail closes;
+            // After a success, or an unknown outcome (Done, or a swipe once it is over) the history reloads and this stale detail closes;
             // anything else leaves the entry as it was.
-            let reversed = lastReversal?.state == .sent
+            let reversed = lastReversal?.mayHaveChangedTheLedger == true
             lastReversal = nil
             if reversed { reverse?.onReversed(); onReversed() }
         }) { model in

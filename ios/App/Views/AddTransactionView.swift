@@ -334,6 +334,7 @@ struct AddTransactionView: View {
     /// `-addDescription <text>`, `-addDate <YYYY-MM-DD>` fill the form; `-addReview` goes to the confirmation and
     /// `-addSend` also sends.
     private func debugDrive() async {
+        guard AppEnvironment.current == .emulator else { return }     // never posts money outside the emulators
         let args = ProcessInfo.processInfo.arguments
         func value(_ flag: String) -> String? {
             guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }

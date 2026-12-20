@@ -143,7 +143,8 @@ final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
 
     func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] {
         let r = try await send("reverseTransaction", ["key": key.value, "transferId": transferId, "reason": reason])
-        return r["negativeUids"] as? [String] ?? []
+        guard let negative = r["negativeUids"] as? [String] else { throw Self.badReply }   // never hide a below-zero report
+        return negative
     }
 
     func approveRateChange(key: OperationKey, rateChangeId: String) async throws {

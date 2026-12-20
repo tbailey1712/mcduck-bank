@@ -29,7 +29,8 @@ struct CustomerAccountView: View {
     }
 
     var body: some View {
-        HomeView(model: home, photoURL: nil, onSeeAll: { showHistory = true }, onAddTransaction: openAdd)
+        HomeView(model: home, photoURL: nil, onSeeAll: { showHistory = true }, onAddTransaction: openAdd,
+                 canAddTransaction: !customers.accounts.isEmpty)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -42,6 +43,7 @@ struct CustomerAccountView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
                     .navigationTitle(title)
+                    .onDisappear { transactions.stop() }
             }
             .sheet(item: $adding, onDismiss: { Task { await transactions.refresh() } }) { model in
                 AddTransactionView(model: model)
@@ -52,7 +54,9 @@ struct CustomerAccountView: View {
                 debugOpen()
                 #endif
             }
-            .onDisappear { if !showHistory { home.stop(); transactions.stop() } }
+            // Home's listeners stop whenever this screen is covered (they restart on return); the history stops with its own
+            // screen, so popping straight to the list leaves nothing registered.
+            .onDisappear { home.stop() }
     }
 
     private func openAdd() {

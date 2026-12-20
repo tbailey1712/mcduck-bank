@@ -192,7 +192,11 @@ public final class AddTransactionModel {
 
     /// What else the entry does: a withdrawal also credits the house account (not when it is the house's own).
     public var confirmationNotes: [String] {
-        type == .withdrawal && chosenUid != houseUid ? ["The same amount is added to the house account."] : []
+        guard type == .withdrawal, chosenUid != houseUid else { return [] }
+        if houseUid == nil {     // not known (yet): hedge rather than say something false for the house's own account
+            return ["Unless this is the house account, the same amount is also added to the house account."]
+        }
+        return ["The same amount is added to the house account."]
     }
 
     /// "Deposited $25.00 into Robin's account."
@@ -321,6 +325,8 @@ public final class AddTransactionModel {
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Please try again.")
             if Self.outcomeIsUnknown(e) {
                 mayHaveBeenSent = true           // keep `operation`: the retry must reuse its key
+            } else if mayHaveBeenSent && e.saysNothingAboutEarlierAttempt {
+                // A sign-in or role refusal of the retry proves nothing about the first attempt: still unknown.
             } else {
                 operation = nil                  // definite refusal: nothing was posted
                 operationAttempt = nil

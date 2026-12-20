@@ -408,4 +408,29 @@ final class RequestWithdrawalModelTests: XCTestCase {
         m.amountText = "9999"
         XCTAssertEqual(m.sendDisabledReason, "That's more than your $980.00 available balance.")
     }
+
+    func test_signInRefusalOnRetry_doesNotSettleAnUnknownAttempt() async {
+        let (m, calls) = make()
+        fill(m)
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        await m.send()
+        calls.enqueueError(.createWithdrawalRequest, BankError.notSignedIn)
+        await m.send()
+        XCTAssertTrue(m.mayHaveBeenSent, "the sign-in answer says nothing about the first attempt")
+        XCTAssertTrue(m.needsDismissWarning)
+        await m.send()
+        let sent = createCalls(calls)
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertEqual(Set(sent.map(\.key)).count, 1, "still the first attempt's key")
+        XCTAssertEqual(m.state, .sent)
+    }
+
+    func test_signInRefusalOnAFirstAttempt_isDefinite() async {
+        let (m, calls) = make()
+        fill(m)
+        calls.enqueueError(.createWithdrawalRequest, BankError.managersOnly)
+        await m.send()
+        XCTAssertFalse(m.mayHaveBeenSent)
+        XCTAssertFalse(m.needsDismissWarning)
+    }
 }

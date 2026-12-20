@@ -10,10 +10,11 @@ final class ReverseModelTests: XCTestCase {
 
     /// Row id and transfer id differ on purpose: the server wants the transfer id.
     private func row(type: EntryType = .withdrawal, uid: String = "member-1", cents: Int = 1_500, direction: Direction = .debit,
-                     reverses: String? = nil, reversedBy: String? = nil) -> LedgerRow {
-        LedgerRow(id: "key-9_0", userId: uid, amount: Cents(value: cents), direction: direction, type: type, rawType: type.rawValue,
+                     reverses: String? = nil, reversedBy: String? = nil, id: String = "key-9_0", transferId: String = "key-9",
+                     requestId: String? = nil) -> LedgerRow {
+        LedgerRow(id: id, userId: uid, amount: Cents(value: cents), direction: direction, type: type, rawType: type.rawValue,
                   description: "Books", timestamp: Date(timeIntervalSince1970: 1_700_000_000), businessDate: "2026-11-20",
-                  transferId: "key-9", balanceAfter: nil, requestId: nil, reverses: reverses, reversedBy: reversedBy)
+                  transferId: transferId, balanceAfter: nil, requestId: requestId, reverses: reverses, reversedBy: reversedBy)
     }
     private func make(_ r: LedgerRow? = nil, houseUid: String? = "manager-1") -> (ReverseModel, FakeBankCalling) {
         let calls = FakeBankCalling()
@@ -242,19 +243,97 @@ final class ReverseModelTests: XCTestCase {
         XCTAssertEqual(c.accountName, "Sam")
     }
 
-    func test_scope_aWithdrawalReversesTheHouseSideToo() {
-        let (m, _) = make()
-        XCTAssertEqual(m.scopeNotes, ["This also reverses the matching deposit in the house account.",
-                                      "Everything posted together with this entry is reversed with it."])
-        let (h, _) = make(row(uid: "manager-1"))
-        XCTAssertEqual(h.scopeNotes, ["Everything posted together with this entry is reversed with it."], "the house's own withdrawal has one side")
+    private let houseSideNote = "This is the house side of a customer's withdrawal. Reversing it also returns the money to that customer's account, and they will be notified."
+
+    func test_scope_oneLeg_saysNothingAboutAnotherAccount() {
         let (d, _) = make(row(type: .deposit, direction: .credit))
-        XCTAssertEqual(d.scopeNotes, ["Everything posted together with this entry is reversed with it."])
+        XCTAssertEqual(d.scopeNotes, [])
+        let (h, _) = make(row(uid: "manager-1"))
+        XCTAssertEqual(h.scopeNotes, [], "the house's own withdrawal has one side")
+        let (own, _) = make(row(type: .deposit, uid: "manager-1", direction: .credit))   // a plain deposit into the house
+        XCTAssertEqual(own.scopeNotes, [])
+        XCTAssertEqual(own.ownerNotice, "Pat will be notified and will see this reason in their transaction history.")
+    }
+
+    func test_scope_twoLeg_fromTheMemberSide_namesTheHouseAccount() {
+        let (m, _) = make()
+        XCTAssertEqual(m.scopeNotes, ["This also reverses the matching deposit in the house account (Pat)."])
+        XCTAssertEqual(m.ownerNotice, "Robin will be notified and will see this reason in their transaction history.")
+        XCTAssertTrue(m.successSentence.hasSuffix("It also reversed the matching deposit in the house account."), m.successSentence)
+    }
+
+    func test_scope_twoLeg_fromTheHouseSide_saysAnotherAccountChangesAndItsOwnerIsTold() {
+        let houseLeg = row(type: .deposit, uid: "manager-1", direction: .credit, id: "key-9_1")
+        let (m, _) = make(houseLeg)
+        XCTAssertEqual(m.scopeNotes, [houseSideNote])
+        XCTAssertEqual(m.ownerNotice, "The customer who made the withdrawal will be notified and will see this reason in their transaction history.")
+        XCTAssertEqual(m.summaryLines, ["Account: Pat (house account)", "Dated: Nov 20, 2026"])
+        XCTAssertTrue(m.successSentence.hasSuffix("It also reversed the matching withdrawal on a customer's account."), m.successSentence)
+    }
+
+    func test_scope_twoLeg_houseSide_isAlsoRecognisedByARequestIdOrAMigratedTransferId() {
+        let viaRequest = row(type: .deposit, uid: "manager-1", direction: .credit, id: "t_0", transferId: "t", requestId: "req-1")
+        XCTAssertEqual(make(viaRequest).0.scopeNotes, [houseSideNote])
+        let migrated = row(type: .deposit, uid: "manager-1", direction: .credit, id: "dep-7", transferId: "migrated_wd-3")
+        XCTAssertEqual(make(migrated).0.scopeNotes, [houseSideNote], "a migrated house deposit carries the withdrawal's transfer id")
+        let migratedOwn = row(type: .deposit, uid: "manager-1", direction: .credit, id: "dep-8", transferId: "migrated_dep-8")
+        XCTAssertEqual(make(migratedOwn).0.scopeNotes, [], "its own transfer id: one leg")
+    }
+
+    func test_scope_whenTheHouseIsNotKnown() {
+        let (m, _) = make(row(), houseUid: nil)
+        XCTAssertEqual(m.scopeNotes, ["If this withdrawal also paid the house account, that deposit is reversed too."])
+        let (l, _) = make(row(type: .deposit, uid: "manager-1", direction: .credit, id: "key-9_1"), houseUid: nil)
+        XCTAssertEqual(l.scopeNotes, [houseSideNote], "an _1 row id is always the house leg")
+        XCTAssertEqual(make(row(type: .deposit, direction: .credit), houseUid: nil).0.scopeNotes, [])
     }
 
     func test_ownerNotice() {
         let (m, _) = make()
         XCTAssertEqual(m.ownerNotice, "Robin will be notified and will see this reason in their transaction history.")
+    }
+
+    func test_signInRefusalOnTryAgain_doesNotSettleAnUnknownAttempt() async {
+        let (m, calls) = make()
+        m.reason = "Mistake"
+        calls.enqueueError(.reverseTransaction, timeout)
+        _ = await m.send()
+        calls.enqueueError(.reverseTransaction, BankError.managersOnly)
+        _ = await m.send()
+        XCTAssertTrue(m.mayHaveBeenSent)
+        XCTAssertTrue(m.needsDismissWarning)
+        _ = await m.send()
+        let p = reversals(calls)
+        XCTAssertEqual(p.count, 3)
+        XCTAssertEqual(Set(p.map(\.key)).count, 1)
+        XCTAssertEqual(m.state, .sent)
+    }
+
+    func test_signInRefusalOnAFirstSend_isDefinite() async {
+        let (m, calls) = make()
+        m.reason = "Mistake"
+        calls.enqueueError(.reverseTransaction, BankError.notSignedIn)
+        _ = await m.send()
+        XCTAssertFalse(m.mayHaveBeenSent)
+        XCTAssertFalse(m.needsDismissWarning)
+    }
+
+    func test_mayHaveChangedTheLedger_afterSuccessOrAnUnknownOutcome_only() async {
+        let (m, calls) = make()
+        XCTAssertFalse(m.mayHaveChangedTheLedger)
+        m.reason = "Mistake"
+        calls.enqueueError(.reverseTransaction, BankError.refused("No."))
+        _ = await m.send()
+        XCTAssertFalse(m.mayHaveChangedTheLedger, "a definite refusal changed nothing")
+        calls.enqueueError(.reverseTransaction, timeout)
+        _ = await m.send()
+        XCTAssertTrue(m.mayHaveChangedTheLedger, "unknown: the history must be reloaded")
+        m.reason = "Other"
+        XCTAssertTrue(m.mayHaveChangedTheLedger, "still, after an edit abandoned it")
+        let (ok, _) = make()
+        ok.reason = "Fine"
+        _ = await ok.send()
+        XCTAssertTrue(ok.mayHaveChangedTheLedger)
     }
 
     func test_unknownAccountName() {
@@ -268,6 +347,6 @@ final class ReverseModelTests: XCTestCase {
         let (m, _) = make()
         m.reason = "Mistake"
         _ = await m.send()
-        XCTAssertEqual(m.successSentence, "Reversed the withdrawal of $15.00 on Robin's account.")
+        XCTAssertEqual(m.successSentence, "Reversed the withdrawal of $15.00 on Robin's account. It also reversed the matching deposit in the house account.")
     }
 }

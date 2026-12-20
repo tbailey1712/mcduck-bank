@@ -8,6 +8,8 @@ struct HomeView: View {
     var onSeeAll: () -> Void = {}
     /// Set when a manager is looking at a customer: "Add transaction" takes the place of "Request withdrawal".
     var onAddTransaction: (() -> Void)?
+    /// False while the list of accounts the sheet needs is not available.
+    var canAddTransaction = true
     @State private var requestModel: RequestWithdrawalModel?
 
     var body: some View {
@@ -73,15 +75,17 @@ struct HomeView: View {
             .accessibilityLabel(model.isOwner ? "Loading your account" : "Loading the account")
         case .failed(let error):
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
-                Text(model.identity.displayName)
-                    .textStyle(Theme.Typography.headlineLgMobile)
-                    .foregroundStyle(Theme.onSurface)
+                if model.isOwner {      // a customer's screen is already titled with the customer's name
+                    Text(model.identity.displayName)
+                        .textStyle(Theme.Typography.headlineLgMobile)
+                        .foregroundStyle(Theme.onSurface)
+                }
                 ErrorStateView(title: model.isOwner ? "Couldn't load your account" : "Couldn't load this account",
-                               message: ErrorStateView.message(for: error, offlineSuffix: " Your balance is safe."),
+                               message: ErrorStateView.message(for: error, offlineSuffix: model.isOwner ? " Your balance is safe." : " The balance is safe."),
                                retry: model.retry)
             }
         case .loaded(let account):
-            IdentityCard(name: model.isOwner ? model.identity.displayName : account.displayName,
+            IdentityCard(name: model.isOwner ? model.identity.displayName : (account.displayName.trimmingCharacters(in: .whitespaces).isEmpty ? account.email : account.displayName),
                          email: account.email,
                          role: model.isOwner ? model.identity.role : .member,
                          rateText: model.rateText,
@@ -127,6 +131,8 @@ struct HomeView: View {
             if let onAddTransaction {
                 Button("Add transaction", action: onAddTransaction)
                     .buttonStyle(PrimaryButtonStyle())
+                    .disabled(!canAddTransaction)
+                    .accessibilityHint(canAddTransaction ? "" : "The list of accounts is not loaded yet.")
             } else if model.isOwner {
                 Button("Request withdrawal") { requestModel = model.makeRequestWithdrawalModel() }
                     .buttonStyle(PrimaryButtonStyle())

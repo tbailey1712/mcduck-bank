@@ -332,8 +332,10 @@ public final class RequestsModel {
         guard canDecide(id), itemExists(id), (lockedDecision(for: id) ?? decision) == decision else { return }
         // The same decision with the same note retries with the same key; anything else is a new action.
         let attempt: Attempt
+        var retrying = false
         if let kept = attempts[id], kept.decision == decision, kept.reason == reason {
             attempt = kept
+            retrying = true
         } else {
             // No automatic resend: after an unknown outcome the manager decides, with "Try again" (same key).
             let calls = self.calls
@@ -355,7 +357,9 @@ public final class RequestsModel {
             // Only an unknown outcome keeps the key; a definite answer ends the action.
             switch e {
             case .retryable, .offline: break
-            default: attempts[id] = nil
+            default:
+                // A sign-in or role refusal of a retry proves nothing about the earlier, unknown attempt: keep its key.
+                if !(retrying && e.saysNothingAboutEarlierAttempt) { attempts[id] = nil }
             }
             errors[id] = e
         }
