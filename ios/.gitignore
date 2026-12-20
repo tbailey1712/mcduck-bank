@@ -1,0 +1,8 @@
+GoogleService-Info*.plist
+build/
+DerivedData/
+*.xcodeproj
+.build/
+.swiftpm/
+xcuserdata/
+.DS_Store

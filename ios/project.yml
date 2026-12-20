@@ -1,0 +1,122 @@
+name: McDuckBank
+options:
+  bundleIdPrefix: com.mcducklabs
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "14.0"
+  createIntermediateGroups: true
+configs:
+  Debug: debug
+  Stage: release
+  Release: release
+packages:
+  BankCore:
+    path: BankCore
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk
+    from: 13.3.0
+  GoogleSignIn:
+    url: https://github.com/google/GoogleSignIn-iOS
+    from: 10.1.0
+settings:
+  base:
+    SWIFT_VERSION: "5"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  McDuckBank:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - path: App
+        excludes: ["GoogleService-Info*.plist"]
+    dependencies:
+      - package: BankCore
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseFirestore
+      - package: Firebase
+        product: FirebaseFunctions
+      - package: Firebase
+        product: FirebaseMessaging
+      - package: GoogleSignIn
+        product: GoogleSignIn
+      - package: GoogleSignIn
+        product: GoogleSignInSwift
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: $(APP_DISPLAY_NAME)
+        UIUserInterfaceStyle: Dark
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UILaunchScreen: {}
+        UIBackgroundModes: [remote-notification]
+        LSApplicationCategoryType: public.app-category.finance
+    entitlements:
+      path: App/McDuckBank.entitlements
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_OUTGOING_NETWORK_CONNECTIONS: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: com.mcducklabs.mcduckbank
+          APP_DISPLAY_NAME: McDuck Bank
+          GOOGLE_PLIST: ""
+        Stage:
+          PRODUCT_BUNDLE_IDENTIFIER: com.mcducklabs.mcduckbank.stage
+          APP_DISPLAY_NAME: McDuck Bank Stage
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: STAGE
+          GOOGLE_PLIST: GoogleService-Info-Stage.plist
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: com.mcducklabs.mcduckbank
+          APP_DISPLAY_NAME: McDuck Bank
+          GOOGLE_PLIST: GoogleService-Info.plist
+    preBuildScripts:
+      - name: Copy GoogleService-Info plist (Stage and Release only)
+        basedOnDependencyAnalysis: false
+        script: |
+          # Debug uses the emulator and needs no plist. Stage/Release copy theirs if present;
+          # the app stops at launch with a clear message when it is missing.
+          if [ -n "${GOOGLE_PLIST}" ] && [ -f "${SRCROOT}/App/${GOOGLE_PLIST}" ]; then
+            DEST="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+            mkdir -p "${DEST}"
+            cp "${SRCROOT}/App/${GOOGLE_PLIST}" "${DEST}/"
+          fi
+  McDuckBankAppTests:
+    type: bundle.unit-test
+    supportedDestinations: [iOS, macOS]
+    sources: [AppTests]
+    settings:
+      base:
+        TEST_HOST[sdk=macosx*]: $(BUILT_PRODUCTS_DIR)/McDuckBank.app/Contents/MacOS/McDuckBank
+        BUNDLE_LOADER[sdk=macosx*]: $(TEST_HOST)
+        TEST_HOST[sdk=iphone*]: $(BUILT_PRODUCTS_DIR)/McDuckBank.app/McDuckBank
+        BUNDLE_LOADER[sdk=iphone*]: $(TEST_HOST)
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: McDuckBank
+schemes:
+  McDuckBank:
+    build:
+      targets:
+        McDuckBank: all
+        McDuckBankAppTests: [test]
+    run: {config: Debug}
+    test:
+      config: Debug
+      targets: [McDuckBankAppTests]
+    archive: {config: Release}
+  McDuckBank Stage:
+    build:
+      targets:
+        McDuckBank: all
+    run: {config: Stage}
+    archive: {config: Stage}
