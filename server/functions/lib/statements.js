@@ -151,7 +151,8 @@ function renderStatement(statement, { year, month, now }) {
 const hasEmail = (data) => typeof data.email === 'string' && data.email.trim() !== '';
 
 // Sends one bank's statements for a month. One account failing for any reason
-// never stops the rest; it is listed in `failed`. Nothing here logs an address.
+// never stops the rest; it is listed in `failed`. `sent` and `skipped` are counts;
+// `sentUids` and `skippedUids` name the accounts, sorted by uid. Nothing here logs an address.
 async function runStatements(ctx, bankId, {
   year, month, uid, skipEmpty,
 }) {
@@ -165,29 +166,36 @@ async function runStatements(ctx, bankId, {
     docs = [snap];
   }
   const subject = `McDuck Bank: Monthly Statement for ${month}/${year}`;
-  const out = { sent: 0, skipped: 0, failed: [] };
+  const out = {
+    sent: 0, skipped: 0, failed: [], sentUids: [], skippedUids: [],
+  };
   for (const doc of docs) {
     try {
       const data = doc.data();
       if (!hasEmail(data)) {
         out.skipped += 1;
+        out.skippedUids.push(doc.id);
         continue; // eslint-disable-line no-continue
       }
       // eslint-disable-next-line no-await-in-loop
       const statement = await loadStatement(ctx, bankId, doc.id, { year, month });
       if (skipEmpty && statement.rows.length === 0) {
         out.skipped += 1;
+        out.skippedUids.push(doc.id);
         continue; // eslint-disable-line no-continue
       }
       const html = renderStatement(statement, { year, month, now: ctx.now() });
       // eslint-disable-next-line no-await-in-loop
       await ctx.sendEmail(statement.account.email.trim(), subject, html);
       out.sent += 1;
+      out.sentUids.push(doc.id);
     } catch (err) {
       out.failed.push({ uid: doc.id, code: String((err && err.code) || 'unknown') });
       logFailure(`Statements: bank ${bankId} account ${doc.id}`, err);
     }
   }
+  out.sentUids.sort();
+  out.skippedUids.sort();
   return out;
 }
 
