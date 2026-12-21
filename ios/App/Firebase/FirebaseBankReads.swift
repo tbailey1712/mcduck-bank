@@ -69,6 +69,12 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         exists ? .present : (fromCache ? .offline : .missing)
     }
 
+    /// An empty query answer that came from the cache means "no connection", not "nothing there"; the listener stays
+    /// attached, so the server's answer replaces it (as for `documentState`).
+    static func queryState(isEmpty: Bool, fromCache: Bool) -> DocumentState {
+        (isEmpty && fromCache) ? .offline : .present
+    }
+
     /// Pure mapping of a Firestore error code (raw value) to what the person sees.
     static func bankError(domain: String, code: Int) -> BankError {
         if domain == FirestoreErrorDomain, let code = FirestoreErrorCode.Code(rawValue: code) {
@@ -104,7 +110,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
     private func decodeDocs<T>(_ docs: [QueryDocumentSnapshot], _ one: (String, [String: Any]) throws -> T) -> [T] {
         let result = Decode.list(docs.map { (id: $0.documentID, data: Self.plain($0.data())) }, one)
         for s in result.skipped {
-            log.error("skipped a document that did not decode: \(s.path, privacy: .public) field \(s.field, privacy: .public)")
+            log.error("skipped a document that did not decode: \(s.path, privacy: .private) field \(s.field, privacy: .public)")
             reportDecode(s, action: "listener")
         }
         return result.items
@@ -124,7 +130,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
                 case .present:
                     do { value = .loaded(try decode(snap.documentID, Self.plain(snap.data() ?? [:]))) }
                     catch let e as DecodeError {
-                        log.error("a document did not decode: \(e.path, privacy: .public) field \(e.field, privacy: .public)")
+                        log.error("a document did not decode: \(e.path, privacy: .private) field \(e.field, privacy: .public)")
                         self?.reportDecode(e, action: "document")
                         value = .failed(.refused("This could not be read."))
                     } catch { value = .failed(.refused("This could not be read.")) }
@@ -141,7 +147,10 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         handle.set(query.addSnapshotListener { snap, error in
             let value: Loadable<[T]>
             if let error { value = .failed(self.failed(error, action: "listener")) }
-            else if let snap { value = .loaded(self.decodeAll(snap, decode)) }
+            else if let snap {
+                if Self.queryState(isEmpty: snap.documents.isEmpty, fromCache: snap.metadata.isFromCache) == .offline { value = .failed(.offline) }
+                else { value = .loaded(self.decodeAll(snap, decode)) }
+            }
             else { return }
             Self.deliver(handle) { onChange(value) }
         })
@@ -153,7 +162,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         do { snap = try await query.getDocuments(source: .server) } catch { throw failed(error, action: "page") }
         let result = Decode.list(snap.documents.map { (id: $0.documentID, data: Self.plain($0.data())) }, decode)
         for s in result.skipped {
-            log.error("skipped a document that did not decode: \(s.path, privacy: .public) field \(s.field, privacy: .public)")
+            log.error("skipped a document that did not decode: \(s.path, privacy: .private) field \(s.field, privacy: .public)")
         }
         return (result.items, snap.documents.last, snap.documents.count, result.skipped.count, result.skipped.map(DecodeFailure.init))
     }
