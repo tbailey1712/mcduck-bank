@@ -115,7 +115,7 @@ public final class ReverseModel {
         switch scope {
         case .single: return []
         case .memberSideOfTwoLegs: return ["This also reverses the matching deposit in \(houseLabel)."]
-        case .maybeTwoLegs: return ["If this withdrawal also paid the house account, that deposit is reversed too."]
+        case .maybeTwoLegs: return ["If a house-account deposit was posted together with this withdrawal, it is reversed too."]
         case .houseSideOfTwoLegs:
             return ["This is the house side of a customer's withdrawal. Reversing it also returns the money to that customer's account, and they will be notified."]
         }
