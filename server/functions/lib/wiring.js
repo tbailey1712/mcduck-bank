@@ -73,6 +73,17 @@ async function runJob(name, run, monitor = offMonitor) {
   return result;
 }
 
+// The two handlers index.js hands to the platform: arm reporting, then run through the seam.
+const callHandler = (reporting, name, handler, makeCtx) => (request) => {
+  reporting.arm();
+  return runCall(name, handler, makeCtx, request, reporting.monitor);
+};
+
+const jobHandler = (reporting, name, run) => async () => {
+  reporting.arm();
+  await runJob(name, run, reporting.monitor);
+};
+
 // The email sender is built when the first email is about to go, so loading and
 // every call that sends none need no key. In the emulator nothing is built and
 // nothing leaves the machine; the log says only that an email was skipped.
@@ -100,5 +111,5 @@ const emulatorMessaging = {
 const inEmulator = (env = process.env) => env.FUNCTIONS_EMULATOR === 'true' && env.K_CONFIGURATION === undefined;
 
 module.exports = {
-  runCall, runJob, lazyEmailSender, emulatorMessaging, inEmulator,
+  runCall, runJob, callHandler, jobHandler, lazyEmailSender, emulatorMessaging, inEmulator,
 };

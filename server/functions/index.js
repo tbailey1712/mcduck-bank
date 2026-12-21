@@ -11,8 +11,8 @@ const { getFirestore } = require('firebase-admin/firestore');
 const { getAuth } = require('firebase-admin/auth');
 const { getMessaging } = require('firebase-admin/messaging');
 
-const { runCall, runJob, lazyEmailSender, emulatorMessaging, inEmulator } = require('./lib/wiring');
-const { createMonitor } = require('./lib/monitoring');
+const { callHandler, jobHandler, lazyEmailSender, emulatorMessaging, inEmulator } = require('./lib/wiring');
+const { createMonitor, createReporting } = require('./lib/monitoring');
 const { forEachBank } = require('./lib/jobs');
 const { createPusher } = require('./lib/push');
 const { createEmailSender } = require('./lib/email');
@@ -36,12 +36,11 @@ const DEFAULT_BANK_ID = defineString('DEFAULT_BANK_ID');
 
 // The DSN secret is bound to every function. An empty or placeholder value, or the emulator,
 // leaves reporting off. The value is read when a function runs, never at load.
-const monitor = createMonitor({ sdk: require('@sentry/node'), emulator: inEmulator() });
-
-// Called at the start of every run; starts reporting once and never throws.
-function arm() {
-  try { if (!inEmulator()) monitor.init(SENTRY_DSN.value()); } catch (e) { /* no secret value: reporting stays off */ }
-}
+const reporting = createReporting({
+  monitor: createMonitor({ loadSdk: () => require('@sentry/node'), emulator: inEmulator() }), // eslint-disable-line global-require
+  emulator: inEmulator(),
+  readDsn: () => SENTRY_DSN.value(),
+});
 
 // In the emulator reporting is always off, so the emulator is not asked for the secret.
 const reportingSecrets = () => (inEmulator() ? [] : [SENTRY_DSN]);
@@ -67,7 +66,7 @@ function makeCtx() {
 
 const callable = (name, handler, { timeoutSeconds = 60, secrets = [] } = {}) => onCall(
   { ...BASE, timeoutSeconds, secrets: [...secrets, ...reportingSecrets()] },
-  (request) => { arm(); return runCall(name, handler, makeCtx, request, monitor); },
+  callHandler(reporting, name, handler, makeCtx),
 );
 
 // Every job runs once per bank through forEachBank, which logs each outcome.
@@ -75,13 +74,10 @@ const scheduled = (name, schedule, timeoutSeconds, run, secrets = []) => onSched
   {
     ...BASE, schedule, timeZone: 'America/Chicago', retryCount: 0, timeoutSeconds, secrets: [...secrets, ...reportingSecrets()],
   },
-  async () => {
-    arm();
-    await runJob(name, async () => {
-      const ctx = makeCtx();
-      await forEachBank(ctx, name, (bankId) => run(ctx, bankId));
-    }, monitor);
-  },
+  jobHandler(reporting, name, async () => {
+    const ctx = makeCtx();
+    await forEachBank(ctx, name, (bankId) => run(ctx, bankId));
+  }),
 );
 
 exports.createWithdrawalRequest = callable('createWithdrawalRequest', createWithdrawalRequest);

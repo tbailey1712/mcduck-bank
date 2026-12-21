@@ -13,13 +13,15 @@ const PLACEHOLDERS = ['', 'placeholder', 'none', 'unset', 'disabled', 'changeme'
 const isUsableDsn = (dsn) => {
   if (typeof dsn !== 'string') return false;
   const v = dsn.trim();
-  return !PLACEHOLDERS.includes(v.toLowerCase()) && /^https:\/\/\S+$/.test(v);
+  return !PLACEHOLDERS.includes(v.toLowerCase()) && /^https:\/\/[^\s@]+@\S+$/.test(v);
 };
 
-// Tags are the only free-form values that survive, and only when they look like an identifier:
-// an email, a sentence or an amount does not fit the pattern.
+// Tags are the only free-form values that survive. Safety comes from the fixed key list and from
+// callers putting only code-chosen values under those keys (function name, kind, error code, the
+// bank id claim, the uid, a count). The pattern only keeps out emails and sentences; it does not
+// by itself exclude a number.
 const SAFE_TAG = /^[A-Za-z0-9_.:-]{1,128}$/;
-const TAG_KEYS = ['function', 'kind', 'code', 'bank_id', 'uid', 'failed_count', 'environment'];
+const TAG_KEYS = ['function', 'kind', 'code', 'bank_id', 'uid', 'failed_count'];
 
 const pickTags = (tags) => {
   const out = {};
@@ -45,7 +47,7 @@ const scrubFrame = (f) => {
 // from an allowlist, so a field added by the SDK later is dropped until it is listed here.
 function scrubEvent(event) {
   try {
-    if (!event || typeof event !== 'object') return event;
+    if (!event || typeof event !== 'object') return null;
     const tags = pickTags(event.tags);
     const values = Array.isArray(event.exception && event.exception.values) ? event.exception.values : [];
     const out = {
@@ -68,7 +70,12 @@ function scrubEvent(event) {
 }
 
 // `sdk` is @sentry/node, or a fake in tests. `emulator` is true when running in the emulator.
-function createMonitor({ sdk, emulator = false, flushMs = FLUSH_MS, options = {} }) {
+// `loadSdk` loads the SDK only once a usable DSN is seen, so a cold start with reporting off
+// never loads it.
+function createMonitor({
+  sdk: given, loadSdk = null, emulator = false, flushMs = FLUSH_MS, options = {},
+}) {
+  let sdk = given;
   let live = false;
   let initialised = false;
 
@@ -81,6 +88,7 @@ function createMonitor({ sdk, emulator = false, flushMs = FLUSH_MS, options = {}
         if (emulator || !isUsableDsn(dsn)) return false;
         if (!initialised) {
           initialised = true;
+          if (!sdk) sdk = loadSdk();
           sdk.init({
             ...options,
             dsn: dsn.trim(),
@@ -88,6 +96,14 @@ function createMonitor({ sdk, emulator = false, flushMs = FLUSH_MS, options = {}
             tracesSampleRate: 0,
             defaultIntegrations: false,
             maxBreadcrumbs: 0,
+            integrations: [],
+            // Pinned so an SDK upgrade cannot switch them on. The runtime channel injection
+            // replaces Module.prototype._compile and starts a loader thread (installed
+            // @sentry/node build/cjs/runtime/index.js:3094); none of it belongs in a server that moves money.
+            enableRuntimeChannelInjection: false,
+            enableOpenTelemetrySetup: false,
+            sendClientReports: false,
+            includeServerName: false,
             beforeSend: scrubEvent,
             beforeBreadcrumb: () => null,
           });
@@ -131,9 +147,21 @@ function createMonitor({ sdk, emulator = false, flushMs = FLUSH_MS, options = {}
   return monitor;
 }
 
+// Binds the monitor to how a function learns its DSN. arm() runs at the start of every call or
+// job: it starts reporting once and never throws. The emulator never reads the secret.
+function createReporting({ monitor, emulator = false, readDsn }) {
+  return {
+    monitor,
+    arm() {
+      if (emulator) return;
+      try { monitor.init(readDsn()); } catch (e) { /* no secret value: reporting stays off */ }
+    },
+  };
+}
+
 // What a function is wired to when nothing is configured.
 const offMonitor = { init: () => false, capture: () => false, flush: async () => false };
 
 module.exports = {
-  createMonitor, scrubEvent, isUsableDsn, offMonitor, FLUSH_MS,
+  createMonitor, createReporting, scrubEvent, isUsableDsn, offMonitor, FLUSH_MS,
 };

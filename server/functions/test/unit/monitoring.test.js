@@ -2,8 +2,13 @@
 const { test, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const { HttpsError } = require('firebase-functions/v2/https');
-const { createMonitor, scrubEvent, isUsableDsn } = require('../../lib/monitoring');
-const { runCall, runJob } = require('../../lib/wiring');
+const Module = require('node:module');
+const {
+  createMonitor, createReporting, scrubEvent, isUsableDsn,
+} = require('../../lib/monitoring');
+const {
+  runCall, runJob, callHandler, jobHandler,
+} = require('../../lib/wiring');
 
 const DSN = 'https://key@o0.ingest.example.com/1';
 
@@ -13,7 +18,9 @@ function fakeSdk() {
   sdk.init = (opts) => { sdk.inits.push(opts); };
   sdk.withScope = (fn) => { const scope = { tags: {}, setTags(t) { Object.assign(this.tags, t); } }; sdk.scope = scope; fn(scope); };
   sdk.captureException = (err) => { sdk.captured.push({ err, tags: { ...sdk.scope.tags } }); };
-  sdk.flush = async (ms) => { sdk.flushes.push(ms); return true; };
+  // Answers on a later tick, like a network send: a caller that does not await the flush returns first.
+  sdk.flushed = false;
+  sdk.flush = async (ms) => { sdk.flushes.push(ms); await new Promise((r) => { setImmediate(r); }); sdk.flushed = true; return true; };
   return sdk;
 }
 
@@ -55,8 +62,26 @@ test('init is errors only: no PII, no tracing, no default integrations, scrubber
   assert.equal(o.sendDefaultPii, false);
   assert.equal(o.tracesSampleRate, 0);
   assert.equal(o.defaultIntegrations, false);
+  assert.deepEqual(o.integrations, []);
+  assert.equal(o.maxBreadcrumbs, 0);
+  assert.equal(o.enableRuntimeChannelInjection, false); // no module-loader patching, no thread
+  assert.equal(o.enableOpenTelemetrySetup, false);
+  assert.equal(o.sendClientReports, false);
+  assert.equal(o.includeServerName, false);
   assert.equal(o.beforeSend, scrubEvent);
   assert.equal(o.beforeBreadcrumb(), null);
+});
+
+test('the SDK is loaded only when a usable DSN is seen', () => {
+  let loads = 0;
+  const sdk = fakeSdk();
+  const loadSdk = () => { loads += 1; return sdk; };
+  const off = createMonitor({ loadSdk, emulator: false });
+  off.init('placeholder');
+  assert.equal(createMonitor({ loadSdk, emulator: true }).init(DSN), false);
+  assert.equal(loads, 0);
+  assert.equal(createMonitor({ loadSdk, emulator: false }).init(DSN), true);
+  assert.equal(loads, 1);
 });
 
 test('capture hands the SDK the error with only valid tags', () => {
@@ -103,6 +128,7 @@ test('an internal HttpsError is captured once with function, code, bank and uid,
   assert.equal(sdk.captured.length, 1);
   assert.deepEqual(sdk.captured[0].tags, { function: 'approveWithdrawalRequest', kind: 'call', code: 'internal', bank_id: 'bank-1', uid: 'member-1' });
   assert.deepEqual(sdk.flushes, [2000]);
+  assert.equal(sdk.flushed, true, 'the flush finished before the call rejected');
 });
 
 test('an unexpected error is captured and the caller still gets the same internal HttpsError', async () => {
@@ -165,6 +191,7 @@ test('a job that throws is captured once with its name and the same error is ret
   assert.equal(sdk.captured.length, 1);
   assert.deepEqual(sdk.captured[0].tags, { function: 'payInterest', kind: 'job' });
   assert.deepEqual(sdk.flushes, [2000]);
+  assert.equal(sdk.flushed, true, 'the flush finished before the job rejected');
 });
 
 test('a job whose result has failed entries is captured once with its name and the result is returned', async () => {
@@ -174,6 +201,7 @@ test('a job whose result has failed entries is captured once with its name and t
   assert.equal(result, res);
   assert.equal(sdk.captured.length, 1);
   assert.deepEqual(sdk.captured[0].tags, { function: 'payInterest', kind: 'job', failed_count: '2' });
+  assert.equal(sdk.flushed, true, 'the flush finished before the job returned');
 });
 
 test('a clean job, or one with an empty failed list, captures nothing', async () => {
@@ -237,6 +265,7 @@ test('the scrubber keeps the function name, error code, bank id, uid and the sta
 
 test('the scrubber copes with odd events and never throws', () => {
   assert.equal(scrubEvent(null), null);
+  assert.equal(scrubEvent('text'), null);
   assert.deepEqual(scrubEvent({}).tags, {});
   assert.ok(scrubEvent({ exception: { values: [null, { stacktrace: { frames: [null] } }] }, tags: null }));
 });
@@ -247,12 +276,14 @@ test('real SDK, fake transport: the envelope that would be sent is scrubbed and 
   const sent = [];
   const transport = () => ({ send: async (envelope) => { sent.push(envelope); return {}; }, flush: async () => true });
   const sdk = require('@sentry/node');
+  const compileBefore = Module.prototype._compile;
   const m = createMonitor({ sdk, emulator: false, options: { transport } });
   assert.equal(m.init(DSN), true);
   const err = new Error('Could not move $12.50 for sam@example.com because "birthday"');
   err.code = 'internal';
   assert.equal(m.capture(err, { function: 'payInterest', kind: 'job', bank_id: 'bank-1', uid: 'member-1' }), true);
   assert.equal(await m.flush(), true);
+  assert.equal(Module.prototype._compile, compileBefore, 'init must not patch module loading');
   await sdk.close(1000);
   assert.equal(sent.length, 1);
   const text = JSON.stringify(sent);
@@ -263,4 +294,53 @@ test('real SDK, fake transport: the envelope that would be sent is scrubbed and 
 test('a tag value that is not an identifier is redacted, and an unlisted tag is dropped', () => {
   const out = scrubEvent({ tags: { uid: 'sam@example.com', bank_id: 'a toy', function: 'f', amount: '500' } });
   assert.deepEqual(out.tags, { function: 'f', bank_id: '[redacted]', uid: '[redacted]' });
+});
+
+// ---- the handlers index.js gives the platform
+
+const wired = (dsn, { emulator = false } = {}) => {
+  const sdk = fakeSdk();
+  const reporting = createReporting({
+    monitor: createMonitor({ sdk, emulator }),
+    emulator,
+    readDsn: typeof dsn === 'function' ? dsn : () => dsn,
+  });
+  return { sdk, reporting };
+};
+const boom = async () => { throw new TypeError('x of undefined'); };
+
+test('a callable handler arms reporting, captures an internal error and waits for the flush', async () => {
+  const { sdk, reporting } = wired(DSN);
+  await assert.rejects(callHandler(reporting, 'sendStatements', boom, ctxMaker)({ auth: authOf, data: {} }), (e) => e.code === 'internal');
+  assert.equal(sdk.inits.length, 1);
+  assert.equal(sdk.captured.length, 1);
+  assert.equal(sdk.captured[0].tags.function, 'sendStatements');
+  assert.equal(sdk.flushed, true);
+});
+
+test('a job handler arms reporting, captures a throw once and waits for the flush', async () => {
+  const { sdk, reporting } = wired(DSN);
+  await assert.rejects(jobHandler(reporting, 'reconcile', async () => { throw new Error('reconcile failed for 1 bank(s)'); })(), /reconcile failed/);
+  assert.equal(sdk.captured.length, 1);
+  assert.deepEqual(sdk.captured[0].tags, { function: 'reconcile', kind: 'job' });
+  assert.equal(sdk.flushed, true);
+});
+
+test('handlers do nothing extra with a placeholder, an unreadable secret or in the emulator', async () => {
+  const cases = [wired('placeholder'), wired(() => { throw new Error('no secret'); }), wired(DSN, { emulator: true })];
+  for (const { sdk, reporting } of cases) {
+    // eslint-disable-next-line no-await-in-loop
+    await assert.rejects(callHandler(reporting, 'x', boom, ctxMaker)({ auth: authOf, data: {} }), (e) => e.code === 'internal');
+    // eslint-disable-next-line no-await-in-loop
+    await assert.rejects(jobHandler(reporting, 'x', boom)(), TypeError);
+    assert.equal(sdk.inits.length, 0);
+    assert.equal(sdk.captured.length, 0);
+  }
+});
+
+test('a handler returns what the call returns when reporting is armed', async () => {
+  const { sdk, reporting } = wired(DSN);
+  assert.deepEqual(await callHandler(reporting, 'x', async () => ({ ok: 1 }), ctxMaker)({ auth: authOf, data: {} }), { ok: 1 });
+  assert.equal(await jobHandler(reporting, 'x', async () => undefined)(), undefined);
+  assert.equal(sdk.captured.length, 0);
 });

@@ -79,3 +79,10 @@ test('a deploy never uploads secrets, tests, logs, dependencies or git data', ()
     assert.ok(codebase.ignore.includes(pattern), pattern);
   }
 });
+
+test('every callable and job is built through the reporting handlers', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.js'), 'utf8');
+  assert.match(src, /callHandler\(reporting, name, handler, makeCtx\)/);
+  assert.match(src, /jobHandler\(reporting, name, /);
+  assert.match(src, /readDsn: \(\) => SENTRY_DSN\.value\(\)/);
+});
