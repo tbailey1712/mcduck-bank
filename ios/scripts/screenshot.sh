@@ -1,6 +1,6 @@
 #!/bin/bash
 # Usage: screenshot.sh <uid|none> <output.png> [extra launch args...]
-# Boots the iPhone 17 Pro simulator (resolved by sim-destination.sh), builds and installs the Debug app, launches it
+# Boots the iPhone 17 Pro simulator (or the one named in SCREENSHOT_DEVICE, for example "iPad Air 11-inch (M4)") (resolved by sim-destination.sh), builds and installs the Debug app, launches it
 # with `-environment emulator -testUser <uid>` (no -testUser when the uid is "none", which shows the sign-in screen),
 # waits until two screenshots a second apart are identical (at most 40 s; a spinner never settles), and saves the screenshot.
 # The seeded emulators must be running: ios/scripts/with-emulators.sh ios/scripts/screenshot.sh member-1 out.png
@@ -15,7 +15,7 @@ OUT="${2:?usage: screenshot.sh <uid|none> <output.png> [extra launch args...]}"
 shift 2
 mkdir -p build/logs "$(dirname "$OUT")"
 
-DEST="$(./scripts/sim-destination.sh "iPhone 17 Pro")"
+DEST="$(./scripts/sim-destination.sh "${SCREENSHOT_DEVICE:-iPhone 17 Pro}")"
 UDID="${DEST#id=}"
 BUNDLE="com.mcducklabs.mcduckbank"
 

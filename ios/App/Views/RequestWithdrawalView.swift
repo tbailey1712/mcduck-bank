@@ -79,6 +79,7 @@ struct RequestWithdrawalView: View {
                     .background(Circle().fill(Theme.surfaceContainerHigh).frame(width: 32, height: 32))
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)        // Escape: the same close path, with its unknown-outcome warning
             .disabled(!model.canDismiss)
             .accessibilityLabel("Close")
         }
@@ -200,6 +201,7 @@ struct RequestWithdrawalView: View {
         if model.state == .sent {
             Button("Done") { dismiss() }
                 .buttonStyle(PrimaryButtonStyle())
+                .keyboardShortcut(.defaultAction)
         } else {
             Button {
                 focus = nil
@@ -212,6 +214,7 @@ struct RequestWithdrawalView: View {
                 }
             }
             .buttonStyle(PrimaryButtonStyle())
+            .keyboardShortcut(.defaultAction)       // Return: the button itself, so disabled means Return does nothing
             .disabled(!model.canSend)
             .accessibilityHint(model.sendDisabledReason ?? "")
         }

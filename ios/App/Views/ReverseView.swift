@@ -56,6 +56,7 @@ struct ReverseView: View {
                     .background(Circle().fill(Theme.surfaceContainerHigh).frame(width: 32, height: 32))
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)        // Escape: the same close path, with its unknown-outcome warning
             .disabled(!model.canDismiss)
             .accessibilityLabel("Close")
         }
@@ -121,6 +122,7 @@ struct ReverseView: View {
                 }
             }
             .buttonStyle(DestructiveButtonStyle())
+            .keyboardShortcut(.defaultAction)       // Return: the button itself, so disabled means Return does nothing
             .disabled(!model.canSend)
             .accessibilityHint(model.sendDisabledReason ?? "")
         }
@@ -142,7 +144,7 @@ struct ReverseView: View {
                 .multilineTextAlignment(.center)
             ForEach(model.negativeNotes, id: \.self) { banner($0, error: true) }
             if let note = model.earlierAttemptNote { banner(note, error: false) }
-            Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
+            Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, Theme.Spacing.gutterLg)

@@ -29,7 +29,17 @@ struct McDuckBankApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(session: session, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
+                #if os(macOS)
+                .frame(minWidth: 900, minHeight: 600)
+                #if DEBUG
+                .onAppear { DebugSnapshot.scheduleIfAsked() }
+                #endif
+                #endif
         }
+        #if os(macOS)
+        .defaultSize(width: 1100, height: 720)
+        .commands { SessionCommands() }
+        #endif
     }
 
     static func configureFirebase(for environment: AppEnvironment) {

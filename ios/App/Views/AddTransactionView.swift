@@ -90,6 +90,7 @@ struct AddTransactionView: View {
                     .background(Circle().fill(Theme.surfaceContainerHigh).frame(width: 32, height: 32))
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)        // Escape: the same close path, with its unknown-outcome warning
             .disabled(!model.canDismiss)
             .accessibilityLabel("Close")
         }
@@ -157,6 +158,7 @@ struct AddTransactionView: View {
                 model.review()
             }
             .buttonStyle(PrimaryButtonStyle())
+            .keyboardShortcut(.defaultAction)       // Return: the button itself, so disabled means Return does nothing
             .disabled(!model.canReview)
         }
     }
@@ -235,6 +237,7 @@ struct AddTransactionView: View {
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
+                .keyboardShortcut(.defaultAction)
                 .disabled(sending)
                 .accessibilityLabel(sending ? "Adding the entry" : "Add entry")
             }
@@ -259,7 +262,7 @@ struct AddTransactionView: View {
             .accessibilityElement(children: .combine)
             earlierNote
             VStack(spacing: Theme.Spacing.gutterSm) {
-                Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
+                Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
                 Button("Add another") { model.addAnother() }.buttonStyle(SecondaryButtonStyle())
             }
         }

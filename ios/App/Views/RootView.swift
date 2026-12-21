@@ -10,7 +10,41 @@ struct RootView: View {
     let push: PushCoordinator
     @Environment(\.scenePhase) private var scenePhase
 
+    #if DEBUG
+    /// Screenshots only (emulator environment): `-standInRole manager|member` shows this screen for Pat or Robin on the
+    /// preview doubles, without signing in. For the unsigned Mac build, where Firebase sign-in cannot work.
+    private static var standInIdentity: Identity? {
+        let args = ProcessInfo.processInfo.arguments
+        guard AppEnvironment.current == .emulator, let i = args.firstIndex(of: "-standInRole"), i + 1 < args.count else { return nil }
+        return args[i + 1] == "manager" ? PreviewBank.pat : PreviewBank.robin
+    }
+    #endif
+
     var body: some View {
+        Group {
+            #if DEBUG
+            if let id = Self.standInIdentity {
+                SignedInView(identity: id, reads: PreviewBank(.history), calls: PreviewBank(.history), session: PreviewSigningOut(),
+                             push: push, photoURL: nil, onSignOut: {})
+            } else { realContent }
+            #else
+            realContent
+            #endif
+        }
+        .background(Theme.surface)
+        .preferredColorScheme(.dark)
+        .task { await launch() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await session.refreshRole(); await push.retryRegistration() } }
+        }
+        .onChange(of: session.state) { _, state in sessionChanged(state) }
+        .sheet(isPresented: Binding(get: { push.showsPrePrompt }, set: { if !$0 { push.notNow() } })) {
+            NotificationPromptView(onAllow: { Task { await push.allow() } }, onNotNow: { push.notNow() })
+                .interactiveDismissDisabled()
+        }
+    }
+
+    @ViewBuilder private var realContent: some View {
         Group {
             switch session.state {
             case .signedOut, .registrationClosed:
@@ -24,17 +58,6 @@ struct RootView: View {
                              session: session, push: push, photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
                     .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)")
             }
-        }
-        .background(Theme.surface)
-        .preferredColorScheme(.dark)
-        .task { await launch() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await session.refreshRole(); await push.retryRegistration() } }
-        }
-        .onChange(of: session.state) { _, state in sessionChanged(state) }
-        .sheet(isPresented: Binding(get: { push.showsPrePrompt }, set: { if !$0 { push.notNow() } })) {
-            NotificationPromptView(onAllow: { Task { await push.allow() } }, onNotNow: { push.notNow() })
-                .interactiveDismissDisabled()
         }
     }
 
@@ -123,6 +146,8 @@ struct SignedInView: View {
     let push: PushCoordinator
     let onSignOut: () -> Void
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var columns: NavigationSplitViewVisibility = .all
     @State private var profile: ProfileModel
     @State private var selection: AppSection
     @State private var home: HomeModel
@@ -187,16 +212,24 @@ struct SignedInView: View {
         return calls
     }
 
+    /// The sidebar on the Mac and at regular width (iPad, also split view when wide); the tabs at compact width.
+    /// Both show `AppSection.sections(for:)`, and both use the one `selection`, so a size change keeps the section.
+    private var usesSidebar: Bool {
+        #if os(macOS)
+        true
+        #else
+        sizeClass == .regular
+        #endif
+    }
+
+    private var requestsBadge: Int { requests?.badgeCount ?? 0 }
+
     var body: some View {
-        TabView(selection: $selection) {
-            ForEach(AppSection.sections(for: identity.role), id: \.self) { section in
-                content(for: section)
-                    .badge(section == .requests ? (requests?.badgeCount ?? 0) : 0)
-                    .tabItem { Label(section.title, systemImage: section.symbol) }
-                    .tag(section)
-            }
+        Group {
+            if usesSidebar { sidebarLayout } else { tabLayout }
         }
         .tint(Theme.gold)
+        .focusedSceneValue(\.signOutAction, profile.canSignOut ? { Task { await profile.signOut() } } : nil)
         .onAppear { home.start(); requests?.start(); customers?.start() }
         .onDisappear { home.stop(); transactions.stop(); profile.stop(); requests?.stop(); customers?.stop(); settings?.stop(); activity?.stop() }
         // A refreshed identity (a changed name or email) must reach Profile and Settings while they are open.
@@ -215,6 +248,32 @@ struct SignedInView: View {
         .alert("Couldn't open that entry", isPresented: Binding(get: { pushNotice != nil }, set: { if !$0 { pushNotice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(pushNotice ?? "") }
+    }
+
+    private var tabLayout: some View {
+        TabView(selection: $selection) {
+            ForEach(AppSection.sections(for: identity.role), id: \.self) { section in
+                content(for: section)
+                    .badge(section == .requests ? requestsBadge : 0)
+                    .tabItem { Label(section.title, systemImage: section.symbol) }
+                    .tag(section)
+            }
+        }
+    }
+
+    private var sidebarLayout: some View {
+        NavigationSplitView(columnVisibility: $columns) {
+            Sidebar(sections: AppSection.sections(for: identity.role), selection: $selection, name: identity.displayName,
+                    role: identity.role, requestsBadge: requestsBadge, rateText: home.rateText)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
+        } detail: {
+            content(for: selection)
+                .background(Theme.surface)
+                #if os(iOS)
+                .toolbar(.hidden, for: .navigationBar)
+                #endif
+        }
+        .navigationSplitViewStyle(.balanced)
     }
 
     private func followPendingRoute() async {

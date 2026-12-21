@@ -1,6 +1,6 @@
 import Foundation
 
-/// The destinations of the app shell, in tab (and later sidebar) order.
+/// The destinations of the app shell, in tab order, which is also the sidebar order.
 public enum AppSection: String, CaseIterable, Hashable, Sendable {
     case home, transactions, profile, requests, customers, activity, settings
 
@@ -8,6 +8,14 @@ public enum AppSection: String, CaseIterable, Hashable, Sendable {
         switch role {
         case .member: return [.home, .transactions, .profile]
         case .manager: return [.home, .requests, .customers, .activity, .settings]
+        }
+    }
+
+    /// The line under the app name in the sidebar: "Pat · Banker" for a manager; a member shows the name alone.
+    public static func sidebarSubtitle(name: String, role: Role) -> String {
+        switch role {
+        case .manager: return name + " · Banker"
+        case .member: return name
         }
     }
 
