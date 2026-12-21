@@ -1,0 +1,79 @@
+import Foundation
+
+/// Where a tapped notification leads, decided from its `data` map and the signed-in person's role (contract 5.2).
+public enum PushRoute: Equatable, Sendable {
+    case requests
+    case request(id: String)
+    case rateChange(id: String)
+    /// The recipient's own ledger row, found by transfer id.
+    case entry(transferId: String)
+    case customer(uid: String)
+    /// A screen that shows the bank's rate.
+    case bankRate
+    /// A server job (rate check, interest, reconcile) failed or found a problem. Managers only.
+    case jobProblem
+    case none
+
+    /// A type the server only sends to managers gives a member `.none`; an unknown or missing type gives `.none`.
+    public static func from(data: [String: String], role: Role) -> PushRoute {
+        func value(_ key: String) -> String? { data[key].flatMap { $0.isEmpty ? nil : $0 } }
+        let manager = role == .manager
+        switch data["type"] {
+        case "withdrawal_request":
+            guard manager else { return .none }
+            return value("request_id").map { .request(id: $0) } ?? .requests
+        case "withdrawal_approved", "withdrawal_rejected":
+            return value("request_id").map { .request(id: $0) } ?? .requests
+        case "transaction_posted", "transaction_reversed":
+            return value("transfer_id").map { .entry(transferId: $0) } ?? .none
+        case "account_negative":
+            guard manager else { return .none }
+            return value("uid").map { .customer(uid: $0) } ?? .none
+        case "rate_change_proposed":
+            guard manager else { return .none }
+            return value("rate_change_id").map { .rateChange(id: $0) } ?? .requests
+        case "rate_changed":
+            return .bankRate
+        case "rate_check_failed", "interest_failed", "reconcile_mismatch", "reconcile_failed":
+            return manager ? .jobProblem : .none
+        default:
+            return .none
+        }
+    }
+}
+
+/// What the app shows for a route. Tabs are always ones the role has.
+public enum PushDestination: Equatable {
+    case tab(AppSection)
+    case entry(LedgerRow)
+    case customer(uid: String)
+    /// The entry could not be read: open `fallback` and say why. Never "not found".
+    case entryUnavailable(fallback: AppSection, error: BankError)
+
+    /// `nil` for `.none`. A request, rate change or customer that no longer exists is not an error: the containing list shows.
+    public static func resolve(_ route: PushRoute, identity: Identity, reads: BankReading) async -> PushDestination? {
+        let manager = identity.role == .manager
+        switch route {
+        case .none:
+            return nil
+        case .requests, .request, .rateChange:
+            return .tab(manager ? .requests : .home)
+        case .bankRate:
+            return .tab(manager ? .settings : .profile)
+        case .jobProblem:
+            return .tab(manager ? .settings : .home)
+        case .customer(let uid):
+            return manager ? .customer(uid: uid) : nil
+        case .entry(let transferId):
+            let list: AppSection = manager ? .home : .transactions
+            do {
+                let rows = try await reads.rows(uid: identity.uid, transferId: transferId)
+                if let first = rows.first { return .entry(first) }
+                return .tab(list)
+            } catch {
+                return .entryUnavailable(fallback: list, error: (error as? BankError)
+                    ?? .retryable(code: "unknown", message: "Something went wrong. Try again."))
+            }
+        }
+    }
+}

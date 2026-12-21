@@ -125,10 +125,25 @@ struct RateRow: View {
     }
 }
 
+/// "Notifications": On, Not set up with a "Turn on" button, or Off in Settings with an "Open Settings" button.
 struct NotificationsRow: View {
     let text: String
+    var action: NotificationAction?
+    var onAction: () -> Void = {}
+
     var body: some View {
-        InfoRow(label: "Notifications") { RowValueText(text) }.accessibilityElement(children: .combine)
+        InfoRow(label: "Notifications") {
+            HStack(spacing: Theme.Spacing.gutterSm) {
+                RowValueText(text).accessibilityLabel("Notifications, \(text)")
+                if let action {
+                    Button(action.title, action: onAction)
+                        .textStyle(Theme.Typography.labelLg).foregroundStyle(Theme.gold)
+                        .buttonStyle(.plain).frame(minHeight: 44)
+                        .accessibilityHint(action.hint ?? "")
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 }
 

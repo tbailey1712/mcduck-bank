@@ -376,7 +376,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterLg) {
             AccountHeaderCard(name: profile.name, email: profile.email, photoURL: photoURL)
             RowGroup {
-                NotificationsRow(text: profile.notificationText)
+                NotificationsRow(text: profile.notificationText, action: profile.notificationAction, onAction: { NotificationSettings.perform(profile) })
                 VersionRow(text: profile.versionText)
                 if let environment = profile.environmentText { EnvironmentRow(name: environment) }
             }
@@ -426,14 +426,14 @@ private struct CompactPrimaryButtonStyle: ButtonStyle {
     let bank = PreviewBank(.normal)
     SettingsView(model: SettingsModel(identity: PreviewBank.pat, reads: bank, calls: bank),
                  profile: ProfileModel(identity: PreviewBank.pat, reads: bank, session: PreviewSigningOut(),
-                                       notifications: PlaceholderNotificationStatus(),
+                                       notifications: PreviewNotificationStatus(),
                                        info: AppInfo(version: "1.0", build: "14", environmentName: nil)))
 }
 #Preview("Settings, reads fail") {
     let bank = PreviewBank(.failing)
     SettingsView(model: SettingsModel(identity: PreviewBank.pat, reads: bank, calls: bank),
                  profile: ProfileModel(identity: PreviewBank.pat, reads: bank, session: PreviewSigningOut(),
-                                       notifications: PlaceholderNotificationStatus(),
+                                       notifications: PreviewNotificationStatus(),
                                        info: AppInfo(version: "1.0", build: "14", environmentName: "Stage")))
 }
 #endif

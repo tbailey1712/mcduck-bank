@@ -7,12 +7,18 @@ import FirebaseFunctions
 
 @main
 struct McDuckBankApp: App {
+    #if canImport(UIKit)
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #elseif canImport(AppKit)
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #endif
     @State private var session: Session
     private let auth: FirebaseAuthClient
     private let calls: FirebaseBankCalls
 
     init() {
         Self.configureFirebase(for: AppEnvironment.current)
+        PushBridge.shared.startMessaging()
         let auth = FirebaseAuthClient()
         let calls = FirebaseBankCalls()
         self.auth = auth
@@ -22,7 +28,7 @@ struct McDuckBankApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(session: session, auth: auth, calls: calls)
+            RootView(session: session, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
         }
     }
 

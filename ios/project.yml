@@ -41,6 +41,8 @@ targets:
         product: FirebaseFunctions
       - package: Firebase
         product: FirebaseMessaging
+      - package: Firebase
+        product: FirebaseInstallations
       - package: GoogleSignIn
         product: GoogleSignIn
       - package: GoogleSignIn

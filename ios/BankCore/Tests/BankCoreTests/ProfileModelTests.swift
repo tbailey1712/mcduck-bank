@@ -194,6 +194,32 @@ final class ProfileModelTests: XCTestCase {
         }
     }
 
+    func test_notificationAction_turnOnWhenNotAsked_pointerWhenDenied_nothingWhenOn() async {
+        let (m, _, _, notes) = make()
+        for (permission, action) in [(NotificationPermission.notAsked, NotificationAction.turnOn), (.denied, .openSettings), (.allowed, nil)] {
+            notes.value = permission
+            await m.refreshNotifications()
+            XCTAssertEqual(m.notificationAction, action, "\(permission)")
+        }
+        XCTAssertEqual(NotificationAction.turnOn.title, "Turn on")
+        XCTAssertEqual(NotificationAction.openSettings.title, "Open Settings")
+        XCTAssertEqual(NotificationAction.openSettings.hint, "Notifications are off for McDuck Bank. Turn them on in Settings.")
+    }
+
+    func test_turnOn_runsTheRequestThenReadsTheStatusAgain() async {
+        let notes = FakeNotifications()
+        var asked = 0
+        let m = ProfileModel(identity: robin, reads: FakeBankReading(), session: FakeSigningOut(), notifications: notes,
+                             info: AppInfo(version: "1.0", build: "1", environmentName: nil),
+                             enableNotifications: { asked += 1; notes.value = .allowed })
+        await m.refreshNotifications()
+        XCTAssertEqual(m.notificationAction, .turnOn)
+        await m.turnOnNotifications()
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(m.notificationText, "On")
+        XCTAssertNil(m.notificationAction)
+    }
+
     func test_notificationStatus_lateAnswerAfterStopIsIgnored() async {
         let (m, _, _, notes) = make()
         notes.value = .allowed

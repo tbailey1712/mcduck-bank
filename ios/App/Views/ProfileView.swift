@@ -1,5 +1,10 @@
 import SwiftUI
 import BankCore
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Member Profile (design: member_profile_mobile): who you are, the rate, notifications, version, Sign out.
 struct ProfileView: View {
@@ -16,7 +21,7 @@ struct ProfileView: View {
                 AccountHeaderCard(name: model.name, email: model.email, photoURL: photoURL)
                 RowGroup {
                     RateRow(state: model.bank, rateText: model.rateText, retry: model.retry)
-                    NotificationsRow(text: model.notificationText)
+                    NotificationsRow(text: model.notificationText, action: model.notificationAction, onAction: { NotificationSettings.perform(model) })
                     VersionRow(text: model.versionText)
                     if let environment = model.environmentText { EnvironmentRow(name: environment) }
                 }
@@ -42,26 +47,47 @@ extension AppInfo {
     }
 }
 
-/// Stands in until Task 15 reads the real permission.
-struct PlaceholderNotificationStatus: NotificationStatus {
-    func current() async -> NotificationPermission { .notAsked }
+/// The notifications row's button: the system prompt for "Turn on", the system's Settings app for "Open Settings".
+@MainActor
+enum NotificationSettings {
+    static func perform(_ model: ProfileModel) {
+        switch model.notificationAction {
+        case .turnOn?: Task { await model.turnOnNotifications() }
+        case .openSettings?: openSystemSettings()
+        case nil: break
+        }
+    }
+
+    static func openSystemSettings() {
+        #if canImport(UIKit)
+        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        #elseif canImport(AppKit)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) }
+        #endif
+    }
+}
+
+/// Previews only: a fixed answer.
+struct PreviewNotificationStatus: NotificationStatus {
+    var value: NotificationPermission = .notAsked
+    func current() async -> NotificationPermission { value }
 }
 
 #if DEBUG
 #Preview("Profile") {
     let bank = PreviewBank(.normal)
     ProfileView(model: ProfileModel(identity: PreviewBank.robin, reads: bank, session: PreviewSigningOut(),
-                                    notifications: PlaceholderNotificationStatus(),
+                                    notifications: PreviewNotificationStatus(),
                                     info: AppInfo(version: "1.0", build: "14", environmentName: nil)))
 }
 #Preview("Profile, bank fails") {
     ProfileView(model: ProfileModel(identity: PreviewBank.robin, reads: PreviewBank(.failing), session: PreviewSigningOut(),
-                                    notifications: PlaceholderNotificationStatus(),
+                                    notifications: PreviewNotificationStatus(),
                                     info: AppInfo(version: "1.0", build: "14", environmentName: "Stage")))
 }
 #Preview("Profile, loading") {
     ProfileView(model: ProfileModel(identity: PreviewBank.robin, reads: PreviewBank(.loading), session: PreviewSigningOut(),
-                                    notifications: PlaceholderNotificationStatus(),
+                                    notifications: PreviewNotificationStatus(),
                                     info: AppInfo(version: "1.0", build: "14", environmentName: nil)))
 }
 

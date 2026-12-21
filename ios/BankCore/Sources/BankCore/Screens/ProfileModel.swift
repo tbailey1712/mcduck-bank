@@ -1,11 +1,24 @@
 import Foundation
 import Observation
 
-/// What the device says about notifications. Task 15 supplies the real answer.
+/// What the system says about notifications for this app.
 public enum NotificationPermission: Equatable, Sendable { case notAsked, allowed, denied }
 
 public protocol NotificationStatus: Sendable {
     func current() async -> NotificationPermission
+}
+
+/// What the notifications row offers the person.
+public enum NotificationAction: Equatable, Sendable {
+    /// Not asked yet: "Turn on" shows the system prompt.
+    case turnOn
+    /// The person said no in the system prompt: only the system's Settings can change it.
+    case openSettings
+
+    public var title: String { self == .turnOn ? "Turn on" : "Open Settings" }
+    public var hint: String? {
+        self == .openSettings ? "Notifications are off for McDuck Bank. Turn them on in Settings." : nil
+    }
 }
 
 /// What `ProfileModel` needs from `Session`, so a test can count calls.
@@ -59,14 +72,17 @@ public final class ProfileModel {
     @ObservationIgnored private let session: SigningOut
     @ObservationIgnored private let notifications: NotificationStatus
     @ObservationIgnored private let cleanup: () async -> Void
+    @ObservationIgnored private let enableNotifications: () async -> Void
     @ObservationIgnored private var listener: Listening?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
 
     public init(identity: Identity, reads: BankReading, session: SigningOut, notifications: NotificationStatus,
-                info: AppInfo, cleanup: @escaping () async -> Void = {}) {
+                info: AppInfo, cleanup: @escaping () async -> Void = {},
+                enableNotifications: @escaping () async -> Void = {}) {
         self.identity = identity; self.reads = reads; self.session = session
         self.notifications = notifications; self.info = info; self.cleanup = cleanup
+        self.enableNotifications = enableNotifications
     }
 
     /// The session refreshed the identity (name or email changed) while the screen is open.
@@ -88,6 +104,15 @@ public final class ProfileModel {
         case .notAsked: "Not set up"
         case .allowed: "On"
         case .denied: "Off in Settings"
+        }
+    }
+
+    /// "Turn on" when notifications were never asked about, a pointer to Settings when refused, nothing when on.
+    public var notificationAction: NotificationAction? {
+        switch notification {
+        case .notAsked: .turnOn
+        case .denied: .openSettings
+        case .allowed: nil
         }
     }
 
@@ -123,6 +148,12 @@ public final class ProfileModel {
         let value = await notifications.current()
         guard gen == generation else { return }
         notification = value
+    }
+
+    /// "Turn on": the system prompt, then the status is read again.
+    public func turnOnNotifications() async {
+        await enableNotifications()
+        await refreshNotifications()
     }
 
     /// Asks for confirmation elsewhere; this runs the sign-out. A second call while one runs does nothing.

@@ -3,6 +3,7 @@ import Darwin
 import Security
 import FirebaseCore
 import FirebaseAuth
+import FirebaseFirestore
 import BankCore
 @testable import McDuckBank
 
@@ -851,5 +852,63 @@ final class EmulatorTests: XCTestCase {
         XCTAssertNotEqual(error, .offline, "the rules refused it; this is not a connection problem")
         XCTAssertFalse(model.isEmpty, "never \"No activity yet\" for a refused read")
         XCTAssertEqual(model.entryCount, 0)
+    }
+
+    // MARK: device registration (Task 15)
+
+    private func devices(_ uid: String) -> CollectionReference {
+        Firestore.firestore().collection("banks").document("bank-1").collection("accounts").document(uid).collection("devices")
+    }
+
+    private func isPermissionDenied(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return ns.domain == FirestoreErrorDomain && ns.code == FirestoreErrorCode.permissionDenied.rawValue
+    }
+
+    /// The real rules accept the device document the app writes (only token, platform, updated_at), a refreshed token
+    /// overwrites the same document, and the delete before sign-out removes it.
+    func test_device_registerRefreshAndUnregister_areAcceptedByTheRules() async throws {
+        try await signIn("member-1")
+        let registrar = DeviceRegistrar(bankId: "bank-1", uid: "member-1", platform: "ios", deviceId: { "test-install-1" },
+                                        store: FirebaseDeviceStore())
+        try await registrar.register(token: "fcm-token-one")
+        var snapshot = try await devices("member-1").document("test-install-1").getDocument()
+        XCTAssertTrue(snapshot.exists)
+        XCTAssertEqual(Set((snapshot.data() ?? [:]).keys), ["token", "platform", "updated_at"])
+        XCTAssertEqual(snapshot.data()?["token"] as? String, "fcm-token-one")
+        XCTAssertEqual(snapshot.data()?["platform"] as? String, "ios")
+        XCTAssertTrue(snapshot.data()?["updated_at"] is Timestamp)
+        try await registrar.register(token: "fcm-token-two")
+        let all = try await devices("member-1").getDocuments()
+        XCTAssertEqual(all.documents.map(\.documentID), ["test-install-1"], "a refreshed token overwrites the same document")
+        snapshot = try await devices("member-1").document("test-install-1").getDocument()
+        XCTAssertEqual(snapshot.data()?["token"] as? String, "fcm-token-two")
+        try await registrar.unregister()
+        let gone = try await devices("member-1").document("test-install-1").getDocument()
+        XCTAssertFalse(gone.exists)
+    }
+
+    /// A write with an extra key, a missing token, an empty token or a wrong type is refused, and so is any write to another person's device path.
+    func test_device_extraKeyOrOtherUsersPath_isRefusedByTheRules() async throws {
+        try await signIn("member-1")
+        let mine = devices("member-1").document("test-refused")
+        let ok: [String: Any] = ["token": "t", "platform": "ios", "updated_at": Timestamp(date: Date())]
+        for (label, data) in [("extra key", ok.merging(["note": "x"]) { $1 }), ("no token", ["platform": "ios"]),
+                              ("empty token", ["token": ""]), ("token not a string", ["token": 5])] as [(String, [String: Any])] {
+            do { try await mine.setData(data); XCTFail("\(label) was accepted") }
+            catch { XCTAssertTrue(isPermissionDenied(error), "\(label): \(error)") }
+        }
+        let snapshot = try await mine.getDocument()
+        XCTAssertFalse(snapshot.exists, "nothing was written")
+        // Another person's device path: write and delete are both refused.
+        let theirs = devices("member-2").document("test-refused")
+        do { try await theirs.setData(ok); XCTFail("wrote to another person's device path") }
+        catch { XCTAssertTrue(isPermissionDenied(error), "\(error)") }
+        do { try await theirs.delete(); XCTFail("deleted on another person's device path") }
+        catch { XCTAssertTrue(isPermissionDenied(error), "\(error)") }
+        // The adapter reports the refusal as a BankError, never raw SDK text.
+        let wrong = DeviceRegistrar(bankId: "bank-1", uid: "member-2", platform: "ios", deviceId: { "test-refused" }, store: FirebaseDeviceStore())
+        do { try await wrong.register(token: "t"); XCTFail("registered under another uid") }
+        catch let error as BankError { XCTAssertFalse(error.message.contains("Missing or insufficient permissions")) }
     }
 }

@@ -529,3 +529,97 @@ final class GatedBankCalling: BankCalling, @unchecked Sendable {
         try await inner.setupAdmin(key: key, uid: uid)
     }
 }
+
+// MARK: - Notifications (Task 15)
+//
+// FakeDeviceStore: `documents` is [deviceId: DeviceFields] for the one account; `writes` and `deletes` count calls.
+//   `failDelete` / `failSet` make the next calls throw. `lastPath` is the (bankId, uid) of the last call.
+// FakeDeviceRegistering: `events` is "register:<token>" / "unregister" in order; `signedInAtUnregister` is what
+//   `auth.currentUid != nil` said at the moment unregister ran (so a test can prove "while still signed in").
+// FakeNotificationSystem: `permission` is what the system says; `request()` answers `grants` and moves `permission`.
+// FakePromptMemory: in-memory "was the pre-prompt offered".
+
+final class FakeDeviceStore: DeviceStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _documents: [String: DeviceFields] = [:]
+    private var _writes = 0, _deletes = 0
+    private var _failDelete = false, _failSet = false
+    private var _lastPath: (bankId: String, uid: String)?
+    var documents: [String: DeviceFields] { lock.withLock { _documents } }
+    var writes: Int { lock.withLock { _writes } }
+    var deletes: Int { lock.withLock { _deletes } }
+    var lastPath: (bankId: String, uid: String)? { lock.withLock { _lastPath } }
+    var failDelete: Bool { get { lock.withLock { _failDelete } } set { lock.withLock { _failDelete = newValue } } }
+    var failSet: Bool { get { lock.withLock { _failSet } } set { lock.withLock { _failSet = newValue } } }
+    func set(bankId: String, uid: String, deviceId: String, fields: DeviceFields) async throws {
+        try lock.withLock {
+            _writes += 1; _lastPath = (bankId, uid)
+            if _failSet { throw BankError.offline }
+            _documents[deviceId] = fields
+        }
+    }
+    func delete(bankId: String, uid: String, deviceId: String) async throws {
+        try lock.withLock {
+            _deletes += 1; _lastPath = (bankId, uid)
+            if _failDelete { throw BankError.offline }
+            _documents[deviceId] = nil
+        }
+    }
+}
+
+final class FakeDeviceRegistering: DeviceRegistering, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _events: [String] = []
+    private var _signedInAtUnregister: Bool?
+    private var _failUnregister = false, _failRegister = false
+    private var _gate: Gate?
+    weak var auth: FakeAuth?
+    var events: [String] { lock.withLock { _events } }
+    var signedInAtUnregister: Bool? { lock.withLock { _signedInAtUnregister } }
+    var failUnregister: Bool { get { lock.withLock { _failUnregister } } set { lock.withLock { _failUnregister = newValue } } }
+    var failRegister: Bool { get { lock.withLock { _failRegister } } set { lock.withLock { _failRegister = newValue } } }
+    func holdUnregister() -> Gate { let g = Gate(); lock.withLock { _gate = g }; return g }
+    func register(token: String) async throws {
+        try lock.withLock {
+            if _failRegister { throw BankError.offline }
+            _events.append("register:\(token)")
+        }
+    }
+    func unregister() async throws {
+        let gate = lock.withLock { () -> Gate? in
+            _events.append("unregister")
+            _signedInAtUnregister = auth?.currentUid != nil
+            return _gate
+        }
+        await gate?.wait()
+        if failUnregister { throw BankError.offline }
+    }
+}
+
+final class FakeNotificationSystem: NotificationSystem, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _permission: NotificationPermission
+    private var _requests = 0, _remoteRegistrations = 0
+    private var _grants = true
+    init(_ permission: NotificationPermission = .notAsked) { _permission = permission }
+    var permission: NotificationPermission { get { lock.withLock { _permission } } set { lock.withLock { _permission = newValue } } }
+    var grants: Bool { get { lock.withLock { _grants } } set { lock.withLock { _grants = newValue } } }
+    var requests: Int { lock.withLock { _requests } }
+    var remoteRegistrations: Int { lock.withLock { _remoteRegistrations } }
+    func current() async -> NotificationPermission { permission }
+    func requestAuthorization() async -> Bool {
+        lock.withLock {
+            _requests += 1
+            _permission = _grants ? .allowed : .denied
+            return _grants
+        }
+    }
+    func registerForRemoteNotifications() async { lock.withLock { _remoteRegistrations += 1 } }
+}
+
+final class FakePromptMemory: PromptMemory, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _offered = false
+    var wasOffered: Bool { lock.withLock { _offered } }
+    func markOffered() { lock.withLock { _offered = true } }
+}

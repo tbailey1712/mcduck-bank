@@ -9,6 +9,8 @@ struct CustomersView: View {
     let identity: Identity
     let reads: BankReading
     let calls: BankCalling
+    /// A customer a tapped notification names. Opens when that account is in the list; a customer that no longer exists leaves the list showing.
+    @Binding var openUid: String?
     @State private var path: [String] = []
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -68,6 +70,8 @@ struct CustomersView: View {
                 CustomerAccountView(uid: uid, identity: identity, reads: accountReads, calls: calls, customers: model)
                     .id(uid)
             }
+            .onChange(of: model.rows, initial: true) { _, _ in openRequestedCustomer() }
+            .onChange(of: openUid) { _, _ in openRequestedCustomer() }
             #if DEBUG
             // `-openCustomer <uid>` (screenshots only): open that customer's account once the list has loaded.
             .onChange(of: model.accounts.count) { _, count in
@@ -75,6 +79,19 @@ struct CustomersView: View {
                 if count > 0, path.isEmpty, let i = args.firstIndex(of: "-openCustomer"), i + 1 < args.count { path = [args[i + 1]] }
             }
             #endif
+        }
+    }
+}
+
+extension CustomersView {
+    private func openRequestedCustomer() {
+        guard let uid = openUid else { return }
+        switch model.rows {
+        case .loaded(let rows):
+            if rows.contains(where: { $0.id == uid }) { path = [uid] }
+            openUid = nil
+        case .failed: openUid = nil     // the list shows its own error and retry
+        case .loading: break
         }
     }
 }
@@ -147,7 +164,7 @@ private struct CustomersPreview: View {
         _model = State(initialValue: CustomersModel(identity: PreviewBank.pat, reads: bank))
     }
     var body: some View {
-        CustomersView(model: model, identity: PreviewBank.pat, reads: bank, calls: bank).onAppear { model.start() }
+        CustomersView(model: model, identity: PreviewBank.pat, reads: bank, calls: bank, openUid: .constant(nil)).onAppear { model.start() }
     }
 }
 #Preview("List") { CustomersPreview(.normal) }
