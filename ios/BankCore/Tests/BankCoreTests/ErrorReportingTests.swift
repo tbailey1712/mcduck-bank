@@ -162,8 +162,8 @@ final class ErrorReportingTests: XCTestCase {
     }
 
     func test_emulatorNeverStarts_evenWithADSN() {
-        XCTAssertFalse(ReportingStart.shouldStart(dsn: "placeholder-value", isEmulator: true))
-        XCTAssertTrue(ReportingStart.shouldStart(dsn: "placeholder-value", isEmulator: false))
+        XCTAssertFalse(ReportingStart.shouldStart(dsn: "https://publickey@host.invalid/1", isEmulator: true))
+        XCTAssertTrue(ReportingStart.shouldStart(dsn: "https://publickey@host.invalid/1", isEmulator: false))
     }
 
     func test_xcodeUnexpandedVariableIsNotADSN() {

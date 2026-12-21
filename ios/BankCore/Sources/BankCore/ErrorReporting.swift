@@ -73,18 +73,74 @@ public enum ReportPolicy {
     private static let transientDomains: Set<String> = ["FIRFirestoreErrorDomain", "com.firebase.functions"]
     private static let transientCodes: Set<Int> = [1, 4, 10, 14]
 
-    private static let money = try! NSRegularExpression(pattern: #"-?\$-?\d(?:[\d,]*\d)?(?:\.\d+)?"#)
+    /// `$1,234.56`, `-$5.00`, `$-5.00`, `$ 5.00`, `$.50`, `$7`.
+    private static let money = try! NSRegularExpression(pattern: #"-?\$\s?-?(?:\d(?:[\d,]*\d)?(?:\.\d+)?|\.\d+)"#)
+    /// An absolute or home-relative path inside text (two or more components): `/Users/robin/x`, `~/x/y`. Not a URL, not `and/or`.
+    private static let path = try! NSRegularExpression(pattern: #"(?<![\w.:/\-])~?/(?:[^/\s]+/)+[^/\s]*"#)
     private static let email = try! NSRegularExpression(pattern: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#)
 
-    /// The last line of defence: money and emails anywhere become placeholders, and everything after the first
+    /// The last line of defence: money, emails and file paths anywhere become placeholders, and everything after the first
     /// ": " (where a server puts the person's own words) is replaced by a placeholder.
     public static func scrub(_ text: String) -> String {
         var s = text
-        for (re, placeholder) in [(money, "[amount]"), (email, "[email]")] {
+        for (re, placeholder) in [(money, "[amount]"), (email, "[email]"), (path, "[path]")] {
             s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: placeholder)
         }
         if let r = s.range(of: ": ") { s = String(s[..<r.upperBound]) + "[removed]" }
         return s
+    }
+
+    /// The last component of a file path (`/Users/robin/Downloads/McDuck Bank.app/Contents/MacOS/McDuck Bank` becomes
+    /// `McDuck Bank`). The whole string is one path, so spaces are kept. A string with no slash is returned as it is.
+    public static func lastPathComponent(_ path: String) -> String {
+        var p = Substring(path)
+        while p.hasSuffix("/") { p = p.dropLast() }
+        guard let slash = p.lastIndex(of: "/") else { return String(p) }
+        return String(p[p.index(after: slash)...])
+    }
+
+    /// True for a string that is a file path as a whole: starts with `/` or `~/`.
+    public static func looksLikePath(_ text: String) -> Bool {
+        (text.hasPrefix("/") || text.hasPrefix("~/")) && text.dropFirst().contains("/")
+    }
+
+    /// A text field of an event: a whole path becomes its last component; anything else is scrubbed.
+    public static func scrubField(_ text: String) -> String {
+        looksLikePath(text) ? lastPathComponent(text) : scrub(text)
+    }
+
+    /// Keys that name a machine, a host or a per-device identifier: dropped wherever they appear in an event's contexts.
+    static let hostKeys: Set<String> = ["host", "hostname", "host_name", "server_name", "device_name", "device_app_hash", "app_id"]
+
+    /// An event's contexts (`device`, `os`, `app`, ...): host and device names and ids dropped, every path reduced to its
+    /// last component, every text scrubbed, numbers and booleans kept, anything else dropped.
+    public static func scrubContexts(_ contexts: [String: [String: Any]]) -> [String: [String: Any]] {
+        var out: [String: [String: Any]] = [:]
+        for (key, value) in contexts {
+            var cleaned = scrubValues(value)
+            if key == "device" { cleaned["name"] = nil }
+            out[key] = cleaned
+        }
+        return out
+    }
+
+    /// Recursive helper of `scrubContexts`; also used for exception mechanism data.
+    public static func scrubValues(_ dict: [String: Any]) -> [String: Any] {
+        var out: [String: Any] = [:]
+        for (k, v) in dict where !hostKeys.contains(k) {
+            if let cleaned = scrubAny(v) { out[k] = cleaned }
+        }
+        return out
+    }
+
+    private static func scrubAny(_ v: Any) -> Any? {
+        switch v {
+        case let s as String: return scrubField(s)
+        case let n as NSNumber: return n
+        case let d as [String: Any]: return scrubValues(d)
+        case let a as [Any]: return a.compactMap(scrubAny)
+        default: return nil
+        }
     }
 
     /// A short word of letters, digits, `_`, `-` and `.`: safe to send. nil for anything else.
@@ -118,6 +174,8 @@ public enum ReportPolicy {
             case .offline: return "bank-error offline"
             }
         }
+        if let f = error as? RawFault { return "\(f.domain) \(f.code)" }
+        if let f = error as? FixedFault { return "fault \(f.kind)" }
         if let d = error as? DecodeFailure { return "decode-failure \(d.collection).\(d.field)" }
         if let d = error as? DecodeError { let f = DecodeFailure(d); return "decode-failure \(f.collection).\(f.field)" }
         let ns = error as NSError
@@ -138,8 +196,17 @@ public enum ReportPolicy {
 public enum ReportingStart {
     public static func shouldStart(dsn: String?, isEmulator: Bool) -> Bool {
         guard !isEmulator, let dsn else { return false }
-        let t = dsn.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !t.isEmpty && !t.hasPrefix("$(")
+        return isWellFormed(dsn.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// `http(s)://<key>@<host>/<project>`: a value that is empty, an unexpanded `$(...)`, or damaged (for example `https:`
+    /// after a forgotten `$()` escape in the xcconfig file) is not a DSN, and the SDK is not started with it.
+    public static func isWellFormed(_ dsn: String) -> Bool {
+        guard !dsn.isEmpty, !dsn.hasPrefix("$("), let url = URL(string: dsn),
+              let scheme = url.scheme, scheme == "https" || scheme == "http",
+              let user = url.user, !user.isEmpty,
+              let host = url.host, !host.isEmpty else { return false }
+        return url.pathComponents.contains { $0 != "/" && !$0.isEmpty }
     }
 }
 
@@ -150,14 +217,21 @@ public final class FailureReporter {
     private let reporter: ErrorReporting
     private let screen: String
     private var seen: Set<String> = []
+    private let ledger: ReportedLedger
 
-    public init(screen: String, reporter: ErrorReporting = NoOpReporter()) {
+    public init(screen: String, reporter: ErrorReporting = NoOpReporter(), ledger: ReportedLedger = .shared) {
         self.screen = screen
         self.reporter = reporter
+        self.ledger = ledger
     }
 
+    /// Once per action and failure kind for the life of the screen's model (a retry loop reports once). Models are made
+    /// again at each sign-in, so a new person's session starts with a clean slate; `Session` and `PushCoordinator` live
+    /// for the whole run, so a fault that recurs there is counted once per launch.
     /// `error` is what was thrown (before it was turned into a `BankError`), so an SDK error keeps its domain and code.
     public func failed(_ error: Error, action: String) {
+        // An error an adapter threw was already judged and, if it was a fault, reported there with its domain and code.
+        if let e = error as? BankError, ledger.consume(e) { return }
         guard ReportPolicy.shouldReport(any: error) else { return }
         guard seen.insert(action + "|" + ReportPolicy.kind(of: error)).inserted else { return }
         reporter.report(error, context: ReportContext(screen: screen, action: action, serverCode: ReportPolicy.serverCode(for: error)))
@@ -173,5 +247,131 @@ public final class FailureReporter {
     public func skipped(count: Int, details: [DecodeFailure], action: String, fallbackCollection: String) {
         guard count > 0 else { return }
         for d in details.isEmpty ? [DecodeFailure(collection: fallbackCollection, field: "unknown")] : details { failed(d, action: action) }
+    }
+}
+
+/// A fault named only by a fixed word from code (for example `unrecognised-role`).
+public struct FixedFault: Error, Equatable, Sendable {
+    public let kind: String
+    public init(_ kind: String) { self.kind = ReportPolicy.codeWord(kind) ?? "unknown" }
+}
+
+/// An SDK error reduced to its domain and numeric code: never its text, user info or underlying errors.
+public struct RawFault: Error, Equatable, Sendable {
+    public let domain: String
+    public let code: Int
+    public init(domain: String, code: Int) {
+        self.domain = ReportPolicy.codeWord(domain, max: 120) ?? "unknown-domain"
+        self.code = code
+    }
+}
+
+/// Where a raw error came from. The same code means different things: `failed-precondition` from a callable is the
+/// server's refusal; from a Firestore read it is a missing index.
+public enum FaultSource: Sendable { case callable, read, auth }
+
+public enum SDKErrorDomain {
+    public static let firestore = "FIRFirestoreErrorDomain"
+    public static let functions = "com.firebase.functions"
+    public static let auth = "FIRAuthErrorDomain"
+    public static let googleSignIn = "com.google.GIDSignIn"
+    public static let url = "NSURLErrorDomain"
+}
+
+extension ReportPolicy {
+    /// Decided on the raw (domain, code) where the adapter still has it. `hasServerMessage` is true when a callable's
+    /// error carried the server's own sentence (not the SDK's default text).
+    ///
+    /// | source | not reported | reported |
+    /// |---|---|---|
+    /// | callable / read | cancelled 1, deadline-exceeded 4, aborted 10, unavailable 14 (expected); permission-denied 7, unauthenticated 16 (a person not allowed) | unknown 2, resource-exhausted 8, unimplemented 12, internal 13, data-loss 15 |
+    /// | callable | invalid-argument 3, not-found 5, already-exists 6, failed-precondition 9, out-of-range 11 WITH a server message (business refusal) | the same codes WITHOUT one (the SDK's own text: a function not deployed, a reply of the wrong shape) |
+    /// | read | none of 3, 5, 6, 9, 11 | all of them (a missing index is failed-precondition; a bad query is invalid-argument) |
+    /// | auth | network error, user gone/disabled/token expired, web sheet closed, too many requests, account exists; Google Sign-In `canceled` and `hasNoAuthInKeychain` | every other Firebase Auth or Google Sign-In code |
+    /// | any | NSURLError (connectivity) | any other domain |
+    public static func shouldReport(domain: String, code: Int, source: FaultSource, hasServerMessage: Bool = false) -> Bool {
+        switch domain {
+        case SDKErrorDomain.url:
+            return false
+        case SDKErrorDomain.firestore, SDKErrorDomain.functions:
+            if [1, 4, 10, 14].contains(code) { return false }
+            if [7, 16].contains(code) { return false }
+            if source == .callable, [3, 5, 6, 9, 11].contains(code) { return !hasServerMessage }
+            return true
+        case SDKErrorDomain.auth:
+            return ![17020, 17005, 17011, 17021, 17017, 17058, 17012, 17010].contains(code)
+        case SDKErrorDomain.googleSignIn:
+            return ![-5, -4].contains(code)
+        default:
+            return true
+        }
+    }
+}
+
+/// BankErrors an adapter has already judged (and reported, if they were faults): the model that receives one must not
+/// report it again. Entries are used once and expire after two minutes.
+public final class ReportedLedger: @unchecked Sendable {
+    public static let shared = ReportedLedger()
+    private let lock = NSLock()
+    private var entries: [(error: BankError, at: Date)] = []
+    private let now: @Sendable () -> Date
+    public init(now: @escaping @Sendable () -> Date = { Date() }) { self.now = now }
+
+    public func note(_ error: BankError) {
+        lock.withLock {
+            let t = now()
+            entries.removeAll { t.timeIntervalSince($0.at) > 120 }
+            entries.append((error, t))
+            if entries.count > 64 { entries.removeFirst(entries.count - 64) }
+        }
+    }
+
+    /// True (once) when `error` was noted by an adapter.
+    public func consume(_ error: BankError) -> Bool {
+        lock.withLock {
+            let t = now()
+            entries.removeAll { t.timeIntervalSince($0.at) > 120 }
+            guard let i = entries.firstIndex(where: { $0.error == error }) else { return false }
+            entries.remove(at: i)
+            return true
+        }
+    }
+}
+
+/// What an adapter holds: decides on the raw error, reports at most once per process for each (screen, action, kind),
+/// and tells the ledger what it threw.
+public final class FaultReporter: @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var seen: Set<String> = []
+
+    private let reporter: ErrorReporting
+    private let screen: String
+    private let ledger: ReportedLedger
+
+    public init(screen: String, reporter: ErrorReporting = NoOpReporter(), ledger: ReportedLedger = .shared) {
+        self.screen = screen; self.reporter = reporter; self.ledger = ledger
+    }
+
+    /// Reports a raw SDK error if the policy says it is a fault, and notes the `BankError` the adapter will throw for it.
+    @discardableResult
+    public func raw(domain: String, code: Int, source: FaultSource, hasServerMessage: Bool = false,
+                    action: String, thrown: BankError) -> BankError {
+        ledger.note(thrown)
+        if ReportPolicy.shouldReport(domain: domain, code: code, source: source, hasServerMessage: hasServerMessage) {
+            send(RawFault(domain: domain, code: code), action: action)
+        }
+        return thrown
+    }
+
+    /// A document that did not decode (collection and field only).
+    public func decode(_ e: DecodeError, action: String) { send(DecodeFailure(e), action: action) }
+
+    /// A fault with a fixed name.
+    public func fixed(_ kind: String, action: String) { send(FixedFault(kind), action: action) }
+
+    private func send(_ error: Error, action: String) {
+        let key = screen + "|" + action + "|" + ReportPolicy.kind(of: error)
+        guard Self.lock.withLock({ Self.seen.insert(key).inserted }) else { return }
+        reporter.report(error, context: ReportContext(screen: screen, action: action, serverCode: nil))
     }
 }

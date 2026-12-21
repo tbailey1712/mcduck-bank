@@ -11,19 +11,22 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
     private let bankId: String
     private let log = Logger(subsystem: "com.mcducklabs.mcduckbank", category: "reads")
 
-    private let reporter: ErrorReporting
-    /// Listener reads have no screen model to count skipped documents, so the adapter reports them (by collection and
-    /// field only), once per process for each pair.
-    private static let reportedLock = NSLock()
-    nonisolated(unsafe) private static var reported: Set<String> = []
+    private let faults: FaultReporter
 
-    init(bankId: String, reporter: ErrorReporting = NoOpReporter()) { self.bankId = bankId; self.reporter = reporter }
-
-    private func reportDecode(_ e: DecodeError, action: String) {
-        let failure = DecodeFailure(e)
-        let fresh = Self.reportedLock.withLock { Self.reported.insert(action + "|" + failure.collection + "." + failure.field).inserted }
-        if fresh { reporter.report(failure, context: ReportContext(screen: "reads", action: action, serverCode: nil)) }
+    init(bankId: String, reporter: ErrorReporting = NoOpReporter()) {
+        self.bankId = bankId
+        faults = FaultReporter(screen: "reads", reporter: reporter)
     }
+
+    /// The BankError for a Firestore error. The raw error is reported here (domain and code), not by the model: a missing
+    /// index or an internal error is mapped to something the person sees as "could not be loaded" and the policy
+    /// would never see it otherwise.
+    func failed(_ error: Error, action: String) -> BankError {
+        let ns = error as NSError
+        return faults.raw(domain: ns.domain, code: ns.code, source: .read, action: action, thrown: Self.map(error))
+    }
+
+    private func reportDecode(_ e: DecodeError, action: String) { faults.decode(e, action: action) }
 
     private var db: Firestore { Firestore.firestore() }
     private var bank: DocumentReference { db.collection("banks").document(bankId) }
@@ -113,7 +116,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         let log = self.log
         handle.set(ref.addSnapshotListener { [weak self] snap, error in
             let value: Loadable<T>
-            if let error { value = .failed(Self.map(error)) }
+            if let error { value = .failed(self?.failed(error, action: "document") ?? Self.map(error)) }
             else if let snap {
                 switch Self.documentState(exists: snap.exists, fromCache: snap.metadata.isFromCache) {
                 case .offline: value = .failed(.offline)
@@ -137,7 +140,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         let handle = Registration()
         handle.set(query.addSnapshotListener { snap, error in
             let value: Loadable<[T]>
-            if let error { value = .failed(Self.map(error)) }
+            if let error { value = .failed(self.failed(error, action: "listener")) }
             else if let snap { value = .loaded(self.decodeAll(snap, decode)) }
             else { return }
             Self.deliver(handle) { onChange(value) }
@@ -147,7 +150,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
 
     private func fetch<T>(_ query: Query, decode: (String, [String: Any]) throws -> T) async throws -> (items: [T], last: QueryDocumentSnapshot?, rawCount: Int, skipped: Int, skippedFailures: [DecodeFailure]) {
         let snap: QuerySnapshot
-        do { snap = try await query.getDocuments(source: .server) } catch { throw Self.map(error) }
+        do { snap = try await query.getDocuments(source: .server) } catch { throw failed(error, action: "page") }
         let result = Decode.list(snap.documents.map { (id: $0.documentID, data: Self.plain($0.data())) }, decode)
         for s in result.skipped {
             log.error("skipped a document that did not decode: \(s.path, privacy: .public) field \(s.field, privacy: .public)")

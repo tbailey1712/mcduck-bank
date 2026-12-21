@@ -65,24 +65,70 @@ struct SentryReporter: ErrorReporting {
         options.beforeBreadcrumb = { crumb in scrub(crumb); return crumb }
     }
 
-    /// Runs on every event before it leaves the device: no user, no request, no server name; every text scrubbed.
+    /// Runs on every event before it leaves the device. Dropped: user, request, host and server names, device names and
+    /// per-device ids. Every file path is reduced to its last component (the person's Mac account name is part of a path
+    /// under their home folder), every text is scrubbed. Kept, so symbolication still works: image UUIDs, addresses, sizes,
+    /// function and module names, line numbers.
+    ///
+    /// Path-bearing fields of the 8.58.4 event model, all covered: `debugMeta[].codeFile` and `.name`, every frame's
+    /// `package`, `fileName` and `module` (in `threads[].stacktrace`, `exceptions[].stacktrace` and `stacktrace`), exception
+    /// `value` and `module`, mechanism `data` and `desc`, thread `name`, `context` (all strings; host and device names and
+    /// ids removed), `modules` keys, `extra`, `tags`, `transaction`, breadcrumb `message` and `data`, `message`.
+    /// Confirmed to carry no path or name: `debugMeta[].uuid/debugID/type/imageAddress/imageSize/imageVmAddress` (hex and
+    /// numbers), frame addresses and `function`, `eventId`, `timestamp`, `platform`, `level`, `releaseName` and `environment`
+    /// (set by `configure` from the bundle id and version), `dist`, `sdk` (SDK name and version), `fingerprint` (the fixed
+    /// message). `serverName`, `user` and `request` are set to nil. The SDK's device context holds model, architecture,
+    /// memory, locale and screen size, no device name (SentryCrashWrapper.enrichScopeWithDeviceData).
     @discardableResult
     static func scrubbed(_ event: Event) -> Event {
         event.user = nil
         event.request = nil
         event.serverName = nil
         if let m = event.message { event.message = SentryMessage(formatted: ReportPolicy.scrub(m.formatted)) }
-        event.transaction = event.transaction.map(ReportPolicy.scrub)
-        for e in event.exceptions ?? [] { e.value = ReportPolicy.scrub(e.value) }
+        event.transaction = event.transaction.map(ReportPolicy.scrubField)
+        event.logger = nil
+        for e in event.exceptions ?? [] {
+            e.value = ReportPolicy.scrubField(e.value)
+            e.module = e.module.map(ReportPolicy.scrubField)
+            if let m = e.mechanism {
+                m.desc = m.desc.map(ReportPolicy.scrubField)
+                m.helpLink = nil
+                m.data = m.data.map(ReportPolicy.scrubValues)
+            }
+            scrub(e.stacktrace)
+        }
+        for t in event.threads ?? [] {
+            t.name = t.name.map(ReportPolicy.scrubField)
+            scrub(t.stacktrace)
+        }
+        scrub(event.stacktrace)
+        for d in event.debugMeta ?? [] {
+            d.codeFile = d.codeFile.map(ReportPolicy.lastPathComponent)
+            d.name = d.name.map(ReportPolicy.lastPathComponent)
+        }
+        if let modules = event.modules {
+            event.modules = Dictionary(modules.map { (ReportPolicy.lastPathComponent($0.key), ReportPolicy.scrubField($0.value)) },
+                                       uniquingKeysWith: { a, _ in a })
+        }
+        if let context = event.context { event.context = ReportPolicy.scrubContexts(context.mapValues { $0 as [String: Any] }) }
         for b in event.breadcrumbs ?? [] { scrub(b) }
-        if let tags = event.tags { event.tags = tags.mapValues(ReportPolicy.scrub) }
-        if let extra = event.extra { event.extra = extra.mapValues { ($0 as? String).map(ReportPolicy.scrub) ?? "[removed]" } }
+        if let tags = event.tags { event.tags = tags.mapValues(ReportPolicy.scrubField) }
+        if let extra = event.extra { event.extra = extra.mapValues { ($0 as? String).map(ReportPolicy.scrubField) ?? "[removed]" } }
         return event
     }
 
+    private static func scrub(_ stack: SentryStacktrace?) {
+        for f in stack?.frames ?? [] {
+            f.package = f.package.map(ReportPolicy.lastPathComponent)
+            f.fileName = f.fileName.map(ReportPolicy.lastPathComponent)
+            f.module = f.module.map(ReportPolicy.scrubField)
+            f.contextLine = nil; f.preContext = nil; f.postContext = nil; f.vars = nil
+        }
+    }
+
     private static func scrub(_ crumb: Breadcrumb) {
-        crumb.message = crumb.message.map(ReportPolicy.scrub)
-        if let data = crumb.data { crumb.data = data.mapValues { ($0 as? String).map(ReportPolicy.scrub) ?? "[removed]" } }
+        crumb.message = crumb.message.map(ReportPolicy.scrubField)
+        if let data = crumb.data { crumb.data = ReportPolicy.scrubValues(data) }
     }
 
     /// Starts the SDK. Callers check `ReportingStart.shouldStart` first.
@@ -93,13 +139,20 @@ struct SentryReporter: ErrorReporting {
         }
     }
 
+    /// Cost: `SentrySDK.capture` takes the current thread's stack and writes the envelope to disk before it returns, a few
+    /// milliseconds. It runs on a utility queue so the screen that failed never waits for it. (The stack of that queue
+    /// says nothing about the failure; the message, tags and fingerprint do.)
+    private static let queue = DispatchQueue(label: "com.mcducklabs.mcduckbank.reporting", qos: .utility)
+
     func report(_ error: Error, context: ReportContext) {
         let event = ReportPolicy.event(for: error, context: context)
-        guard SentrySDK.isEnabled else { return }
-        SentrySDK.capture(message: event.message) { scope in
-            scope.setLevel(.error)
-            scope.setTags(event.tags)
-            scope.setFingerprint([event.message])
+        Self.queue.async {
+            guard SentrySDK.isEnabled else { return }
+            SentrySDK.capture(message: event.message) { scope in
+                scope.setLevel(.error)
+                scope.setTags(event.tags)
+                scope.setFingerprint([event.message])
+            }
         }
     }
 }
@@ -112,7 +165,19 @@ enum AppReporting {
         var reporter: ErrorReporting = NoOpReporter()
     }
 
-    static var shared: ErrorReporting { state.lock.withLock { state.reporter } }
+    /// Always the same value, and it looks up the real reporter at each call: whoever captured it before
+    /// `startIfConfigured` ran (a singleton's init) still reports once the SDK has started.
+    static let shared: ErrorReporting = Forwarding()
+
+    private struct Forwarding: ErrorReporting {
+        func report(_ error: Error, context: ReportContext) {
+            let reporter = AppReporting.state.lock.withLock { AppReporting.state.reporter }
+            reporter.report(error, context: context)
+        }
+    }
+
+    /// Tests only: what `shared` forwards to (the real one is installed by `startIfConfigured`).
+    static func install(_ reporter: ErrorReporting) { state.lock.withLock { state.reporter = reporter } }
 
     /// The DSN of this build (empty when none was configured), from the Info.plist key `SentryDSN`.
     static func configuredDSN(_ bundle: Bundle = .main) -> String? { bundle.object(forInfoDictionaryKey: "SentryDSN") as? String }

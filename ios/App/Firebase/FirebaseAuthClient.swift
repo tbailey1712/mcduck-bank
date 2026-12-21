@@ -15,6 +15,19 @@ import AppKit
 /// `signInWithGoogle()` uses the GoogleSignIn SDK and needs a real OAuth client id (from GoogleService-Info.plist),
 /// so it is NOT exercised by any test. Tests sign in with `signInAsTestUser(_:)`, emulator only.
 final class FirebaseAuthClient: AuthClient, @unchecked Sendable {
+    private let faults: FaultReporter
+
+    init(reporter: ErrorReporting = NoOpReporter()) { faults = FaultReporter(screen: "auth", reporter: reporter) }
+
+    /// What the adapter throws for an SDK error. The raw (domain, code) is reported here when the policy calls it a fault,
+    /// and the BankError is noted so `Session` does not report it again. `action` is a fixed string.
+    func failed(_ error: Error, action: String) -> Error {
+        let mapped = Self.map(error)
+        guard !(error is BankError), !(error is SignInCancelled), let bank = mapped as? BankError else { return mapped }
+        let ns = error as NSError
+        return faults.raw(domain: ns.domain, code: ns.code, source: .auth, action: action, thrown: bank)
+    }
+
     var currentUid: String? { Auth.auth().currentUser?.uid }
 
     func signInWithGoogle() async throws {
@@ -28,13 +41,13 @@ final class FirebaseAuthClient: AuthClient, @unchecked Sendable {
         } catch let error as NSError where error.domain == kGIDSignInErrorDomain && error.code == GIDSignInError.canceled.rawValue {
             throw SignInCancelled()
         } catch {
-            throw Self.map(error)
+            throw failed(error, action: "googleSheet")
         }
         guard let idToken = result.user.idToken?.tokenString else {
             throw BankError.refused("Google did not return a sign-in token. Try again.")
         }
         let credential = GoogleAuthProvider.credential(withIDToken: idToken, accessToken: result.user.accessToken.tokenString)
-        do { _ = try await Auth.auth().signIn(with: credential) } catch { throw Self.map(error) }
+        do { _ = try await Auth.auth().signIn(with: credential) } catch { throw failed(error, action: "firebaseSignIn") }
     }
 
     @MainActor
@@ -60,7 +73,7 @@ final class FirebaseAuthClient: AuthClient, @unchecked Sendable {
             let claims = token.claims
             let name = (user.displayName ?? claims["name"] as? String) ?? ""
             return (claims["bank_id"] as? String, claims["role"] as? String, name, user.email ?? (claims["email"] as? String) ?? "")
-        } catch { throw Self.map(error) }
+        } catch { throw failed(error, action: "refreshClaims") }
     }
 
     func signOut() throws {

@@ -15,7 +15,26 @@ final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
         NSURLErrorDNSLookupFailed,
     ]
 
+    private let faults: FaultReporter
+
+    init(reporter: ErrorReporting = NoOpReporter()) { faults = FaultReporter(screen: "calls", reporter: reporter) }
+
     private var functions: Functions { Functions.functions(region: Self.region) }
+
+    /// The BankError for what a callable threw. A raw SDK error is reported here, where its domain and code are still
+    /// known (see `ReportPolicy.shouldReport(domain:code:source:hasServerMessage:)`), and the BankError is noted so the
+    /// model that receives it does not report it again. `action` is the callable's name, a fixed string.
+    func failed(_ error: Error, action: String) -> BankError {
+        let mapped = Self.map(error)
+        if error is BankError { return mapped }
+        let ns = error as NSError
+        var hasServerMessage = false
+        if ns.domain == FunctionsErrorDomain, let code = FunctionsErrorCode(rawValue: ns.code) {
+            hasServerMessage = !Self.isSDKText(ns.localizedDescription, code: Self.codeString(code))
+        }
+        return faults.raw(domain: ns.domain, code: ns.code, source: .callable, hasServerMessage: hasServerMessage,
+                          action: action, thrown: mapped)
+    }
 
     /// Sends one callable and returns the response object. Everything thrown is a BankError.
     func send(_ name: String, _ data: [String: Any]?, timeout: TimeInterval = 60) async throws -> [String: Any] {
@@ -25,7 +44,7 @@ final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
             let result = try await callable.call(data)
             return result.data as? [String: Any] ?? [:]
         } catch {
-            throw Self.map(error)
+            throw failed(error, action: name)
         }
     }
 

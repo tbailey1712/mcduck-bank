@@ -115,7 +115,7 @@ public final class Session {
         guard e == epoch, auth.currentUid == current.uid else { return }
         switch Self.identity(uid: current.uid, claims: claims) {
         case .success(let id): state = .signedIn(id)
-        case .failure(let err): state = .failed(err)
+        case .failure(let err): noteIdentityFailure(err); state = .failed(err)
         }
     }
 
@@ -175,16 +175,23 @@ public final class Session {
         guard auth.currentUid == uid else { state = .signedOut; return }
         switch Self.identity(uid: uid, claims: claims) {
         case .success(let id): state = .signedIn(id)
-        case .failure(let err): state = .failed(err)
+        case .failure(let err): noteIdentityFailure(err); state = .failed(err)
         }
     }
 
     private static func identity(uid: String, claims: (bankId: String?, role: String?, displayName: String, email: String)) -> Result<Identity, BankError> {
         guard let bankId = claims.bankId, !bankId.isEmpty, let roleText = claims.role else { return .failure(.notInABank) }
         guard let role = Role(rawValue: roleText) else {
-            return .failure(.refused("This account has a role this app does not recognise."))
+            return .failure(.refused(Self.unrecognisedRoleMessage))
         }
         return .success(Identity(uid: uid, bankId: bankId, role: role, displayName: claims.displayName, email: claims.email))
+    }
+
+    static let unrecognisedRoleMessage = "This account has a role this app does not recognise."
+
+    /// A role the app does not know is a fault of the app or the server, not something the person did.
+    private func noteIdentityFailure(_ err: BankError) {
+        if err == .refused(Self.unrecognisedRoleMessage) { failures.failed(FixedFault("unrecognised-role"), action: "identity") }
     }
 
     private static func bankError(_ error: Error) -> BankError {
