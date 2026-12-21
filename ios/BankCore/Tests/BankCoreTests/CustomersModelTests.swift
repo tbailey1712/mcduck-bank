@@ -37,7 +37,7 @@ final class CustomersModelTests: XCTestCase {
 
     func test_equalNames_keepTheirDeliveredOrder() {
         let (m, reads) = make()
-        reads.accountsListeners.push(.loaded([account("z-2", "Alex"), account("a-1", "alex"), account("m-3", "Alex")]))
+        reads.accountsListeners.push(.loaded([account("z-2", "Sam"), account("a-1", "sam"), account("m-3", "Sam")]))
         XCTAssertEqual(rows(m)?.map(\.id), ["z-2", "a-1", "m-3"])
     }
 
