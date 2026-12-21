@@ -66,7 +66,17 @@ public final class PushCoordinator {
 
     /// The device row is deleted while still signed in; the caller (`Session.signOut(before:)`) bounds the time and signs out after.
     public func cleanup() async {
-        guard let registrar, identity != nil else { return }
+        guard let registrar, identity != nil else {
+            // No identity: a launch that ended in `.failed` (or a second sign-out) while a Firebase user is still signed in.
+            // The device document needs the bank id, which is not known here; invalidating the token is enough (the server
+            // drops a document whose token FCM reports as unregistered). Remembered until it confirms.
+            epoch += 1
+            token = nil
+            writtenToken = nil
+            memory.setDeleteUnconfirmed(true)
+            if (try? await tokens.deleteToken()) != nil { memory.setDeleteUnconfirmed(false) }
+            return
+        }
         self.registrar = nil   // from here a late token is not written, a late tap not routed
         self.identity = nil
         epoch += 1             // and a slow answer from the sign-in that is ending is dropped

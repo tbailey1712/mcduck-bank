@@ -173,10 +173,23 @@ final class PushCoordinatorTests: XCTestCase {
         gate.release()
     }
 
-    func test_cleanupWithoutSignIn_doesNothing() async {
+    func test_cleanupWithoutSignIn_invalidatesTheToken() async {
         let r = rig(.allowed)
         await r.push.cleanup()
-        XCTAssertTrue(r.device.events.isEmpty)
+        XCTAssertTrue(r.device.events.isEmpty, "no bank id, so no device document to delete")
+        XCTAssertEqual(r.tokens.events, ["deleteToken"], "the token of the person who was signed in is invalidated")
+        XCTAssertFalse(r.memory.deleteUnconfirmed, "confirmed, so nothing to remember")
+    }
+
+    func test_cleanupWithoutSignIn_remembersAFailedTokenDelete() async {
+        let r = rig(.allowed)
+        r.tokens.failDelete = true
+        await r.push.cleanup()
+        XCTAssertTrue(r.memory.deleteUnconfirmed, "settled before the next registration")
+        r.tokens.failDelete = false
+        await r.push.signedIn(pat)
+        XCTAssertFalse(r.memory.deleteUnconfirmed)
+        XCTAssertEqual(Array(r.tokens.events.prefix(2)), ["deleteToken", "deleteToken"])
     }
 
     // MARK: taps
