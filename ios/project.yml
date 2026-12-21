@@ -102,6 +102,8 @@ targets:
         Stage:
           PRODUCT_BUNDLE_IDENTIFIER: com.mcducklabs.mcduckbank.stage
           APP_DISPLAY_NAME: McDuck Bank Stage
+          # Red STAGE ribbon on the icon so Stage is never mistaken for the real app.
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Stage
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: STAGE
           GOOGLE_PLIST: GoogleService-Info-Stage.plist
           SENTRY_DSN: $(SENTRY_DSN_STAGE)
