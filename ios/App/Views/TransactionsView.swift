@@ -63,7 +63,7 @@ struct TransactionsView: View {
                             ForEach(sections) { section in sectionView(section) }
                             footer.id("footer")
                             // The next page is read when this reaches the screen (and again if a page leaves it still there).
-                            Color.clear.frame(height: 1)
+                            Color.clear.frame(height: 1).id("end")
                                 .onAppear { sentinelVisible = true; loadNext() }
                                 .onDisappear { sentinelVisible = false }
                                 .onChange(of: model.rowCount) { _, _ in if sentinelVisible { loadNext() } }
@@ -173,7 +173,7 @@ struct TransactionsView: View {
             Task { try? await Task.sleep(nanoseconds: 400_000_000); selected = rows[index] }
         }
         if args.contains("-scrollToEnd") {
-            Task { try? await Task.sleep(nanoseconds: 400_000_000); proxy.scrollTo("footer", anchor: .bottom) }
+            Task { try? await Task.sleep(nanoseconds: 400_000_000); proxy.scrollTo("end", anchor: .bottom) }
         }
     }
     #endif
