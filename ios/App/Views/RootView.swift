@@ -56,7 +56,7 @@ struct RootView: View {
             case .failed(let error):
                 FailureView(error: error, onRetry: retry, onSignOut: signOut)
             case .signedIn(let identity):
-                SignedInView(identity: identity, reads: FirebaseBankReads(bankId: identity.bankId, reporter: AppReporting.shared), calls: calls,
+                SignedInView(identity: identity, reads: Self.liveReads(FirebaseBankReads(bankId: identity.bankId, reporter: AppReporting.shared)), calls: Self.liveCalls(calls),
                              session: session, push: push, photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
                     .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)")
             }
@@ -122,6 +122,23 @@ struct RootView: View {
         }
         #else
         return nil
+        #endif
+    }
+
+    /// Screenshots only: `-readsMode loading|fail|empty` (see DebugReads) holds, fails or empties the data reads.
+    private static func liveReads(_ reads: BankReading) -> BankReading {
+        #if DEBUG
+        return DebugReads.wrap(reads)
+        #else
+        return reads
+        #endif
+    }
+
+    private static func liveCalls(_ calls: BankCalling) -> BankCalling {
+        #if DEBUG
+        return HoldingCalls.wrap(calls)
+        #else
+        return calls
         #endif
     }
 
