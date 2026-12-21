@@ -158,6 +158,7 @@ struct SignedInView: View {
     /// The sidebar list's own selection. It follows `selection`, but becomes nil when Back leaves a section in a
     /// collapsed split view (a compact iPad), so choosing the same row again opens it again.
     @State private var sidebarPick: AppSection?
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var home: HomeModel
     @State private var transactions: TransactionsModel
     /// Managers only: the queue's listeners also feed the tab's badge, so it runs while any tab is showing.
@@ -297,14 +298,19 @@ struct SignedInView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .onChange(of: selection) { _, new in sidebarPick = new }
+        // After Back at compact width the pick is nil (the section list). Make it agree with the shown section again when the
+        // width becomes regular and when a sending sheet opens, so a collapse never drops the detail that hosts an open sheet.
+        .onChange(of: sizeClass) { _, new in if new == .regular { sidebarPick = selection } }
+        .onChange(of: gate.mayFollowRoute) { _, mayFollow in if !mayFollow { sidebarPick = selection } }
         #if DEBUG
-        // Screenshots only: `-collapseSidebar` starts with the sidebar hidden; `-toggleSidebarAfter <seconds>` hides it (and with
-        // `-restoreSidebar` shows it again), so a sheet that is open meanwhile can be seen to survive the columns being rearranged.
+        // Screenshots only: `-forceCompact`, `-flipCompactAfter` and `-compactControlFile` change the size class (DebugCompact).
         .task {
             #if canImport(UIKit)
             await DebugCompact.runIfAsked()
             #endif
         }
+        // Screenshots only: `-collapseSidebar` starts with the sidebar hidden; `-toggleSidebarAfter <seconds>` hides it (and with
+        // `-restoreSidebar` shows it again), so a sheet that is open meanwhile can be seen to survive the columns being rearranged.
         .task {
             let args = DebugLaunch.arguments
             if args.contains("-collapseSidebar") { try? await Task.sleep(nanoseconds: 1_000_000_000); columns = .detailOnly }
@@ -336,7 +342,7 @@ struct SignedInView: View {
             selection = fallback
             pushNotice = ErrorStateView.message(for: error)
         }
-        sidebarPick = selection     // in a collapsed split view this also shows the section the route chose
+        if destination != nil { sidebarPick = selection }     // in a collapsed split view this also shows the section the route chose
     }
 
     @ViewBuilder private func content(for section: AppSection) -> some View {

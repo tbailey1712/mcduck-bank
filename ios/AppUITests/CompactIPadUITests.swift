@@ -74,10 +74,11 @@ final class CompactIPadUITests: XCTestCase {
         shot("compact-6-back-at-sections")
     }
 
-    // d: a sending sheet open across regular -> compact -> regular.
+    // d: a sending sheet open across regular -> compact -> regular (the size is driven through a control file, no wall-clock waits).
     func test_sheetSurvivesRegularCompactRegular() {
-        launch(["-startTab", "customers", "-openCustomer", "member-1", "-flipCompactAfter", "60", "-compactSeconds", "40"])
-        let launchedAt = Date()
+        let file = NSTemporaryDirectory() + "compact-control-\(UUID().uuidString).txt"
+        setSize("regular", file: file)
+        launch(["-startTab", "customers", "-openCustomer", "member-1", "-compactControlFile", file])
         let add = app.buttons["Add transaction"]
         XCTAssertTrue(add.waitForExistence(timeout: 30))
         add.tap()
@@ -89,16 +90,57 @@ final class CompactIPadUITests: XCTestCase {
         app.buttons["Review"].tap()
         XCTAssertTrue(app.buttons["Add entry"].waitForExistence(timeout: 10), "on the confirmation step")
         shot("flip-1-regular-before")
-        // Regular until 60 s after launch, compact from 60 s to 100 s, regular again after that.
-        XCTAssertLessThan(Date().timeIntervalSince(launchedAt), 55, "typing took too long to reach the sheet before the flip")
-        Thread.sleep(forTimeInterval: max(0, 72 - Date().timeIntervalSince(launchedAt)))
+        setSize("compact", file: file)
+        Thread.sleep(forTimeInterval: 4)                              // let the size class change settle
         shot("flip-2-compact")
         XCTAssertTrue(app.buttons["Add entry"].exists, "the sheet and its step survive going compact")
-        Thread.sleep(forTimeInterval: max(0, 112 - Date().timeIntervalSince(launchedAt)))
+        setSize("regular", file: file)
+        Thread.sleep(forTimeInterval: 4)
         shot("flip-3-regular-after")
         XCTAssertTrue(app.buttons["Add entry"].exists, "the sheet and its step survive going back to regular")
         app.buttons.matching(NSPredicate(format: "label == 'Back' AND identifier != 'BackButton'")).firstMatch.tap()   // the sheet's own Back
         XCTAssertTrue(app.textFields["Amount in dollars"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["Amount in dollars"].value as? String, "25.00", "the typed amount survived")
+    }
+
+    // R8: compact -> Back -> widen -> open a sending sheet -> narrow again -> widen again. The sheet and the typed input survive.
+    private func setSize(_ text: String, file: String) { try? text.write(toFile: file, atomically: true, encoding: .utf8) }
+
+    func test_sheetOpenedAfterBackSurvivesTheNextResize() {
+        let file = NSTemporaryDirectory() + "compact-control-\(UUID().uuidString).txt"
+        setSize("regular", file: file)
+        launch(["-startTab", "customers", "-openCustomer", "member-1", "-compactControlFile", file])
+        XCTAssertTrue(app.buttons["Add transaction"].waitForExistence(timeout: 30))
+        setSize("compact", file: file)
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "compact: a Back control appears")
+        sleepBriefly()
+        showSectionList()                                            // Back until the section list: the sidebar pick is now nil
+        setSize("regular", file: file)
+        // Back popped the account too, so regular again shows the Customers list beside the sidebar.
+        XCTAssertTrue(app.staticTexts["Robin"].waitForExistence(timeout: 15), "regular again: the Customers list is shown")
+        app.staticTexts["Robin"].tap()
+        let add = app.buttons["Add transaction"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15), "the account opens")
+        XCTAssertTrue(add.isHittable)
+        add.tap()
+        let amount = app.textFields["Amount in dollars"]
+        XCTAssertTrue(amount.waitForExistence(timeout: 10))
+        amount.tap(); amount.typeText("25.00")
+        let note = app.textFields["Description, optional"]
+        note.tap(); note.typeText("Allowance")
+        app.buttons["Review"].tap()
+        XCTAssertTrue(app.buttons["Add entry"].waitForExistence(timeout: 10))
+        shot("r8-1-regular-sheet-open")
+        setSize("compact", file: file)
+        Thread.sleep(forTimeInterval: 4)
+        shot("r8-2-narrow-again")
+        XCTAssertTrue(app.buttons["Add entry"].exists, "narrowing again must not drop the sheet")
+        setSize("regular", file: file)
+        Thread.sleep(forTimeInterval: 4)
+        shot("r8-3-widened-again")
+        XCTAssertTrue(app.buttons["Add entry"].exists, "widening again must not drop the sheet")
+        app.buttons.matching(NSPredicate(format: "label == 'Back' AND identifier != 'BackButton'")).firstMatch.tap()
+        XCTAssertEqual(app.textFields["Amount in dollars"].value as? String, "25.00", "the typed amount survived")
+        XCTAssertEqual(app.textFields["Description, optional"].value as? String, "Allowance", "the typed description survived")
     }
 }
