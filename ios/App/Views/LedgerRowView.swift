@@ -9,6 +9,11 @@ struct LedgerRowView: View {
     let row: LedgerRow
     var style: Style = .recent
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @ScaledMetric(relativeTo: .headline) private var amountWidth = RecentColumns.amountWidth
+    @ScaledMetric(relativeTo: .headline) private var balanceWidth = RecentColumns.balanceWidth
+
+    private var showsColumns: Bool { RecentColumns.isShown(sizeClass: sizeClass, typeSize: typeSize) }
 
     private var title: String {
         let text = row.description.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -48,6 +53,29 @@ struct LedgerRowView: View {
             .strikethrough(row.reversedBy != nil)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
+    }
+
+    /// Regular width: the balance after the entry as its own right-aligned column (empty, but still there, when unknown).
+    private var balanceColumn: some View {
+        Text(row.balanceAfter.map { Money.format($0) } ?? "")
+            .textStyle(Theme.Typography.titleMd)
+            .foregroundStyle(Theme.onSurfaceVariant)
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .frame(width: balanceWidth, alignment: .trailing)
+    }
+
+    /// Compact width and accessibility sizes: "Balance $1,234.56" under the amount.
+    @ViewBuilder private func balanceLine() -> some View {
+        if let after = row.balanceAfter {
+            Text("Balance \(Money.format(after))")
+                .textStyle(Theme.Typography.labelSm)
+                .foregroundStyle(Theme.onSurfaceVariant)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+        }
     }
 
     // MARK: History style
@@ -126,12 +154,22 @@ struct LedgerRowView: View {
         // At accessibility text sizes the amount goes under the title instead of squeezing it.
         Group {
             if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) { titleView; amountView }
+                VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) {
+                    titleView
+                    VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) { amountView; balanceLine() }
+                }
+            } else if showsColumns {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
+                    titleView
+                    Spacer(minLength: Theme.Spacing.gutterSm)
+                    amountView.monospacedDigit().frame(width: amountWidth, alignment: .trailing)
+                    balanceColumn
+                }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
                     titleView
                     Spacer(minLength: Theme.Spacing.gutterSm)
-                    amountView
+                    VStack(alignment: .trailing, spacing: Theme.Spacing.gutterXs) { amountView; balanceLine() }
                 }
             }
         }
@@ -139,7 +177,52 @@ struct LedgerRowView: View {
         .padding(.horizontal, Theme.Spacing.gutterLg)
         .padding(.vertical, Theme.Spacing.gutterMd)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title), \(subtitle), \((row.direction == .credit ? "plus " : "minus ") + DisplayText.spoken(row.amount))")
+        .accessibilityLabel(recentSpokenLabel)
+    }
+
+    private var recentSpokenLabel: String {
+        var label = "\(title), \(subtitle), \((row.direction == .credit ? "plus " : "minus ") + DisplayText.spoken(row.amount))"
+        if let after = row.balanceAfter { label += ", balance after " + DisplayText.spoken(after) }
+        return label
+    }
+}
+
+/// Shared sizing for Home's Recent list: whether the Amount/Balance columns show, and their base widths.
+enum RecentColumns {
+    static let amountWidth: CGFloat = 110
+    static let balanceWidth: CGFloat = 120
+
+    static func isShown(sizeClass: UserInterfaceSizeClass?, typeSize: DynamicTypeSize) -> Bool {
+        if typeSize.isAccessibilitySize { return false }
+        #if os(macOS)
+        return true
+        #else
+        return sizeClass == .regular
+        #endif
+    }
+}
+
+/// "Amount" and "Balance" labels over the two Recent columns (regular width only).
+struct RecentColumnsHeader: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @ScaledMetric(relativeTo: .headline) private var amountWidth = RecentColumns.amountWidth
+    @ScaledMetric(relativeTo: .headline) private var balanceWidth = RecentColumns.balanceWidth
+
+    var body: some View {
+        if RecentColumns.isShown(sizeClass: sizeClass, typeSize: typeSize) {
+            HStack(spacing: Theme.Spacing.gutterMd) {
+                Spacer(minLength: 0)
+                Text("Amount").frame(width: amountWidth, alignment: .trailing)
+                Text("Balance").frame(width: balanceWidth, alignment: .trailing)
+            }
+            .textStyle(Theme.Typography.labelSm)
+            .foregroundStyle(Theme.onSurfaceVariant)
+            .padding(.horizontal, Theme.Spacing.gutterLg)
+            .padding(.top, Theme.Spacing.gutterMd)
+            .accessibilityHidden(true)
+            Divider().overlay(Theme.outlineVariant)
+        }
     }
 }
 

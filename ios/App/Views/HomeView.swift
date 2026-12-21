@@ -202,6 +202,7 @@ struct HomeView: View {
                                 }
                             }) { rows in
                 VStack(spacing: 0) {
+                    RecentColumnsHeader()
                     ForEach(rows, id: \.id) { row in
                         LedgerRowView(row: row)
                         Divider().overlay(Theme.outlineVariant)
