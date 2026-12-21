@@ -32,10 +32,16 @@ struct SecondaryButtonStyle: ButtonStyle {
             .padding(.horizontal, Theme.Spacing.gutterXl)
             .padding(.vertical, Theme.Spacing.gutterMd)
             .frame(minHeight: 44)
-            .background(configuration.isPressed ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh,
+            .background(isEnabled ? (configuration.isPressed ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh) : Color.clear,
                         in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
-            // Disabled must look disabled: the label and the grey both fade, inside the style so it always shows.
-            .opacity(isEnabled ? 1 : 0.4)
+            // Disabled must look disabled on a grey card too: the grey fill goes, a thin dashed outline stays, the label fades.
+            .overlay {
+                if !isEnabled {
+                    RoundedRectangle(cornerRadius: Theme.Radius.lg)
+                        .strokeBorder(Theme.outlineVariant, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                }
+            }
+            .opacity(isEnabled ? 1 : 0.5)
             .animation(Theme.Motion.stateChange, value: configuration.isPressed)
     }
 }
