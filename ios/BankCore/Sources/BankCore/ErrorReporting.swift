@@ -76,14 +76,15 @@ public enum ReportPolicy {
     /// `$1,234.56`, `-$5.00`, `$-5.00`, `$ 5.00`, `$.50`, `$7`.
     private static let money = try! NSRegularExpression(pattern: #"-?\$\s?-?(?:\d(?:[\d,]*\d)?(?:\.\d+)?|\.\d+)"#)
     /// An absolute or home-relative path inside text (two or more components): `/Users/robin/x`, `~/x/y`. Not a URL, not `and/or`.
-    private static let path = try! NSRegularExpression(pattern: #"(?<![\w.:/\-])~?/(?:[^/\s]+/)+[^/\s]*"#)
+    private static let path = try! NSRegularExpression(pattern: #"(?<![\w.:/\-])~?/(?:[^/\s]+/)+[^/\s:]*"#)
+    private static let fileURL = try! NSRegularExpression(pattern: #"file://[^\s]*"#)
     private static let email = try! NSRegularExpression(pattern: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#)
 
     /// The last line of defence: money, emails and file paths anywhere become placeholders, and everything after the first
     /// ": " (where a server puts the person's own words) is replaced by a placeholder.
     public static func scrub(_ text: String) -> String {
         var s = text
-        for (re, placeholder) in [(money, "[amount]"), (email, "[email]"), (path, "[path]")] {
+        for (re, placeholder) in [(fileURL, "[path]"), (money, "[amount]"), (email, "[email]"), (path, "[path]")] {
             s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: placeholder)
         }
         if let r = s.range(of: ": ") { s = String(s[..<r.upperBound]) + "[removed]" }
@@ -105,8 +106,25 @@ public enum ReportPolicy {
     }
 
     /// A text field of an event: a whole path becomes its last component; anything else is scrubbed.
+    /// Both steps always apply: a path is reduced and the result is scrubbed too (a text that begins with a path may
+    /// carry money, an email or a person's words after it).
     public static func scrubField(_ text: String) -> String {
-        looksLikePath(text) ? lastPathComponent(text) : scrub(text)
+        var t = text
+        if t.hasPrefix("file://") { t = String(t.dropFirst(7)); t = t.removingPercentEncoding ?? t }
+        guard looksLikePath(t) else { return scrub(t) }
+        return scrub(reducePath(t))
+    }
+
+    /// The last component, except that a bare home folder (`/Users/robin`, `~/robin`, `/home/robin`) or a path whose last
+    /// component repeats the home folder's name becomes a placeholder, because that component is an account name.
+    static func reducePath(_ path: String) -> String {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let last = lastPathComponent(path)
+        if path.hasPrefix("~/") && parts.count <= 2 { return "[path]" }
+        if let first = parts.first, first == "Users" || first == "home" {
+            if parts.count <= 2 || (parts.count > 2 && last == parts[1]) { return "[path]" }
+        }
+        return last
     }
 
     /// Keys that name a machine, a host or a per-device identifier: dropped wherever they appear in an event's contexts.
@@ -276,6 +294,7 @@ public enum SDKErrorDomain {
     public static let auth = "FIRAuthErrorDomain"
     public static let googleSignIn = "com.google.GIDSignIn"
     public static let url = "NSURLErrorDomain"
+    public static let appAuth = "org.openid.appauth.general"
 }
 
 extension ReportPolicy {
@@ -299,9 +318,11 @@ extension ReportPolicy {
             if source == .callable, [3, 5, 6, 9, 11].contains(code) { return !hasServerMessage }
             return true
         case SDKErrorDomain.auth:
-            return ![17020, 17005, 17011, 17021, 17017, 17058, 17012, 17010].contains(code)
+            return ![17020, 17061, 17005, 17011, 17021, 17017, 17058, 17012, 17010].contains(code)
         case SDKErrorDomain.googleSignIn:
             return ![-5, -4].contains(code)
+        case SDKErrorDomain.appAuth:
+            return ![-3, -4, -5].contains(code)   // user cancelled, program cancelled, network error
         default:
             return true
         }

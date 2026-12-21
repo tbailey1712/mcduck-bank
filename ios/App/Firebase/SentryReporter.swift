@@ -84,7 +84,7 @@ struct SentryReporter: ErrorReporting {
         event.user = nil
         event.request = nil
         event.serverName = nil
-        if let m = event.message { event.message = SentryMessage(formatted: ReportPolicy.scrub(m.formatted)) }
+        if let m = event.message { event.message = SentryMessage(formatted: ReportPolicy.scrubField(m.formatted)) }
         event.transaction = event.transaction.map(ReportPolicy.scrubField)
         event.logger = nil
         for e in event.exceptions ?? [] {
@@ -107,7 +107,7 @@ struct SentryReporter: ErrorReporting {
             d.name = d.name.map(ReportPolicy.lastPathComponent)
         }
         if let modules = event.modules {
-            event.modules = Dictionary(modules.map { (ReportPolicy.lastPathComponent($0.key), ReportPolicy.scrubField($0.value)) },
+            event.modules = Dictionary(modules.map { (ReportPolicy.scrubField($0.key), ReportPolicy.scrubField($0.value)) },
                                        uniquingKeysWith: { a, _ in a })
         }
         if let context = event.context { event.context = ReportPolicy.scrubContexts(context.mapValues { $0 as [String: Any] }) }

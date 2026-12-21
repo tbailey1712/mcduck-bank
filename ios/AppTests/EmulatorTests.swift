@@ -196,6 +196,17 @@ final class EmulatorTests: XCTestCase {
         XCTAssertEqual(back?.held, Cents(value: 2_000))
     }
 
+    func test_aCallableThatDoesNotExist_isReportedOnceByTheAdapter() async throws {
+        try await signIn("member-1")
+        let rec = AppRecordingReporter()
+        let probing = FirebaseBankCalls(reporter: rec)
+        for _ in 0..<2 {
+            do { _ = try await probing.send("noSuchCallableForReportingProbe", nil); XCTFail("Should have failed") } catch is BankError {}
+        }
+        XCTAssertEqual(rec.count, 1, "reported once (and only once): \(rec.messages)")
+        XCTAssertTrue(rec.messages.first?.hasPrefix("calls/noSuchCallableForReportingProbe com.firebase.functions ") == true, "\(rec.messages)")
+    }
+
     func test_notEnoughBalance_showsServerMessage() async throws {
         try await signIn("member-2")
         do {

@@ -282,6 +282,8 @@ final class ErrorReportingAppTests: XCTestCase {
     func test_auth_table() {
         let rows: [(String, Int, Bool)] = [
             (AuthErrorDomain, AuthErrorCode.internalError.rawValue, true), (AuthErrorDomain, AuthErrorCode.keychainError.rawValue, true),
+            (AuthErrorDomain, 17061, false), ("org.openid.appauth.general", -5, false), ("org.openid.appauth.general", -3, false),
+            ("org.openid.appauth.general", -6, true),
             (AuthErrorDomain, AuthErrorCode.networkError.rawValue, false), (AuthErrorDomain, AuthErrorCode.userDisabled.rawValue, false),
             (AuthErrorDomain, AuthErrorCode.userTokenExpired.rawValue, false), (AuthErrorDomain, AuthErrorCode.webContextCancelled.rawValue, false),
             (kGIDSignInErrorDomain, GIDSignInError.keychain.rawValue, true), (kGIDSignInErrorDomain, GIDSignInError.unknown.rawValue, true),
@@ -300,6 +302,51 @@ final class ErrorReportingAppTests: XCTestCase {
         XCTAssertTrue(auth.failed(SignInCancelled(), action: "cancel") is SignInCancelled)
         XCTAssertEqual(auth.failed(BankError.offline, action: "bank") as? BankError, .offline)
         XCTAssertEqual(rec.count, 0)
+    }
+
+    // MARK: round 2
+
+    private let leak = "/accounts/member-1: Robin owes $5.00 to sam@example.com"
+
+    func test_everyTextFieldIsPathReducedAndScrubbed() {
+        let event = Event(level: .error)
+        event.message = SentryMessage(formatted: leak)
+        event.transaction = leak
+        event.tags = ["k": leak]
+        event.extra = ["k": leak]
+        let crumb = Breadcrumb(level: .error, category: "c")
+        crumb.message = leak; crumb.data = ["k": leak, "n": ["k": leak]]
+        event.breadcrumbs = [crumb]
+        let ex = Exception(value: leak, type: "T")
+        ex.module = leak
+        let mech = Mechanism(type: "m"); mech.desc = leak; mech.data = ["k": leak]
+        ex.mechanism = mech
+        event.exceptions = [ex]
+        let thread = SentryThread(threadId: 1); thread.name = leak
+        event.threads = [thread]
+        event.context = ["app": ["k": leak], "device": ["k": ["deep": leak]]]
+        event.modules = [leak: leak]
+        let dump = "\(SentryReporter.scrubbed(event).serialize())"
+        for secret in ["5.00", "sam@example.com", "Robin", "owes", "/accounts"] {
+            XCTAssertFalse(dump.contains(secret), "\(secret) in \(dump)")
+        }
+    }
+
+    func test_deviceStore_table() {
+        let fs = FirestoreErrorDomain
+        let rows: [(FirestoreErrorCode.Code, Bool)] = [
+            (.internal, true), (.unknown, true), (.failedPrecondition, true),
+            (.unavailable, false), (.permissionDenied, false), (.unauthenticated, false), (.deadlineExceeded, false),
+        ]
+        for (i, row) in rows.enumerated() {
+            let rec = AppRecordingReporter()
+            let store = FirebaseDeviceStore(reporter: rec)
+            let thrown = store.failed(ns(fs, row.0.rawValue, "robin@example.com"), action: "table-\(i)")
+            XCTAssertEqual(rec.count, row.1 ? 1 : 0, "\(row)")
+            XCTAssertFalse(rec.messages.joined().contains("robin"))
+            if row.0 == .unavailable { XCTAssertEqual(thrown, .offline) }
+            XCTAssertTrue(ReportedLedger.shared.consume(thrown))
+        }
     }
 }
 

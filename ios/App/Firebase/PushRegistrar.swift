@@ -14,6 +14,10 @@ import AppKit
 
 /// The Firestore side of device registration: `banks/{bankId}/accounts/{uid}/devices/{deviceId}`.
 final class FirebaseDeviceStore: DeviceStore, @unchecked Sendable {
+    private let faults: FaultReporter
+
+    init(reporter: ErrorReporting = NoOpReporter()) { faults = FaultReporter(screen: "devices", reporter: reporter) }
+
     private func document(_ bankId: String, _ uid: String, _ deviceId: String) -> DocumentReference {
         Firestore.firestore().collection("banks").document(bankId).collection("accounts").document(uid)
             .collection("devices").document(deviceId)
@@ -27,11 +31,18 @@ final class FirebaseDeviceStore: DeviceStore, @unchecked Sendable {
             case .timestamp(let d): data[key] = Timestamp(date: d)
             }
         }
-        do { try await document(bankId, uid, deviceId).setData(data) } catch { throw Self.map(error) }
+        do { try await document(bankId, uid, deviceId).setData(data) } catch { throw failed(error, action: "set") }
     }
 
     func delete(bankId: String, uid: String, deviceId: String) async throws {
-        do { try await document(bankId, uid, deviceId).delete() } catch { throw Self.map(error) }
+        do { try await document(bankId, uid, deviceId).delete() } catch { throw failed(error, action: "delete") }
+    }
+
+    /// Judges the raw Firestore error once, here (permission and connectivity outcomes stay unreported), then returns what the
+    /// caller gets. Reporting is a synchronous in-memory hand-off, so sign-out timing is unchanged.
+    func failed(_ error: Error, action: String) -> BankError {
+        let ns = error as NSError
+        return faults.raw(domain: ns.domain, code: ns.code, source: .read, action: action, thrown: Self.map(error))
     }
 
     /// Never raw SDK text: the caller keeps this quiet, but any message that did surface is ours.
@@ -144,7 +155,7 @@ final class PushBridge: NSObject, MessagingDelegate, UNUserNotificationCenterDel
     private var messagingStarted = false
 
     private override init() {
-        let store = FirebaseDeviceStore()
+        let store = FirebaseDeviceStore(reporter: AppReporting.shared)
         coordinator = PushCoordinator(system: SystemNotificationSystem(), memory: UserDefaultsPromptMemory(), tokens: FirebasePushTokens(),
                                       makeRegistrar: { identity in
             DeviceRegistrar(bankId: identity.bankId, uid: identity.uid, platform: DeviceIdentity.platform,
