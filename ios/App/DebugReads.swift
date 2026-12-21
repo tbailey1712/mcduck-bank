@@ -22,20 +22,22 @@ struct DebugReads: BankReading {
 
     private func applies(_ what: String) -> Bool { only?.contains(what) ?? true }
     private struct Idle: Listening { func stop() {} }
+    /// Answers a moment after the screen is up, as a real read would, so the screen sees the change.
+    private static func later(_ work: @escaping @Sendable () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work) }
     private static let failure = BankError.retryable(code: "unavailable", message: "The server could not be reached.")
 
     private func listen<T>(_ what: String, empty: T, real: () -> Listening, _ onChange: @escaping (Loadable<T>) -> Void) -> Listening {
         guard applies(what) else { return real() }
         switch mode {
         case .loading: return Idle()
-        case .fail: onChange(.failed(Self.failure)); return Idle()
-        case .empty: onChange(.loaded(empty)); return Idle()
+        case .fail: Self.later { onChange(.failed(Self.failure)) }; return Idle()
+        case .empty: Self.later { onChange(.loaded(empty)) }; return Idle()
         }
     }
 
     func account(uid: String, onChange: @escaping (Loadable<Account>) -> Void) -> Listening {
         guard applies("account"), mode != .empty else { return inner.account(uid: uid, onChange: onChange) }
-        if mode == .fail { onChange(.failed(Self.failure)) }
+        if mode == .fail { Self.later { onChange(.failed(Self.failure)) } }
         return Idle()
     }
     func accounts(onChange: @escaping (Loadable<[Account]>) -> Void) -> Listening {
