@@ -98,4 +98,9 @@ final class PushDestinationTests: XCTestCase {
             }
         }
     }
+
+    func test_customer_forAMember_opensNothing() async {
+        let d = await resolve(.customer(uid: "member-2"), robin)
+        XCTAssertNil(d)
+    }
 }

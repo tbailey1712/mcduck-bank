@@ -64,4 +64,29 @@ final class DeviceRegistrarTests: XCTestCase {
         store.failSet = true
         do { try await make(store).register(token: "t"); XCTFail("expected a throw") } catch {}
     }
+
+    func test_tokenLength_boundary() async throws {
+        let store = FakeDeviceStore()
+        try await make(store).register(token: String(repeating: "a", count: 4096))
+        XCTAssertEqual(store.writes, 1, "4096 is the longest the rules accept")
+        do { try await make(store).register(token: String(repeating: "a", count: 4097)); XCTFail("expected a throw") } catch {}
+        XCTAssertEqual(store.writes, 1)
+    }
+
+    func test_deviceId_isResolvedOnce() async throws {
+        let store = FakeDeviceStore()
+        let calls = CallCounter()
+        let registrar = DeviceRegistrar(bankId: "bank-1", uid: "member-1", platform: "ios",
+                                        deviceId: { calls.bump(); return "install-1" }, store: store)
+        try await registrar.register(token: "a")
+        try await registrar.unregister()
+        XCTAssertEqual(calls.count, 1, "register and delete cannot end up on different ids")
+    }
+}
+
+private final class CallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var count: Int { lock.withLock { n } }
+    func bump() { lock.withLock { n += 1 } }
 }

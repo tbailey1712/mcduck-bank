@@ -909,6 +909,7 @@ final class EmulatorTests: XCTestCase {
         // The adapter reports the refusal as a BankError, never raw SDK text.
         let wrong = DeviceRegistrar(bankId: "bank-1", uid: "member-2", platform: "ios", deviceId: { "test-refused" }, store: FirebaseDeviceStore())
         do { try await wrong.register(token: "t"); XCTFail("registered under another uid") }
-        catch let error as BankError { XCTAssertFalse(error.message.contains("Missing or insufficient permissions")) }
+        catch let error as BankError { XCTAssertEqual(error, .retryable(code: "unknown", message: "Notifications could not be set up on this device.")) }
+        catch { XCTFail("not a BankError: \(error)") }
     }
 }

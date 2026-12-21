@@ -31,6 +31,11 @@ struct NotificationPromptView: View {
             VStack(spacing: Theme.Spacing.gutterMd) {
                 Button("Allow notifications", action: onAllow).buttonStyle(PrimaryButtonStyle())
                 Button("Not now", action: onNotNow).buttonStyle(SecondaryButtonStyle())
+                Text("McDuck Bank")
+                    .textStyle(Theme.Typography.labelSm)
+                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .padding(.top, Theme.Spacing.gutterXs)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, Theme.Spacing.pageMargin)
             .padding(.bottom, Theme.Spacing.gutterLg)

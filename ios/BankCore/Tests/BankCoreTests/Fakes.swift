@@ -601,12 +601,21 @@ final class FakeNotificationSystem: NotificationSystem, @unchecked Sendable {
     private var _permission: NotificationPermission
     private var _requests = 0, _remoteRegistrations = 0
     private var _grants = true
+    private var _currentGate: Gate?
     init(_ permission: NotificationPermission = .notAsked) { _permission = permission }
     var permission: NotificationPermission { get { lock.withLock { _permission } } set { lock.withLock { _permission = newValue } } }
     var grants: Bool { get { lock.withLock { _grants } } set { lock.withLock { _grants = newValue } } }
     var requests: Int { lock.withLock { _requests } }
     var remoteRegistrations: Int { lock.withLock { _remoteRegistrations } }
-    func current() async -> NotificationPermission { permission }
+    func holdCurrent() -> Gate { let g = Gate(); lock.withLock { _currentGate = g }; return g }
+    func current() async -> NotificationPermission {
+        let (value, gate) = lock.withLock { () -> (NotificationPermission, Gate?) in
+            defer { _currentGate = nil }
+            return (_permission, _currentGate)
+        }
+        await gate?.wait()
+        return value
+    }
     func requestAuthorization() async -> Bool {
         lock.withLock {
             _requests += 1
@@ -620,6 +629,28 @@ final class FakeNotificationSystem: NotificationSystem, @unchecked Sendable {
 final class FakePromptMemory: PromptMemory, @unchecked Sendable {
     private let lock = NSLock()
     private var _offered = false
+    private var _unconfirmed = false
     var wasOffered: Bool { lock.withLock { _offered } }
     func markOffered() { lock.withLock { _offered = true } }
+    var deleteUnconfirmed: Bool { lock.withLock { _unconfirmed } }
+    func setDeleteUnconfirmed(_ value: Bool) { lock.withLock { _unconfirmed = value } }
+}
+
+/// FakePushTokens: `events` is "deleteToken" / "fetch" in order. `fetched` is what the push service hands out next
+/// (nil = no token, the unsigned-build state). `failDelete` makes deleteToken throw.
+final class FakePushTokens: PushTokenControl, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _events: [String] = []
+    private var _fetched: String?
+    private var _failDelete = false
+    var events: [String] { lock.withLock { _events } }
+    var fetched: String? { get { lock.withLock { _fetched } } set { lock.withLock { _fetched = newValue } } }
+    var failDelete: Bool { get { lock.withLock { _failDelete } } set { lock.withLock { _failDelete = newValue } } }
+    func deleteToken() async throws {
+        try lock.withLock {
+            _events.append("deleteToken")
+            if _failDelete { throw BankError.offline }
+        }
+    }
+    func currentToken() async throws -> String? { lock.withLock { _events.append("fetch"); return _fetched } }
 }

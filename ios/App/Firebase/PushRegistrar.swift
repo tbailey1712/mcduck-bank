@@ -52,8 +52,38 @@ enum DeviceIdentity {
         #endif
     }
 
+    /// What the emulator environment uses instead of an installation id: that environment's Firebase project is a
+    /// stand-in, and the Installations SDK would contact Google's real service with its placeholder key.
+    static let emulatorDeviceId = "emulator-device"
+
+    /// The device id: the installation id, or the fixed stand-in when `live` is false. `fetch` is not called when not live.
+    static func deviceId(live: Bool, fetch: @Sendable () async throws -> String) async throws -> String {
+        guard live else { return emulatorDeviceId }
+        return try await fetch()
+    }
+
     @Sendable static func installationId() async throws -> String {
-        try await Installations.installations().installationID()
+        try await deviceId(live: AppEnvironment.current != .emulator) {
+            try await Installations.installations().installationID()
+        }
+    }
+}
+
+/// FCM token control behind BankCore's `PushTokenControl`. Not live (the emulator environment): every call is a quiet no-op
+/// that never reaches the SDK.
+struct FirebasePushTokens: PushTokenControl {
+    var live: Bool = AppEnvironment.current != .emulator
+    var delete: @Sendable () async throws -> Void = { try await Messaging.messaging().deleteToken() }
+    var fetch: @Sendable () async throws -> String = { try await Messaging.messaging().token() }
+
+    func deleteToken() async throws {
+        guard live else { return }
+        try await delete()
+    }
+
+    func currentToken() async throws -> String? {
+        guard live else { return nil }
+        return try await fetch()
     }
 }
 
@@ -87,13 +117,21 @@ struct SystemNotificationSystem: NotificationSystem {
 struct UserDefaultsPromptMemory: PromptMemory {
     private static let key = "notificationPromptOffered"
     private var defaults: UserDefaults { .standard }
+    private static let unconfirmedKey = "deviceDeleteUnconfirmed"
     var wasOffered: Bool {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-skipNotificationPrompt") { return true }
+        if Self.skipsPrompt(arguments: ProcessInfo.processInfo.arguments, environment: AppEnvironment.current) { return true }
         #endif
         return defaults.bool(forKey: Self.key)
     }
     func markOffered() { defaults.set(true, forKey: Self.key) }
+    var deleteUnconfirmed: Bool { defaults.bool(forKey: Self.unconfirmedKey) }
+    func setDeleteUnconfirmed(_ value: Bool) { defaults.set(value, forKey: Self.unconfirmedKey) }
+
+    /// `-skipNotificationPrompt` is a screenshot aid: honoured in a Debug build, and only in the emulator environment.
+    static func skipsPrompt(arguments: [String], environment: AppEnvironment) -> Bool {
+        environment == .emulator && arguments.contains("-skipNotificationPrompt")
+    }
 }
 
 /// Owns the one `PushCoordinator` and receives what the app delegate is told: the push token and tapped notifications.
@@ -107,7 +145,8 @@ final class PushBridge: NSObject, MessagingDelegate, UNUserNotificationCenterDel
 
     private override init() {
         let store = FirebaseDeviceStore()
-        coordinator = PushCoordinator(system: SystemNotificationSystem(), memory: UserDefaultsPromptMemory(), makeRegistrar: { identity in
+        coordinator = PushCoordinator(system: SystemNotificationSystem(), memory: UserDefaultsPromptMemory(), tokens: FirebasePushTokens(),
+                                      makeRegistrar: { identity in
             DeviceRegistrar(bankId: identity.bankId, uid: identity.uid, platform: DeviceIdentity.platform,
                             deviceId: DeviceIdentity.installationId, store: store)
         })
@@ -140,16 +179,24 @@ final class PushBridge: NSObject, MessagingDelegate, UNUserNotificationCenterDel
         Task { @MainActor in await PushBridge.shared.coordinator.tokenReceived(fcmToken) }
     }
 
+    // The completion-handler forms, not the async ones: the async forms resume on an arbitrary executor on some iOS versions,
+    // and PushBridge is main-actor isolated. Each method hops to the main thread explicitly, does its main-actor work there,
+    // then calls the handler, so a tap can never run main-actor code (or trip a main-thread check) off the main thread.
+
     // A notification that arrives while the app is open still shows as a banner; nothing navigates until it is tapped.
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
-        -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { completionHandler(); return }
         let data = Self.stringData(response.notification.request.content.userInfo)
-        await MainActor.run { PushBridge.shared.coordinator.received(tap: data) }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { PushBridge.shared.coordinator.received(tap: data) }
+            completionHandler()
+        }
     }
 
     /// FCM puts the `data` map at the top level of `userInfo` next to `aps` and `gcm.*`; only string pairs are routing data.

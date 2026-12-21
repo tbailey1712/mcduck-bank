@@ -16,6 +16,7 @@ public final class PushCoordinator {
 
     @ObservationIgnored private let system: NotificationSystem
     @ObservationIgnored private let memory: PromptMemory
+    @ObservationIgnored private let tokens: PushTokenControl
     @ObservationIgnored private let makeRegistrar: (Identity) -> DeviceRegistering
     @ObservationIgnored private var identity: Identity?
     @ObservationIgnored private var registrar: DeviceRegistering?
@@ -27,8 +28,9 @@ public final class PushCoordinator {
     /// Bumped by every sign-in and sign-out so a slow answer from an earlier one is dropped.
     @ObservationIgnored private var epoch = 0
 
-    public init(system: NotificationSystem, memory: PromptMemory, makeRegistrar: @escaping (Identity) -> DeviceRegistering) {
-        self.system = system; self.memory = memory; self.makeRegistrar = makeRegistrar
+    public init(system: NotificationSystem, memory: PromptMemory, tokens: PushTokenControl,
+                makeRegistrar: @escaping (Identity) -> DeviceRegistering) {
+        self.system = system; self.memory = memory; self.tokens = tokens; self.makeRegistrar = makeRegistrar
     }
 
     // MARK: sign-in and sign-out
@@ -44,12 +46,12 @@ public final class PushCoordinator {
             queuedTap = nil
             pendingRoute = Self.route(tap, new)
         }
+        await settleStaleToken(e)
         let status = await system.current()
         guard e == epoch else { return }
         switch status {
         case .allowed:
-            await system.registerForRemoteNotifications()
-            await writeToken(e)
+            await requestToken(e)
         case .notAsked:
             if !memory.wasOffered {
                 memory.markOffered()
@@ -63,10 +65,18 @@ public final class PushCoordinator {
     /// The device row is deleted while still signed in; the caller (`Session.signOut(before:)`) bounds the time and signs out after.
     public func cleanup() async {
         guard let registrar, identity != nil else { return }
-        self.registrar = nil   // from here a late token is not written
+        self.registrar = nil   // from here a late token is not written, a late tap not routed
         self.identity = nil
+        epoch += 1             // and a slow answer from the sign-in that is ending is dropped
+        token = nil            // this token belongs to the person leaving
         writtenToken = nil
-        try? await registrar.unregister()
+        // Remembered until the delete confirms: an abandoned or failed delete leaves a document whose token may still be live.
+        memory.setDeleteUnconfirmed(true)
+        let tokens = self.tokens
+        // The token is invalidated alongside the delete (not after it), so a delete that hangs cannot keep it alive.
+        async let invalidated: Void = { _ = try? await tokens.deleteToken() }()
+        if (try? await registrar.unregister()) != nil { memory.setDeleteUnconfirmed(false) }
+        await invalidated
     }
 
     /// After the sign-out: nobody is signed in.
@@ -122,12 +132,34 @@ public final class PushCoordinator {
 
     /// Writes the token again if the last write failed. Call when the app comes to the foreground.
     public func retryRegistration() async {
-        guard token != writtenToken else { return }
-        await writeToken(epoch)
+        guard identity != nil else { return }
+        let e = epoch
+        await settleStaleToken(e)
+        // Notifications may have been turned on in the system's Settings while the app was away.
+        if await system.current() == .allowed, e == epoch { await requestToken(e) }
+        if token != writtenToken { await writeToken(e) }
+    }
+
+    /// After an unconfirmed delete the token held may still belong to the previous person: invalidate it before any registration.
+    private func settleStaleToken(_ e: Int) async {
+        guard memory.deleteUnconfirmed else { return }
+        token = nil
+        writtenToken = nil
+        if (try? await tokens.deleteToken()) != nil, e == epoch { memory.setDeleteUnconfirmed(false) }
+    }
+
+    /// Asks the system for a push token and takes the one the push service has. No token is a quiet state.
+    private func requestToken(_ e: Int) async {
+        await system.registerForRemoteNotifications()
+        guard e == epoch else { return }
+        if let fresh = try? await tokens.currentToken(), !fresh.isEmpty, e == epoch {
+            if fresh != token { token = fresh; writtenToken = nil }
+        }
+        if token != writtenToken { await writeToken(e) }
     }
 
     private func writeToken(_ e: Int) async {
-        guard let registrar, let token, e == epoch else { return }
+        guard let registrar, let token, e == epoch, !memory.deleteUnconfirmed else { return }
         do {
             try await registrar.register(token: token)
             if e == epoch { writtenToken = token }
