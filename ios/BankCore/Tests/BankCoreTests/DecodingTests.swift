@@ -81,6 +81,27 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(viaNumber.premiumPercent, Decimal(string: "0.1"))
     }
 
+    func test_accountPhotoURL_tolerant() throws {
+        func photo(_ v: Any?) throws -> URL? {
+            var d: [String: Any] = ["balance_cents": 0, "held_cents": 0, "displayName": "Robin"]
+            if let v { d["photoURL"] = v }
+            return try Decode.account(id: "robin", d).photoURL
+        }
+        XCTAssertEqual(try photo("https://example.com/robin.jpg"), URL(string: "https://example.com/robin.jpg"))
+        XCTAssertEqual(try photo("HTTPS://example.com/sam.png"), URL(string: "HTTPS://example.com/sam.png"))
+        XCTAssertNil(try photo(nil), "missing")
+        XCTAssertNil(try photo(NSNull()), "null")
+        XCTAssertNil(try photo(""), "empty")
+        XCTAssertNil(try photo("   "), "blank")
+        XCTAssertNil(try photo(42), "non-string")
+        XCTAssertNil(try photo(["url": "https://example.com/pat.jpg"]), "wrong shape")
+        XCTAssertNil(try photo("http://example.com/jo.jpg"), "not https")
+        XCTAssertNil(try photo("ftp://example.com/jo.jpg"), "not https")
+        XCTAssertNil(try photo("not a url at all"), "unparsable")
+        XCTAssertNil(try photo("https://"), "no host")
+        XCTAssertNil(try photo("/relative/pat.jpg"), "no scheme")
+    }
+
     func test_accountAvailableAndMigratedProfile() throws {
         let a = try Decode.account(id: "member-1", ["balance_cents": 10000, "held_cents": 2500])
         XCTAssertEqual(a.available, Cents(value: 7500))

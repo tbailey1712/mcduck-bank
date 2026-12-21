@@ -15,10 +15,12 @@ public struct Account: Equatable, Sendable {
     public let email: String
     public let balance: Cents
     public let held: Cents
+    /// The Google profile picture (https only); nil when missing or unusable.
+    public let photoURL: URL?
     public var available: Cents { Cents(value: balance.value - held.value) }
-    public init(id: String, displayName: String, email: String, balance: Cents, held: Cents) {
+    public init(id: String, displayName: String, email: String, balance: Cents, held: Cents, photoURL: URL? = nil) {
         self.id = id; self.displayName = displayName; self.email = email
-        self.balance = balance; self.held = held
+        self.balance = balance; self.held = held; self.photoURL = photoURL
     }
 }
 

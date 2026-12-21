@@ -6,8 +6,10 @@ final class CustomersModelTests: XCTestCase {
     private let pat = Identity(uid: "manager-1", bankId: "bank-1", role: .manager, displayName: "Pat", email: "pat@example.com")
     private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
-    private func account(_ id: String, _ name: String, balance: Int = 100_000, held: Int = 0, email: String? = nil) -> Account {
-        Account(id: id, displayName: name, email: email ?? "\(id)@example.com", balance: Cents(value: balance), held: Cents(value: held))
+    private func account(_ id: String, _ name: String, balance: Int = 100_000, held: Int = 0, email: String? = nil,
+                         photoURL: URL? = nil) -> Account {
+        Account(id: id, displayName: name, email: email ?? "\(id)@example.com", balance: Cents(value: balance), held: Cents(value: held),
+                photoURL: photoURL)
     }
     private func request(_ id: String, uid: String, cents: Int = 2_000) -> WithdrawalRequest {
         WithdrawalRequest(id: id, userId: uid, amount: Cents(value: cents), description: "Gift", status: .pending,
@@ -33,6 +35,13 @@ final class CustomersModelTests: XCTestCase {
         XCTAssertEqual(r?.map(\.markerText), [nil, "2 waiting", nil])
         reads.pendingRequestsListeners.push(.loaded([request("a", uid: "member-1")]))
         XCTAssertEqual(rows(m)?.map(\.markerText), [nil, "1 waiting", nil])
+    }
+
+    func test_rows_carryEachCustomersPhoto() {
+        let (m, reads) = make()
+        let url = URL(string: "https://example.com/robin.jpg")
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", photoURL: url), account("member-2", "Sam")]))
+        XCTAssertEqual(rows(m)?.map(\.photoURL), [url, nil])
     }
 
     func test_equalNames_keepTheirDeliveredOrder() {

@@ -104,12 +104,9 @@ private struct CustomerRow: View {
 
     var body: some View {
         HStack(spacing: Theme.Spacing.gutterMd) {
-            Text(DisplayText.initials(row.name))
-                .textStyle(Theme.Typography.titleMd)
-                .foregroundStyle(row.isMine ? Theme.onGold : Theme.onSurface)
-                .frame(width: 40, height: 40)
-                .background(row.isMine ? Theme.gold : Theme.surfaceContainerHigh, in: Circle())
-                .accessibilityHidden(true)
+            AvatarView(name: row.name, photoURL: row.photoURL, size: 40, initialsStyle: Theme.Typography.titleMd,
+                       initialsColor: row.isMine ? Theme.onGold : Theme.onSurface,
+                       background: row.isMine ? Theme.gold : Theme.surfaceContainerHigh)
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.gutterXs))
                                                       : AnyLayout(HStackLayout(alignment: .center, spacing: Theme.Spacing.gutterMd))
             layout {

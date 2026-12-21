@@ -39,26 +39,8 @@ struct AccountHeaderCard: View {
     }
 
     private var avatar: some View {
-        Group {
-            if let photoURL {
-                AsyncImage(url: photoURL) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() } else { initials }
-                }
-            } else {
-                initials
-            }
-        }
-        .frame(width: 48, height: 48)
-        .clipShape(Circle())
-        .accessibilityHidden(true)
-    }
-
-    private var initials: some View {
-        Text(DisplayText.initials(name))
-            .textStyle(Theme.Typography.titleMd)
-            .foregroundStyle(Theme.onGold)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.gold)
+        AvatarView(name: name, photoURL: photoURL, size: 48, initialsStyle: Theme.Typography.titleMd,
+                   initialsColor: Theme.onGold, background: Theme.gold)
     }
 }
 

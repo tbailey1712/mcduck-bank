@@ -29,7 +29,7 @@ struct CustomerAccountView: View {
     }
 
     var body: some View {
-        HomeView(model: home, photoURL: nil, onSeeAll: { showHistory = true }, onAddTransaction: openAdd,
+        HomeView(model: home, photoURL: customers.accounts.first { $0.id == uid }?.photoURL, onSeeAll: { showHistory = true }, onAddTransaction: openAdd,
                  canAddTransaction: !customers.accounts.isEmpty)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

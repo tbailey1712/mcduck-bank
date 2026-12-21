@@ -17,6 +17,7 @@ public final class CustomersModel {
         public let available: Cents
         public let pendingCount: Int
         public let isMine: Bool
+        public let photoURL: URL?
 
         public var balanceText: String { Money.format(balance) }
         /// Only when it differs from the balance (something is held).
@@ -122,7 +123,7 @@ public final class CustomersModel {
             accounts = ordered
             rows = .loaded(ordered.map {
                 Row(id: $0.id, name: name($0), balance: $0.balance, available: $0.available,
-                    pendingCount: waiting[$0.id] ?? 0, isMine: $0.id == identity.uid)
+                    pendingCount: waiting[$0.id] ?? 0, isMine: $0.id == identity.uid, photoURL: $0.photoURL)
             })
         }
     }

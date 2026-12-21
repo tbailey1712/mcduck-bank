@@ -29,7 +29,16 @@ public enum Decode {
         let held = try r.cents("held_cents")
         guard held.value >= 0 else { throw DecodeError(path: r.path, field: "held_cents") }
         return Account(id: id, displayName: r.optString("displayName") ?? "", email: r.optString("email") ?? "",
-                       balance: try r.cents("balance_cents"), held: held)
+                       balance: try r.cents("balance_cents"), held: held,
+                       photoURL: httpsURL(r.optString("photoURL")))
+    }
+
+    /// A profile picture address: only a well-formed https URL with a host; anything else is no picture.
+    static func httpsURL(_ s: String?) -> URL? {
+        guard let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty,
+              let url = URL(string: t), url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
     }
 
     public static func ledgerRow(id: String, _ d: [String: Any]) throws -> LedgerRow {

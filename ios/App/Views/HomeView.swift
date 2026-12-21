@@ -89,7 +89,7 @@ struct HomeView: View {
                          email: account.email,
                          role: model.isOwner ? model.identity.role : .member,
                          rateText: model.rateText,
-                         photoURL: model.isOwner ? photoURL : nil)
+                         photoURL: photoURL)
             VStack(spacing: Theme.Spacing.gutterSm) {
                 balanceCard(account)
                 SummaryGrid(summary: model.summary, pending: model.pendingAmount, retry: model.retry)
@@ -325,27 +325,9 @@ private struct IdentityCard: View {
     }
 
     private var avatar: some View {
-        Group {
-            if let photoURL {
-                AsyncImage(url: photoURL) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() } else { initials }
-                }
-            } else {
-                initials
-            }
-        }
-        .frame(width: 64, height: 64)
-        .clipShape(Circle())
+        AvatarView(name: name, photoURL: photoURL, size: 64, initialsStyle: Theme.Typography.headlineMd,
+                   initialsColor: Theme.gold, background: Theme.goldContainer)
         .overlay(Circle().stroke(Theme.outline, lineWidth: 1))
-        .accessibilityHidden(true)
-    }
-
-    private var initials: some View {
-        Text(DisplayText.initials(name))
-            .textStyle(Theme.Typography.headlineMd)
-            .foregroundStyle(Theme.gold)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.goldContainer)
     }
 }
 
