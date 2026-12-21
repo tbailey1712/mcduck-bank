@@ -2,6 +2,7 @@
 
 const { HttpsError } = require('firebase-functions/v2/https');
 const { logFailure } = require('./errors');
+const { offMonitor } = require('./monitoring');
 
 const isPlainObject = (v) => {
   if (typeof v !== 'object' || v === null) return false;
@@ -27,15 +28,49 @@ function toHttpsError(name, err) {
   return new HttpsError('internal', 'The server could not complete this request.');
 }
 
-// One call: a fresh ctx, the verified auth and the data as a plain object.
-async function runCall(name, handler, makeCtx, request) {
+// Reports to the monitor and waits for the flush; the monitor never throws, and this guards
+// against one that does, so a failure here can never reach the caller.
+async function report(monitor, err, tags) {
+  try {
+    if (monitor.capture(err, tags)) await monitor.flush();
+  } catch (e) {
+    // reporting is best effort
+  }
+}
+
+// One call: a fresh ctx, the verified auth and the data as a plain object. Only an internal
+// failure is reported; every other code is the caller's to read.
+async function runCall(name, handler, makeCtx, request, monitor = offMonitor) {
   try {
     const data = request.data === undefined || request.data === null ? {} : request.data;
     if (!isPlainObject(data)) throw new HttpsError('invalid-argument', 'The request data must be an object.');
     return await handler(makeCtx(), request.auth, data);
   } catch (err) {
-    throw toHttpsError(name, err);
+    const out = toHttpsError(name, err);
+    if (out.code === 'internal') {
+      const auth = request && request.auth;
+      await report(monitor, err, {
+        function: name, kind: 'call', code: out.code, bank_id: auth && auth.token && auth.token.bank_id, uid: auth && auth.uid,
+      });
+    }
+    throw out;
   }
+}
+
+// One scheduled run: a throw is reported once and rethrown unchanged; a returned result with
+// failed entries is reported once and returned unchanged.
+async function runJob(name, run, monitor = offMonitor) {
+  let result;
+  try {
+    result = await run();
+  } catch (err) {
+    await report(monitor, err, { function: name, kind: 'job' });
+    throw err;
+  }
+  if (result && Array.isArray(result.failed) && result.failed.length > 0) {
+    await report(monitor, new Error(`${name} reported failed entries`), { function: name, kind: 'job', failed_count: result.failed.length });
+  }
+  return result;
 }
 
 // The email sender is built when the first email is about to go, so loading and
@@ -65,5 +100,5 @@ const emulatorMessaging = {
 const inEmulator = (env = process.env) => env.FUNCTIONS_EMULATOR === 'true' && env.K_CONFIGURATION === undefined;
 
 module.exports = {
-  runCall, lazyEmailSender, emulatorMessaging, inEmulator,
+  runCall, runJob, lazyEmailSender, emulatorMessaging, inEmulator,
 };

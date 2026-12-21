@@ -65,10 +65,10 @@ test('scheduled jobs have their schedule, Central time, no retries and their tim
   }
 });
 
-test('the email key is bound to the two statement functions only', () => {
+test('the email key is bound to the two statement functions only, the error-reporting DSN to every function', () => {
   for (const [name, e] of Object.entries(endpoints)) {
     const secrets = (e.secretEnvironmentVariables || []).map((s) => s.key);
-    assert.deepEqual(secrets, NEEDS_SECRET.includes(name) ? ['SENDGRID_API_KEY'] : [], name);
+    assert.deepEqual(secrets, NEEDS_SECRET.includes(name) ? ['SENDGRID_API_KEY', 'SENTRY_DSN'] : ['SENTRY_DSN'], name);
   }
 });
 

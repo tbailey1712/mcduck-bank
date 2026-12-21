@@ -11,7 +11,8 @@ const { getFirestore } = require('firebase-admin/firestore');
 const { getAuth } = require('firebase-admin/auth');
 const { getMessaging } = require('firebase-admin/messaging');
 
-const { runCall, lazyEmailSender, emulatorMessaging, inEmulator } = require('./lib/wiring');
+const { runCall, runJob, lazyEmailSender, emulatorMessaging, inEmulator } = require('./lib/wiring');
+const { createMonitor } = require('./lib/monitoring');
 const { forEachBank } = require('./lib/jobs');
 const { createPusher } = require('./lib/push');
 const { createEmailSender } = require('./lib/email');
@@ -29,8 +30,21 @@ const { runInterest } = require('./lib/interest');
 const { runReconcile } = require('./lib/reconcile');
 
 const SENDGRID_API_KEY = defineSecret('SENDGRID_API_KEY');
+const SENTRY_DSN = defineSecret('SENTRY_DSN');
 const FROM_EMAIL = defineString('FROM_EMAIL');
 const DEFAULT_BANK_ID = defineString('DEFAULT_BANK_ID');
+
+// The DSN secret is bound to every function. An empty or placeholder value, or the emulator,
+// leaves reporting off. The value is read when a function runs, never at load.
+const monitor = createMonitor({ sdk: require('@sentry/node'), emulator: inEmulator() });
+
+// Called at the start of every run; starts reporting once and never throws.
+function arm() {
+  try { if (!inEmulator()) monitor.init(SENTRY_DSN.value()); } catch (e) { /* no secret value: reporting stays off */ }
+}
+
+// In the emulator reporting is always off, so the emulator is not asked for the secret.
+const reportingSecrets = () => (inEmulator() ? [] : [SENTRY_DSN]);
 
 const BASE = { region: 'us-central1', memory: '256MiB' };
 
@@ -52,18 +66,21 @@ function makeCtx() {
 }
 
 const callable = (name, handler, { timeoutSeconds = 60, secrets = [] } = {}) => onCall(
-  { ...BASE, timeoutSeconds, secrets },
-  (request) => runCall(name, handler, makeCtx, request),
+  { ...BASE, timeoutSeconds, secrets: [...secrets, ...reportingSecrets()] },
+  (request) => { arm(); return runCall(name, handler, makeCtx, request, monitor); },
 );
 
 // Every job runs once per bank through forEachBank, which logs each outcome.
 const scheduled = (name, schedule, timeoutSeconds, run, secrets = []) => onSchedule(
   {
-    ...BASE, schedule, timeZone: 'America/Chicago', retryCount: 0, timeoutSeconds, secrets,
+    ...BASE, schedule, timeZone: 'America/Chicago', retryCount: 0, timeoutSeconds, secrets: [...secrets, ...reportingSecrets()],
   },
   async () => {
-    const ctx = makeCtx();
-    await forEachBank(ctx, name, (bankId) => run(ctx, bankId));
+    arm();
+    await runJob(name, async () => {
+      const ctx = makeCtx();
+      await forEachBank(ctx, name, (bankId) => run(ctx, bankId));
+    }, monitor);
   },
 );
 
