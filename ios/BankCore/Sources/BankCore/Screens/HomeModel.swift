@@ -173,7 +173,7 @@ public final class HomeModel {
     public func cancel(_ request: WithdrawalRequest) async {
         guard canCancel, !cancelling.contains(request.id) else { return }
         let id = request.id
-        let op = operations[id] ?? BankOperation<Void> { [calls] key in
+        let op = operations[id] ?? BankOperation<Void>(delays: []) { [calls] key in
             try await calls.cancelWithdrawalRequest(key: key, requestId: id)
         }
         operations[id] = op

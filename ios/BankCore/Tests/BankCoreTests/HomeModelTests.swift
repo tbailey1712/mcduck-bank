@@ -149,6 +149,18 @@ final class HomeModelTests: XCTestCase {
         XCTAssertEqual(keys[0], keys[1])
     }
 
+    func test_cancel_doesNotRetryAutomatically() async {
+        let (m, _, calls) = make()
+        m.start()
+        calls.enqueueError(.cancelWithdrawalRequest, BankError.retryable(code: "aborted", message: "The bank was busy."))
+        await m.cancel(request())
+        XCTAssertEqual(calls.calls.count, 1, "the person retries by hand")
+        await m.cancel(request())
+        let keys = calls.calls.compactMap { $0.key }
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(keys[0], keys[1], "same operation key on the hand retry")
+    }
+
     func test_managerViewingCustomer_cannotCancel() async {
         let (m, _, calls) = make(pat, uid: "member-1")
         XCTAssertFalse(m.canCancel)
