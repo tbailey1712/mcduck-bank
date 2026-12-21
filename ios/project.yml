@@ -68,15 +68,13 @@ targets:
         LSApplicationCategoryType: public.app-category.finance
         # Empty (no reporting) unless Config/Secrets.xcconfig gives the configuration a DSN.
         SentryDSN: $(SENTRY_DSN)
-    # Entitlements are set ONLY here, under entitlements.properties: XcodeGen rewrites
-    # App/McDuckBank.entitlements on every generate, so hand edits to that file are lost.
-    # aps-environment (push) is deliberately deferred to the task that has a signing team;
-    # it is a restricted entitlement and breaks ad-hoc "sign to run locally" on Mac.
-    entitlements:
-      path: App/McDuckBank.entitlements
-      properties:
-        com.apple.security.app-sandbox: true
-        com.apple.security.network.client: true
+        CFBundleURLTypes:
+          - CFBundleURLName: google-sign-in
+            CFBundleURLSchemes: [$(GOOGLE_URL_SCHEME)]
+    # Entitlements are hand-written files, chosen per configuration with CODE_SIGN_ENTITLEMENTS below (XcodeGen's
+    # `entitlements:` generator would force one file for every configuration). Debug: App/McDuckBank.entitlements
+    # (sandbox + network only; no push, because aps-environment is restricted and breaks ad-hoc "sign to run locally"
+    # on Mac). Stage and Release: App/Entitlements/*, one per platform because the push key differs on macOS.
     settings:
       base:
         GENERATE_INFOPLIST_FILE: NO
@@ -91,17 +89,32 @@ targets:
           APP_DISPLAY_NAME: McDuck Bank
           GOOGLE_PLIST: ""
           SENTRY_DSN: ""
+          # Debug is never team-signed, even when Secrets.xcconfig sets DEVELOPMENT_TEAM.
+          DEVELOPMENT_TEAM: ""
+          CODE_SIGN_ENTITLEMENTS: App/McDuckBank.entitlements
+          # Inert placeholder scheme (the emulator build has no Google sign-in redirect).
+          GOOGLE_URL_SCHEME: com.mcducklabs.mcduckbank.unused
         Stage:
           PRODUCT_BUNDLE_IDENTIFIER: com.mcducklabs.mcduckbank.stage
           APP_DISPLAY_NAME: McDuck Bank Stage
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: STAGE
           GOOGLE_PLIST: GoogleService-Info-Stage.plist
           SENTRY_DSN: $(SENTRY_DSN_STAGE)
+          # Signed with the team from Secrets.xcconfig (DEVELOPMENT_TEAM) by Xcode automatic signing.
+          CODE_SIGN_IDENTITY: Apple Development
+          CODE_SIGN_ENTITLEMENTS: App/Entitlements/Stage-iOS.entitlements
+          CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: App/Entitlements/Stage-macOS.entitlements
+          # The Google reversed client id (from the plist), kept in Secrets.xcconfig, never committed.
+          GOOGLE_URL_SCHEME: $(GOOGLE_REVERSED_CLIENT_ID_STAGE)
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: com.mcducklabs.mcduckbank
           APP_DISPLAY_NAME: McDuck Bank
           GOOGLE_PLIST: GoogleService-Info.plist
           SENTRY_DSN: $(SENTRY_DSN_PRODUCTION)
+          CODE_SIGN_IDENTITY: Apple Development
+          CODE_SIGN_ENTITLEMENTS: App/Entitlements/Release-iOS.entitlements
+          CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: App/Entitlements/Release-macOS.entitlements
+          GOOGLE_URL_SCHEME: $(GOOGLE_REVERSED_CLIENT_ID_PRODUCTION)
     preBuildScripts:
       - name: Copy GoogleService-Info plist (Stage and Release only)
         basedOnDependencyAnalysis: false

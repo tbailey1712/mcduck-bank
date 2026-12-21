@@ -4,6 +4,7 @@ import FirebaseCore
 import FirebaseAuth
 import FirebaseFirestore
 import FirebaseFunctions
+import GoogleSignIn
 
 @main
 struct McDuckBankApp: App {
@@ -30,6 +31,8 @@ struct McDuckBankApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(session: session, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
+                // Google sign-in returns through the app's reversed-client-id URL scheme.
+                .onOpenURL { url in _ = GIDSignIn.sharedInstance.handle(url) }
                 #if os(macOS)
                 .frame(minWidth: 900, minHeight: 600)
                 #if DEBUG

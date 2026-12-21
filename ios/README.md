@@ -16,8 +16,7 @@
 Debug builds run against the emulator (`-environment emulator`, the default; ports Auth 9099, Firestore 8181, Functions 5001 on 127.0.0.1). Stage and Release configs read `App/GoogleService-Info-Stage.plist` / `App/GoogleService-Info.plist` (git-ignored, copied into the bundle by a build phase when present; the app stops at launch naming the missing file).
 
 ## Notes for later tasks
-- Entitlements are set only under `entitlements.properties` in `project.yml`. XcodeGen rewrites `App/McDuckBank.entitlements` (and `App/Info.plist`) on every generate, so never edit those files by hand.
-- The push entitlement (`aps-environment`) is deliberately not present yet: it is restricted and breaks ad-hoc Mac signing. Add it under `entitlements.properties` in the task that has a signing team.
+- Entitlements are hand-written files chosen per configuration by `CODE_SIGN_ENTITLEMENTS` in `project.yml`: Debug uses `App/McDuckBank.entitlements` (sandbox + network, no push: `aps-environment` is restricted and breaks ad-hoc Mac signing); Stage and Release use `App/Entitlements/{Stage,Release}-{iOS,macOS}.entitlements` (push, keychain group). XcodeGen still rewrites `App/Info.plist` on every generate, so never edit that by hand.
 - The shared scheme launches and tests with `-environment emulator`; Debug also defaults to the emulator.
 - The emulator Firebase API key in `McDuckBankApp.swift` is a non-secret placeholder for the project `demo-mcduck`.
 - `xcodebuild` cannot pass app arguments, so `-environment emulator` reaches the app through the shared scheme's Run and Test actions (`commandLineArguments` in `project.yml`); `test-app.sh` verifies the generated scheme carries it in both. Any script that launches the built app must pass `-environment emulator` itself.
@@ -34,3 +33,10 @@ Debug builds run against the emulator (`-environment emulator`, the default; por
 - Without a DSN it is a complete no-op, and the SDK never starts in the emulator environment (Debug) or under tests. A fresh clone builds with no `Config/Secrets.xcconfig`.
 - To switch it on: copy `Config/Secrets.example.xcconfig` to `Config/Secrets.xcconfig` (git-ignored) and fill `SENTRY_DSN_STAGE` (Stage builds) and `SENTRY_DSN_PRODUCTION` (Release builds). In xcconfig `//` starts a comment, so write `https:/$()/key@host/1` for `https://key@host/1`. Then run `scripts/generate.sh` and build.
 - Sentry binary frameworks are downloaded by SwiftPM from GitHub releases (about 470 MB for the five variants the manifest lists).
+
+## Signing and the Stage build
+- Debug is never team-signed (ad hoc, emulator). Stage and Release use Xcode automatic signing with your team.
+- `Config/Secrets.xcconfig` (git-ignored; template `Secrets.example.xcconfig`) holds: `DEVELOPMENT_TEAM` (your Apple team id), `GOOGLE_REVERSED_CLIENT_ID_STAGE` (the `REVERSED_CLIENT_ID` from `App/GoogleService-Info-Stage.plist`, registered as the Google sign-in URL scheme; `GOOGLE_REVERSED_CLIENT_ID_PRODUCTION` is empty until a production app is registered) and the Sentry DSNs. Without the file, Debug still generates and builds.
+- Stage bundle id is `com.mcducklabs.mcduckbank.stage`; its Firebase plist must be at `App/GoogleService-Info-Stage.plist`.
+- Mac: `scripts/generate.sh`, then `xcodebuild -project McDuckBank.xcodeproj -scheme "McDuckBank Stage" -configuration Stage -destination 'platform=macOS' -allowProvisioningUpdates build`. The Mac must be registered on your developer account first (Xcode: select the Stage scheme and My Mac, Signing & Capabilities, Register Device).
+- iPhone: connect and trust the phone, enable Developer Mode (Settings, Privacy & Security), then build with `-destination 'generic/platform=iOS'` (or the device) and `-allowProvisioningUpdates`, or run the Stage scheme from Xcode. A device must be registered for the development profile to include it.
