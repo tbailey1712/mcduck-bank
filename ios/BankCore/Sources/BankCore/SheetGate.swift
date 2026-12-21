@@ -1,7 +1,8 @@
 import Foundation
 import Observation
 
-/// Which sending sheets (Request withdrawal, Add transaction, Reverse) are open right now. Each sheet reports itself
+/// Which sheets that hold something the person typed or sent (Request withdrawal, Add transaction, Reverse, and the
+/// reject-note sheet) are open right now. Each sheet reports itself
 /// when it appears and when it goes. While any is open, nothing from outside may replace the screen under it: a
 /// tapped notification waits (`PushCoordinator.routeToFollow`), and the Mac Sign Out menu item is not offered.
 /// A sheet that holds an unknown outcome is open until the person closes it through its own close path.

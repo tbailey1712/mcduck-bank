@@ -126,7 +126,25 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: McDuckBank
+  McDuckBankUITests:
+    type: bundle.ui-testing
+    supportedDestinations: [iOS]
+    sources: [AppUITests]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: McDuckBank
+    dependencies:
+      - target: McDuckBank
 schemes:
+  McDuckBank iPad UI:
+    build:
+      targets:
+        McDuckBank: all
+        McDuckBankUITests: [test]
+    test:
+      config: Debug
+      targets: [McDuckBankUITests]
   McDuckBank:
     build:
       targets:

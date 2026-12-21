@@ -186,6 +186,12 @@ struct RejectNoteSheet: View {
     private var problem: String? { RequestsModel.reasonProblem(note) }
 
     var body: some View {
+        rejectBody
+            // A typed note must survive a notification tap: the gate holds the route while this sheet is open.
+            .registersAsSendingSheet()
+    }
+
+    private var rejectBody: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterLg) {
             HStack {
                 Text("Reject request").textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)

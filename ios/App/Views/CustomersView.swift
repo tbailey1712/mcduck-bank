@@ -64,7 +64,9 @@ struct CustomersView: View {
             }
             .background(Theme.surface)
             #if os(iOS)
-            .toolbar(.hidden, for: .navigationBar)
+            // The iPhone draws its own title. On the iPad the bar stays: it holds the sidebar button, and in a collapsed
+            // split view (a narrow window) its Back button is the way to the list of sections.
+            .toolbar(UIDevice.current.userInterfaceIdiom == .pad ? .automatic : .hidden, for: .navigationBar)
             #endif
             .navigationDestination(for: String.self) { uid in
                 CustomerAccountView(uid: uid, identity: identity, reads: accountReads, calls: calls, customers: model)

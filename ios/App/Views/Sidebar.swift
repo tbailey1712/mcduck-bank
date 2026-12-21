@@ -5,7 +5,10 @@ import BankCore
 /// with who is signed in under it, the same sections in the same order as the tabs, and the rate at the bottom.
 struct Sidebar: View {
     let sections: [AppSection]
-    @Binding var selection: AppSection
+    /// What the list reports: nil after Back in a collapsed split view, so the same row can be chosen again.
+    @Binding var pick: AppSection?
+    /// The section shown now (highlighted); never nil.
+    let selection: AppSection
     let name: String
     let role: Role
     /// Requests waiting for a decision (managers); shown on the Requests row.
@@ -14,7 +17,7 @@ struct Sidebar: View {
     let rateText: String?
 
     var body: some View {
-        List(selection: Binding<AppSection?>(get: { selection }, set: { if let new = $0 { selection = new } })) {
+        List(selection: $pick) {
             Section {
                 ForEach(sections, id: \.self) { section in
                     row(section)

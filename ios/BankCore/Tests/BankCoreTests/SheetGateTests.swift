@@ -73,6 +73,22 @@ final class SheetGateTests: XCTestCase {
         XCTAssertEqual(push.routeToFollow(gate: gate), .request(id: "r1"))
     }
 
+    func test_manyOpenCloseCycles_neverLeaveTheGateStuck_andEachOpenHoldsAgain() async {
+        let (push, gate) = await rig()
+        let note = UUID(), request = UUID()
+        for _ in 0..<50 {
+            gate.opened(note)                       // the reject-note sheet, then the request sheet on top of nothing else
+            push.received(tap: ["type": "withdrawal_request", "request_id": "r1"])
+            XCTAssertNil(push.routeToFollow(gate: gate), "a typed reject note must not be replaced by a route")
+            gate.closed(note)
+            gate.opened(request); gate.closed(request)
+            XCTAssertEqual(push.routeToFollow(gate: gate), .request(id: "r1"))
+            push.consumeRoute()
+        }
+        XCTAssertTrue(gate.mayFollowRoute)
+        XCTAssertTrue(gate.openSheets.isEmpty)
+    }
+
     // MARK: layout
 
     func test_layoutRule_phoneAlwaysTabs_padAndMacSidebar() {

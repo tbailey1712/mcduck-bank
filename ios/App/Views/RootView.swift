@@ -155,6 +155,9 @@ struct SignedInView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var profile: ProfileModel
     @State private var selection: AppSection
+    /// The sidebar list's own selection. It follows `selection`, but becomes nil when Back leaves a section in a
+    /// collapsed split view (a compact iPad), so choosing the same row again opens it again.
+    @State private var sidebarPick: AppSection?
     @State private var home: HomeModel
     @State private var transactions: TransactionsModel
     /// Managers only: the queue's listeners also feed the tab's badge, so it runs while any tab is showing.
@@ -200,6 +203,7 @@ struct SignedInView: View {
            AppSection.sections(for: identity.role).contains(s) { first = s }
         #endif
         _selection = State(initialValue: first)
+        _sidebarPick = State(initialValue: first)
     }
 
     /// Screenshots only: `-activityArchiveOnly` makes the new-entries source answer empty, so the log starts at the archive.
@@ -282,36 +286,25 @@ struct SignedInView: View {
 
     private var sidebarLayout: some View {
         NavigationSplitView(columnVisibility: $columns) {
-            Sidebar(sections: AppSection.sections(for: identity.role), selection: $selection, name: identity.displayName,
+            Sidebar(sections: AppSection.sections(for: identity.role),
+                    pick: Binding(get: { sidebarPick }, set: { sidebarPick = $0; if let new = $0 { selection = new } }),
+                    selection: selection, name: identity.displayName,
                     role: identity.role, requestsBadge: requestsBadge, rateText: home.rateText)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
         } detail: {
             content(for: selection)
                 .background(Theme.surface)
-                #if os(iOS)
-                // Some screens hide their own navigation bar, and with it the system's sidebar button: with the sidebar
-                // collapsed, this is the way back to it.
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if columns == .detailOnly {
-                        HStack {
-                            Button { columns = .all } label: {
-                                Label("Show sidebar", systemImage: "sidebar.leading").labelStyle(.iconOnly)
-                                    .foregroundStyle(Theme.gold)
-                                    .frame(width: 44, height: 44)
-                            }
-                            .accessibilityLabel("Show sidebar")
-                            Spacer()
-                        }
-                        .padding(.horizontal, Theme.Spacing.pageMargin)
-                        .background(Theme.surface)
-                    }
-                }
-                #endif
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: selection) { _, new in sidebarPick = new }
         #if DEBUG
         // Screenshots only: `-collapseSidebar` starts with the sidebar hidden; `-toggleSidebarAfter <seconds>` hides it (and with
         // `-restoreSidebar` shows it again), so a sheet that is open meanwhile can be seen to survive the columns being rearranged.
+        .task {
+            #if canImport(UIKit)
+            await DebugCompact.runIfAsked()
+            #endif
+        }
         .task {
             let args = DebugLaunch.arguments
             if args.contains("-collapseSidebar") { try? await Task.sleep(nanoseconds: 1_000_000_000); columns = .detailOnly }
@@ -343,6 +336,7 @@ struct SignedInView: View {
             selection = fallback
             pushNotice = ErrorStateView.message(for: error)
         }
+        sidebarPick = selection     // in a collapsed split view this also shows the section the route chose
     }
 
     @ViewBuilder private func content(for section: AppSection) -> some View {
