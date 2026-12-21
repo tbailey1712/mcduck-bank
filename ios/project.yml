@@ -31,6 +31,10 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
+  configs:
+    Debug:
+      # Debug is never team-signed, for any target, even when Secrets.xcconfig sets DEVELOPMENT_TEAM.
+      DEVELOPMENT_TEAM: ""
 targets:
   McDuckBank:
     type: application
@@ -105,7 +109,7 @@ targets:
           CODE_SIGN_ENTITLEMENTS: App/Entitlements/Stage-iOS.entitlements
           CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: App/Entitlements/Stage-macOS.entitlements
           # The Google reversed client id (from the plist), kept in Secrets.xcconfig, never committed.
-          GOOGLE_URL_SCHEME: $(GOOGLE_REVERSED_CLIENT_ID_STAGE)
+          GOOGLE_URL_SCHEME: $(GOOGLE_REVERSED_CLIENT_ID_STAGE:default=com.mcducklabs.mcduckbank.unused)
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: com.mcducklabs.mcduckbank
           APP_DISPLAY_NAME: McDuck Bank
@@ -114,7 +118,7 @@ targets:
           CODE_SIGN_IDENTITY: Apple Development
           CODE_SIGN_ENTITLEMENTS: App/Entitlements/Release-iOS.entitlements
           CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: App/Entitlements/Release-macOS.entitlements
-          GOOGLE_URL_SCHEME: $(GOOGLE_REVERSED_CLIENT_ID_PRODUCTION)
+          GOOGLE_URL_SCHEME: $(GOOGLE_REVERSED_CLIENT_ID_PRODUCTION:default=com.mcducklabs.mcduckbank.unused)
     preBuildScripts:
       - name: Copy GoogleService-Info plist (Stage and Release only)
         basedOnDependencyAnalysis: false
@@ -123,6 +127,13 @@ targets:
           # the app stops at launch with a clear message when it is missing.
           if [ -n "${GOOGLE_PLIST}" ] && [ -f "${SRCROOT}/App/${GOOGLE_PLIST}" ]; then
             DEST="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+            # The Google sign-in URL scheme must equal the plist's REVERSED_CLIENT_ID, or sign-in cannot
+            # complete. Neither value is printed.
+            REVERSED="$(/usr/libexec/PlistBuddy -c 'Print :REVERSED_CLIENT_ID' "${SRCROOT}/App/${GOOGLE_PLIST}" 2>/dev/null || true)"
+            if [ -z "${REVERSED}" ] || [ "${REVERSED}" != "${GOOGLE_URL_SCHEME}" ]; then
+              echo "error: GOOGLE_URL_SCHEME does not match REVERSED_CLIENT_ID in ${GOOGLE_PLIST}. Set GOOGLE_REVERSED_CLIENT_ID_STAGE (Stage) or GOOGLE_REVERSED_CLIENT_ID_PRODUCTION (Release) in Config/Secrets.xcconfig to that plist's REVERSED_CLIENT_ID." >&2
+              exit 1
+            fi
             mkdir -p "${DEST}"
             cp "${SRCROOT}/App/${GOOGLE_PLIST}" "${DEST}/"
           fi

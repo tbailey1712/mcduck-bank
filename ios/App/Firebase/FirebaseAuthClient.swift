@@ -34,6 +34,10 @@ final class FirebaseAuthClient: AuthClient, @unchecked Sendable {
         guard let clientID = FirebaseApp.app()?.options.clientID else {
             throw BankError.refused("Google sign-in is not set up in this build.")
         }
+        let urlTypes = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
+        guard GoogleURLScheme.isRegistered(clientID: clientID, urlTypes: urlTypes) else {
+            throw BankError.refused("Google sign-in is not set up in this build.")
+        }
         GIDSignIn.sharedInstance.configuration = GIDConfiguration(clientID: clientID)
         let result: GIDSignInResult
         do {
