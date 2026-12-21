@@ -17,7 +17,7 @@ struct CustomersView: View {
     /// Screenshots only: `-debugFailingAccount` makes the customer's account fail to load (labelled preview data source).
     private var accountReads: BankReading {
         #if DEBUG
-        if AppEnvironment.current == .emulator, ProcessInfo.processInfo.arguments.contains("-debugFailingAccount") { return PreviewBank(.failing) }
+        if AppEnvironment.current == .emulator, DebugLaunch.arguments.contains("-debugFailingAccount") { return PreviewBank(.failing) }
         #endif
         return reads
     }
@@ -75,7 +75,7 @@ struct CustomersView: View {
             #if DEBUG
             // `-openCustomer <uid>` (screenshots only): open that customer's account once the list has loaded.
             .onChange(of: model.accounts.count) { _, count in
-                let args = ProcessInfo.processInfo.arguments
+                let args = DebugLaunch.arguments
                 if count > 0, path.isEmpty, let i = args.firstIndex(of: "-openCustomer"), i + 1 < args.count { path = [args[i + 1]] }
             }
             #endif

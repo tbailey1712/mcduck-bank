@@ -13,8 +13,9 @@ struct RootView: View {
     #if DEBUG
     /// Screenshots only (emulator environment): `-standInRole manager|member` shows this screen for Pat or Robin on the
     /// preview doubles, without signing in. For the unsigned Mac build, where Firebase sign-in cannot work.
+    private static let standInBank = PreviewBank(.history)
     private static var standInIdentity: Identity? {
-        let args = ProcessInfo.processInfo.arguments
+        let args = DebugLaunch.arguments
         guard AppEnvironment.current == .emulator, let i = args.firstIndex(of: "-standInRole"), i + 1 < args.count else { return nil }
         return args[i + 1] == "manager" ? PreviewBank.pat : PreviewBank.robin
     }
@@ -24,7 +25,7 @@ struct RootView: View {
         Group {
             #if DEBUG
             if let id = Self.standInIdentity {
-                SignedInView(identity: id, reads: PreviewBank(.history), calls: PreviewBank(.history), session: PreviewSigningOut(),
+                SignedInView(identity: id, reads: Self.standInBank, calls: Self.standInBank, session: PreviewSigningOut(),
                              push: push, photoURL: nil, onSignOut: {})
             } else { realContent }
             #else
@@ -40,6 +41,7 @@ struct RootView: View {
         .onChange(of: session.state) { _, state in sessionChanged(state) }
         .sheet(isPresented: Binding(get: { push.showsPrePrompt }, set: { if !$0 { push.notNow() } })) {
             NotificationPromptView(onAllow: { Task { await push.allow() } }, onNotNow: { push.notNow() })
+                .macSheetSize(height: 460)
                 .interactiveDismissDisabled()
         }
     }
@@ -84,7 +86,7 @@ struct RootView: View {
     #if DEBUG
     /// `-simulatePush type=withdrawal_request,request_id=abc` (screenshots only): handles that notification as a tap.
     private func simulatePushIfAsked() {
-        let args = ProcessInfo.processInfo.arguments
+        let args = DebugLaunch.arguments
         guard AppEnvironment.current == .emulator, let i = args.firstIndex(of: "-simulatePush"), i + 1 < args.count else { return }
         var data: [String: String] = [:]
         for pair in args[i + 1].split(separator: ",") {
@@ -111,7 +113,7 @@ struct RootView: View {
         #if DEBUG
         guard AppEnvironment.current == .emulator else { return nil }
         // `-hideTestUsers` (screenshots only): show the sign-in screen as a release build does.
-        if ProcessInfo.processInfo.arguments.contains("-hideTestUsers") { return nil }
+        if DebugLaunch.arguments.contains("-hideTestUsers") { return nil }
         return { uid in
             Task {
                 do { try await auth.signInAsTestUser(uid) } catch { return }
@@ -125,8 +127,9 @@ struct RootView: View {
 
     private func launch() async {
         #if DEBUG
+        if Self.standInIdentity != nil { return }   // stand-in screens never sign in behind the preview data
         // `-testUser <uid>` (emulator only) signs in as a seeded person, then the normal flow runs.
-        let args = ProcessInfo.processInfo.arguments
+        let args = DebugLaunch.arguments
         if AppEnvironment.current == .emulator, let i = args.firstIndex(of: "-testUser"), i + 1 < args.count,
            auth.currentUid == nil {
             try? await auth.signInAsTestUser(args[i + 1])
@@ -138,7 +141,7 @@ struct RootView: View {
     }
 }
 
-/// The tabs. Home, Transactions, Profile, Requests, Customers, Activity and Settings are real so far; the other sections are placeholders that later tasks replace one by one.
+/// The signed-in screen: tabs on the iPhone, a sidebar on the iPad and Mac. Home, Transactions, Profile, Requests, Customers, Activity and Settings are real so far; the other sections are placeholders that later tasks replace one by one.
 struct SignedInView: View {
     let identity: Identity
     let photoURL: URL?
@@ -146,7 +149,9 @@ struct SignedInView: View {
     let push: PushCoordinator
     let onSignOut: () -> Void
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// Which sending sheets are open (see `SheetGate`): a notification tap waits for them, and so does Sign Out.
+    @State private var gate = SheetGate()
+    @State private var confirmingSignOut = false
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var profile: ProfileModel
     @State private var selection: AppSection
@@ -189,7 +194,7 @@ struct SignedInView: View {
         var first = AppSection.home
         #if DEBUG
         // `-startTab <section>` (screenshots only): open on that tab, for example `-startTab transactions`.
-        let args = ProcessInfo.processInfo.arguments
+        let args = DebugLaunch.arguments
         if let i = args.firstIndex(of: "-startTab"), i + 1 < args.count, let s = AppSection(rawValue: args[i + 1]),
            AppSection.sections(for: identity.role).contains(s) { first = s }
         #endif
@@ -199,7 +204,7 @@ struct SignedInView: View {
     /// Screenshots only: `-activityArchiveOnly` makes the new-entries source answer empty, so the log starts at the archive.
     private static func activityReads(_ reads: BankReading) -> BankReading {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-activityArchiveOnly") { return NoNewAuditEntries(reads) }
+        if DebugLaunch.arguments.contains("-activityArchiveOnly") { return NoNewAuditEntries(reads) }
         #endif
         return reads
     }
@@ -207,20 +212,25 @@ struct SignedInView: View {
     /// Screenshots only: `-requestsFailApprove` makes every approve answer `internal` (the call never reaches the server).
     private static func requestCalls(_ calls: BankCalling) -> BankCalling {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-requestsFailApprove") { return ApproveFailsInternally(calls) }
+        if DebugLaunch.arguments.contains("-requestsFailApprove") { return ApproveFailsInternally(calls) }
         #endif
         return calls
     }
 
-    /// The sidebar on the Mac and at regular width (iPad, also split view when wide); the tabs at compact width.
-    /// Both show `AppSection.sections(for:)`, and both use the one `selection`, so a size change keeps the section.
+    /// The sidebar on the Mac and the iPad, the tabs on the iPhone (`LayoutRule`). The device decides, never the width, so
+    /// the view tree never swaps while the app runs: a Split View resize only reflows the one split view, and an open
+    /// sheet, its model and its in-flight send are untouched. Both layouts show `AppSection.sections(for:)` and share
+    /// the one `selection`.
     private var usesSidebar: Bool {
         #if os(macOS)
-        true
+        LayoutRule.usesSidebar(.mac)
         #else
-        sizeClass == .regular
+        LayoutRule.usesSidebar(UIDevice.current.userInterfaceIdiom == .pad ? .pad : .phone)
         #endif
     }
+
+    /// Everything that decides whether a tapped notification may be followed now.
+    private struct RouteKey: Equatable { let route: PushRoute?; let sheetOpen: Bool }
 
     private var requestsBadge: Int { requests?.badgeCount ?? 0 }
 
@@ -229,7 +239,13 @@ struct SignedInView: View {
             if usesSidebar { sidebarLayout } else { tabLayout }
         }
         .tint(Theme.gold)
-        .focusedSceneValue(\.signOutAction, profile.canSignOut ? { Task { await profile.signOut() } } : nil)
+        .environment(gate)
+        // The Mac app-menu Sign Out: offered only with nobody mid-send, and it asks the same question the Profile button asks.
+        .focusedSceneValue(\.signOutAction, profile.canSignOut && gate.mayOfferSignOut ? { confirmingSignOut = true } : nil)
+        .confirmationDialog("Sign out of McDuck Bank?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { Task { await profile.signOut() } }
+            Button("Cancel", role: .cancel) {}
+        }
         .onAppear { home.start(); requests?.start(); customers?.start() }
         .onDisappear { home.stop(); transactions.stop(); profile.stop(); requests?.stop(); customers?.stop(); settings?.stop(); activity?.stop() }
         // A refreshed identity (a changed name or email) must reach Profile and Settings while they are open.
@@ -237,9 +253,11 @@ struct SignedInView: View {
         // Back from the system's Settings: the notifications row reads the permission again.
         .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await profile.refreshNotifications() } } }
         // A tapped notification: the same tab selection, sheets and customer path the rest of the app uses.
-        .task(id: push.pendingRoute) { await followPendingRoute() }
+        // While a sending sheet is open the tap is held; it is followed once, after the sheet is closed.
+        .task(id: RouteKey(route: push.pendingRoute, sheetOpen: !gate.mayFollowRoute)) { await followPendingRoute() }
         .sheet(item: $pushedEntry) { row in
             EntryDetailView(detail: transactions.detail(for: row), onClose: { pushedEntry = nil })
+                .macSheetSize(height: 560)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Theme.surfaceContainer)
@@ -270,16 +288,46 @@ struct SignedInView: View {
             content(for: selection)
                 .background(Theme.surface)
                 #if os(iOS)
-                .toolbar(.hidden, for: .navigationBar)
+                // Some screens hide their own navigation bar, and with it the system's sidebar button: with the sidebar
+                // collapsed, this is the way back to it.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if columns == .detailOnly {
+                        HStack {
+                            Button { columns = .all } label: {
+                                Label("Show sidebar", systemImage: "sidebar.leading").labelStyle(.iconOnly)
+                                    .foregroundStyle(Theme.gold)
+                                    .frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel("Show sidebar")
+                            Spacer()
+                        }
+                        .padding(.horizontal, Theme.Spacing.pageMargin)
+                        .background(Theme.surface)
+                    }
+                }
                 #endif
         }
         .navigationSplitViewStyle(.balanced)
+        #if DEBUG
+        // Screenshots only: `-collapseSidebar` starts with the sidebar hidden; `-toggleSidebarAfter <seconds>` hides it (and with
+        // `-restoreSidebar` shows it again), so a sheet that is open meanwhile can be seen to survive the columns being rearranged.
+        .task {
+            let args = DebugLaunch.arguments
+            if args.contains("-collapseSidebar") { try? await Task.sleep(nanoseconds: 1_000_000_000); columns = .detailOnly }
+            if let i = args.firstIndex(of: "-toggleSidebarAfter"), i + 1 < args.count, let s = Double(args[i + 1]) {
+                try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000))
+                columns = .detailOnly
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if args.contains("-restoreSidebar") { columns = .all }
+            }
+        }
+        #endif
     }
 
     private func followPendingRoute() async {
-        guard let route = push.pendingRoute else { return }
+        guard let route = push.routeToFollow(gate: gate) else { return }
         let destination = await PushDestination.resolve(route, identity: identity, reads: reads)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, gate.mayFollowRoute else { return }
         push.consumeRoute()
         switch destination {
         case nil: break

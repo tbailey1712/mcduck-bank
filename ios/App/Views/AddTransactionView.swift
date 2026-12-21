@@ -40,6 +40,7 @@ struct AddTransactionView: View {
         .presentationBackground(Theme.surfaceContainer)
         .presentationCornerRadius(Theme.Radius.xl)
         // While the call is out, or after an unknown outcome, only the close button (and its alert) can close the sheet.
+        .registersAsSendingSheet()
         .interactiveDismissDisabled(!model.canDismiss || model.needsDismissWarning)
         .alert("Close without knowing?", isPresented: $confirmingClose) {
             Button("Keep trying", role: .cancel) {}
@@ -61,7 +62,7 @@ struct AddTransactionView: View {
         .task { await debugDrive() }
         #endif
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: 560)
+        .frame(width: 460, height: 620)
         #endif
     }
 
@@ -158,7 +159,9 @@ struct AddTransactionView: View {
                 model.review()
             }
             .buttonStyle(PrimaryButtonStyle())
-            .keyboardShortcut(.defaultAction)       // Return: the button itself, so disabled means Return does nothing
+            // Return: the same button, form step only (`returnKeyReviews`). The confirmation, "Try again" and Done have no
+            // Return key, so a held Return cannot walk Review, Add entry and Done.
+            .keyboardShortcut(model.returnKeyReviews ? KeyboardShortcut.defaultAction : nil)
             .disabled(!model.canReview)
         }
     }
@@ -237,7 +240,6 @@ struct AddTransactionView: View {
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
-                .keyboardShortcut(.defaultAction)
                 .disabled(sending)
                 .accessibilityLabel(sending ? "Adding the entry" : "Add entry")
             }
@@ -262,7 +264,7 @@ struct AddTransactionView: View {
             .accessibilityElement(children: .combine)
             earlierNote
             VStack(spacing: Theme.Spacing.gutterSm) {
-                Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
                 Button("Add another") { model.addAnother() }.buttonStyle(SecondaryButtonStyle())
             }
         }
@@ -338,7 +340,7 @@ struct AddTransactionView: View {
     /// `-addSend` also sends.
     private func debugDrive() async {
         guard AppEnvironment.current == .emulator else { return }     // never posts money outside the emulators
-        let args = ProcessInfo.processInfo.arguments
+        let args = DebugLaunch.arguments
         func value(_ flag: String) -> String? {
             guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
             return args[i + 1]

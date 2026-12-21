@@ -638,6 +638,20 @@ final class AddTransactionModelTests: XCTestCase {
         review(m, "15.00")
         XCTAssertEqual(m.confirmationNotes, ["Unless this is the house account, the same amount is also added to the house account."])
     }
+
+    func test_returnKey_reviewsFromTheFormOnly() async {
+        let (m, calls) = make()
+        XCTAssertFalse(m.returnKeyReviews, "empty form")
+        fill(m)
+        XCTAssertTrue(m.returnKeyReviews)
+        m.review()
+        XCTAssertEqual(m.step, .confirm)
+        XCTAssertFalse(m.returnKeyReviews, "a held Return must not go on from Review to Add entry")
+        await m.send()
+        XCTAssertEqual(posts(calls).count, 1)
+        XCTAssertEqual(m.step, .sent)
+        XCTAssertFalse(m.returnKeyReviews, "nor from Add entry to Done")
+    }
 }
 
 extension Array {

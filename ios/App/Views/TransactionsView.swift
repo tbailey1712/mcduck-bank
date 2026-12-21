@@ -82,6 +82,7 @@ struct TransactionsView: View {
                 EntryDetailView(detail: model.detail(for: row), onClose: { selected = nil },
                                 reverse: model.canReverse(row) ? reverse : nil,
                                 onReversed: { selected = nil })
+                    .macSheetSize(height: 560)
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
                     .presentationBackground(Theme.surfaceContainer)
@@ -91,7 +92,7 @@ struct TransactionsView: View {
             .onChange(of: model.sections) { _, value in debugActions(value, proxy) }
             // `-showRowCount` (screenshots only): how many rows are loaded, to show that paging is lazy.
             .overlay(alignment: .topTrailing) {
-                if ProcessInfo.processInfo.arguments.contains("-showRowCount") {
+                if DebugLaunch.arguments.contains("-showRowCount") {
                     Text("\(model.rowCount) rows loaded").font(.caption2).padding(4).background(.black.opacity(0.7)).padding(.top, 48)
                 }
             }
@@ -162,7 +163,7 @@ struct TransactionsView: View {
     /// page has arrived; `-scrollToEnd` scrolls to the bottom of the list.
     private func debugActions(_ value: Loadable<[MonthSection]>, _ proxy: ScrollViewProxy) {
         guard case .loaded(let sections) = value else { return }
-        let args = ProcessInfo.processInfo.arguments
+        let args = DebugLaunch.arguments
         let rows = sections.flatMap(\.rows)
         var index: Int?
         if args.contains("-openFirstEntry") { index = 0 }

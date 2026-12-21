@@ -10,18 +10,23 @@ enum DebugSnapshot {
         guard AppEnvironment.current == .emulator, let i = args.firstIndex(of: "-snapshotTo"), i + 1 < args.count else { return }
         let path = args[i + 1]
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) else { return }
-            // The window server's picture of our own window (needs no permission); it includes the sidebar's material.
-            // Falls back to drawing the views, which cannot render that material.
-            let png: Data?
-            if let cg = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.boundsIgnoreFraming]) {
-                png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
-            } else if let view = window.contentView?.superview ?? window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            func picture(_ window: NSWindow) -> Data? {
+                // The window server's picture of our own window (needs no permission); it includes the sidebar's material.
+                // Falls back to drawing the views, which cannot render that material.
+                if let cg = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.boundsIgnoreFraming]) {
+                    return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+                }
+                guard let view = window.contentView?.superview ?? window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
                 view.cacheDisplay(in: view.bounds, to: rep)
-                png = rep.representation(using: .png, properties: [:])
-            } else { png = nil }
-            guard let png else { return }
+                return rep.representation(using: .png, properties: [:])
+            }
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil && $0.sheetParent == nil }) else { return }
             try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            // A sheet is a window of its own: its picture goes beside the main one, as `<name>-sheet.png`.
+            if let sheet = window.attachedSheet, let png = picture(sheet) {
+                try? png.write(to: URL(fileURLWithPath: (path as NSString).deletingPathExtension + "-sheet.png"))
+            }
+            guard let png = picture(window) else { return }
             try? png.write(to: URL(fileURLWithPath: path))
         }
     }

@@ -123,6 +123,9 @@ public final class RequestWithdrawalModel {
         }
     }
     public var canSend: Bool { fieldsEnabled && validation == .ok }
+    /// Return on a hardware keyboard sends only the first, fresh attempt: never while sending, after a failure (until the
+    /// person edits something, which returns to `.editing`), or on the sent screen. A held Return therefore sends once.
+    public var returnKeySends: Bool { state == .editing && canSend }
     /// Not while the call is in flight: the request may be created, and closing would hide the outcome.
     public var canDismiss: Bool { state != .sending }
     /// Closing now should first say the request may or may not have been sent.

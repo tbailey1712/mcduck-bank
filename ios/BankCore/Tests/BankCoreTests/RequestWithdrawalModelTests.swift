@@ -17,6 +17,35 @@ final class RequestWithdrawalModelTests: XCTestCase {
     }
     private let timeout = BankError.retryable(code: "deadline-exceeded", message: "The request took too long. Send the same request again.")
 
+    // MARK: Return key
+
+    func test_returnKey_sendsOnlyAFreshValidAttempt() async {
+        let (m, calls) = make()
+        XCTAssertFalse(m.returnKeySends, "nothing typed")
+        fill(m)
+        XCTAssertTrue(m.returnKeySends)
+        calls.enqueueError(.createWithdrawalRequest, timeout)
+        await m.send()
+        XCTAssertFalse(m.returnKeySends, "after a failure Return does not send again (no automatic resend)")
+        XCTAssertTrue(m.canSend, "the button itself still can, by a deliberate press")
+        m.amountText = "21.00"
+        XCTAssertTrue(m.returnKeySends, "editing the amount makes a new attempt")
+    }
+
+    func test_returnKey_notWhileSending_orWhenSent() async {
+        let (m, calls) = make()
+        fill(m)
+        let pending = calls.enqueuePending(.createWithdrawalRequest)
+        let sending = Task { await m.send() }
+        await Task.yield()
+        while m.state != .sending { await Task.yield() }
+        XCTAssertFalse(m.returnKeySends)
+        pending.succeed("req-1")
+        await sending.value
+        XCTAssertEqual(m.state, .sent)
+        XCTAssertFalse(m.returnKeySends, "a held Return must not press anything on the sent screen")
+    }
+
     // MARK: validation
 
     func test_aboveAvailable_blocksSend() async {

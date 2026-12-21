@@ -35,7 +35,7 @@ struct HomeView: View {
         // `-homeScrolled` (screenshots only): scroll to the Recent section once it has loaded.
         .onChange(of: model.canRequestWithdrawal) { _, can in openRequestForScreenshot(can) }
         .onChange(of: model.recent) { _, value in
-            if case .loaded = value, ProcessInfo.processInfo.arguments.contains("-homeScrolled") {
+            if case .loaded = value, DebugLaunch.arguments.contains("-homeScrolled") {
                 Task { try? await Task.sleep(nanoseconds: 300_000_000); proxy.scrollTo("recent", anchor: .top) }
             }
         }
@@ -49,7 +49,7 @@ struct HomeView: View {
     /// `-requestForceAvailableCents <n>` lets the form accept more than is available so the server refuses;
     /// `-requestTimeoutOnce` makes the first send time out; `-requestThenEditAmount <text>` (sheet) edits after a failure.
     private func openRequestForScreenshot(_ can: Bool) {
-        let args = ProcessInfo.processInfo.arguments
+        let args = DebugLaunch.arguments
         var forced: Cents?
         if let i = args.firstIndex(of: "-requestForceAvailableCents"), i + 1 < args.count, let v = Int(args[i + 1]) { forced = Cents(value: v) }
         let timeoutOnce = args.contains("-requestTimeoutOnce")

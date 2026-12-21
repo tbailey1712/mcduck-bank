@@ -389,7 +389,7 @@ struct SettingsView: View {
     private func debugActions(_ proxy: ScrollViewProxy) async {
         #if DEBUG
         guard AppEnvironment.current == .emulator else { return }
-        let args = ProcessInfo.processInfo.arguments
+        let args = DebugLaunch.arguments
         func value(_ flag: String) -> String? {
             guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
             return args[i + 1]

@@ -180,6 +180,12 @@ public final class PushCoordinator {
 
     public func consumeRoute() { pendingRoute = nil }
 
+    /// The route to follow now: the pending one, unless a sending sheet is open. Then it is held (still pending) and
+    /// follows once the sheet has been closed through its own close path; a sign-out drops it (`signedOut`).
+    @MainActor public func routeToFollow(gate: SheetGate) -> PushRoute? {
+        gate.mayFollowRoute ? pendingRoute : nil
+    }
+
     private static func route(_ data: [String: String], _ identity: Identity) -> PushRoute? {
         let route = PushRoute.from(data: data, role: identity.role)
         return route == .none ? nil : route

@@ -162,6 +162,9 @@ public final class AddTransactionModel {
 
     public var fieldsEnabled: Bool { step == .form }
     public var canReview: Bool { step == .form && validation == .ok }
+    /// Return on a hardware keyboard goes forward from the form only. The confirmation, "Try again" and "Done" have no
+    /// Return key, so a held Return cannot walk Review, Add entry and Done.
+    public var returnKeyReviews: Bool { canReview }
     /// Not while the call is in flight: the entry may be posted, and closing would hide the outcome.
     public var canDismiss: Bool { step != .sending }
     public var needsDismissWarning: Bool {

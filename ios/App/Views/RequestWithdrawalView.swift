@@ -27,6 +27,7 @@ struct RequestWithdrawalView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.surface)
+        .registersAsSendingSheet()
         // While the call is out, or after an unknown outcome, only the close button (and its alert) can close the sheet.
         .interactiveDismissDisabled(!model.canDismiss || model.needsDismissWarning)
         .alert("Close without knowing?", isPresented: $confirmingClose) {
@@ -43,14 +44,14 @@ struct RequestWithdrawalView: View {
         }
         .task {
             #if DEBUG
-            if AppEnvironment.current == .emulator, ProcessInfo.processInfo.arguments.contains("-requestSend") {   // screenshots only
+            if AppEnvironment.current == .emulator, DebugLaunch.arguments.contains("-requestSend") {   // screenshots only
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 await model.send()
-                if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-requestThenEditAmount"),
-                   i + 1 < ProcessInfo.processInfo.arguments.count {
+                if let i = DebugLaunch.arguments.firstIndex(of: "-requestThenEditAmount"),
+                   i + 1 < DebugLaunch.arguments.count {
                     try? await Task.sleep(nanoseconds: 300_000_000)
-                    model.amountText = ProcessInfo.processInfo.arguments[i + 1]
-                    if ProcessInfo.processInfo.arguments.contains("-requestThenSend") { await model.send() }
+                    model.amountText = DebugLaunch.arguments[i + 1]
+                    if DebugLaunch.arguments.contains("-requestThenSend") { await model.send() }
                 }
             } else if model.amountText.isEmpty { focus = .amount }
             #else
@@ -58,7 +59,7 @@ struct RequestWithdrawalView: View {
             #endif
         }
         #if os(macOS)
-        .frame(minWidth: 380, minHeight: 460)
+        .frame(width: 440, height: 520)
         #endif
     }
 
@@ -201,7 +202,6 @@ struct RequestWithdrawalView: View {
         if model.state == .sent {
             Button("Done") { dismiss() }
                 .buttonStyle(PrimaryButtonStyle())
-                .keyboardShortcut(.defaultAction)
         } else {
             Button {
                 focus = nil
@@ -214,7 +214,9 @@ struct RequestWithdrawalView: View {
                 }
             }
             .buttonStyle(PrimaryButtonStyle())
-            .keyboardShortcut(.defaultAction)       // Return: the button itself, so disabled means Return does nothing
+            // Return: the same button, only for a fresh first attempt (`returnKeySends`); not "Try again", not Done, and a
+            // held Return sends once because the state leaves `.editing` at the first press.
+            .keyboardShortcut(model.returnKeySends ? KeyboardShortcut.defaultAction : nil)
             .disabled(!model.canSend)
             .accessibilityHint(model.sendDisabledReason ?? "")
         }

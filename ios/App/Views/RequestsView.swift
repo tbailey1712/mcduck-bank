@@ -154,7 +154,7 @@ struct RequestsView: View {
     /// `-requestsApprove` / `-requestsReject` (screenshots only): open the confirmation or the note sheet for the first request.
     private func debugActions(_ value: Loadable<[RequestsModel.Item]>) {
         guard case .loaded(let all) = value, approving == nil, rejecting == nil, releasing == nil else { return }
-        let args = ProcessInfo.processInfo.arguments
+        let args = DebugLaunch.arguments
         if args.contains("-requestsFailApprove") {      // the wrapped calls fail Approve with `internal`: show the kept decision
             if !debugTriedApprove, let first = all.first(where: { if case .withdrawal = $0 { return true } else { return false } }),
                case .withdrawal(let r, _) = first {
@@ -232,7 +232,7 @@ struct RejectNoteSheet: View {
         .padding(.top, Theme.Spacing.gutterMd)
         .padding(.bottom, Theme.Spacing.gutterLg)
         #if os(macOS)
-        .frame(minWidth: 380, minHeight: 320)
+        .frame(width: 440, height: 360)
         #endif
     }
 }

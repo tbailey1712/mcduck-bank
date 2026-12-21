@@ -67,7 +67,7 @@ struct CustomerAccountView: View {
     #if DEBUG
     /// Screenshots only: `-openAddTransaction` opens the Add transaction sheet for this customer; `-openHistory` pushes the history.
     private func debugOpen() {
-        let args = ProcessInfo.processInfo.arguments
+        let args = DebugLaunch.arguments
         if args.contains("-openHistory") { showHistory = true }
         if args.contains("-openAddTransaction") {
             Task { try? await Task.sleep(nanoseconds: 800_000_000); if adding == nil { openAdd() } }

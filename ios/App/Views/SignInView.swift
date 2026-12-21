@@ -92,7 +92,7 @@ struct SignInView: View {
 
     private var showsGoogleButtonAnyway: Bool {
         #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("-showGoogleButton")   // screenshots of the real sign-in screen
+        DebugLaunch.arguments.contains("-showGoogleButton")   // screenshots of the real sign-in screen
         #else
         false
         #endif

@@ -84,7 +84,7 @@ struct EntryDetailView: View {
         }
         #if DEBUG
         .onAppear {   // `-openReverseSheet` (screenshots only)
-            if ProcessInfo.processInfo.arguments.contains("-openReverseSheet"), let reverse {
+            if DebugLaunch.arguments.contains("-openReverseSheet"), let reverse {
                 Task { try? await Task.sleep(nanoseconds: 500_000_000); if reversing == nil { open(reverse) } }
             }
         }

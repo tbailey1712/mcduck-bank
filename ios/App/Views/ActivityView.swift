@@ -78,7 +78,7 @@ struct ActivityView: View {
         #if DEBUG
         // `-showRowCount` (screenshots only): how many entries are loaded, to show that paging is lazy.
         .overlay(alignment: .topTrailing) {
-            if ProcessInfo.processInfo.arguments.contains("-showRowCount") {
+            if DebugLaunch.arguments.contains("-showRowCount") {
                 Text("\(model.entryCount) entries loaded").font(.caption2).padding(4).background(.black.opacity(0.7)).padding(.top, 48)
             }
         }

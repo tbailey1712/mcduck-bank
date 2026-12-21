@@ -22,6 +22,7 @@ struct ReverseView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.surfaceContainer)
+        .registersAsSendingSheet()
         .interactiveDismissDisabled(!model.canDismiss || model.needsDismissWarning)
         .alert("Close without knowing?", isPresented: $confirmingClose) {
             Button("Keep trying", role: .cancel) {}
@@ -37,7 +38,7 @@ struct ReverseView: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: 420)
+        .frame(width: 460, height: 480)
         #endif
     }
 
@@ -122,7 +123,6 @@ struct ReverseView: View {
                 }
             }
             .buttonStyle(DestructiveButtonStyle())
-            .keyboardShortcut(.defaultAction)       // Return: the button itself, so disabled means Return does nothing
             .disabled(!model.canSend)
             .accessibilityHint(model.sendDisabledReason ?? "")
         }
@@ -144,7 +144,7 @@ struct ReverseView: View {
                 .multilineTextAlignment(.center)
             ForEach(model.negativeNotes, id: \.self) { banner($0, error: true) }
             if let note = model.earlierAttemptNote { banner(note, error: false) }
-            Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+            Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
         }
         .frame(maxWidth: .infinity)
         .padding(.top, Theme.Spacing.gutterLg)
