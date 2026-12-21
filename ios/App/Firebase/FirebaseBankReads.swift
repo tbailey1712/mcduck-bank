@@ -69,12 +69,6 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         exists ? .present : (fromCache ? .offline : .missing)
     }
 
-    /// An empty query answer that came from the cache means "no connection", not "nothing there"; the listener stays
-    /// attached, so the server's answer replaces it (as for `documentState`).
-    static func queryState(isEmpty: Bool, fromCache: Bool) -> DocumentState {
-        (isEmpty && fromCache) ? .offline : .present
-    }
-
     /// Pure mapping of a Firestore error code (raw value) to what the person sees.
     static func bankError(domain: String, code: Int) -> BankError {
         if domain == FirestoreErrorDomain, let code = FirestoreErrorCode.Code(rawValue: code) {
@@ -147,10 +141,10 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         handle.set(query.addSnapshotListener { snap, error in
             let value: Loadable<[T]>
             if let error { value = .failed(self.failed(error, action: "listener")) }
-            else if let snap {
-                if Self.queryState(isEmpty: snap.documents.isEmpty, fromCache: snap.metadata.isFromCache) == .offline { value = .failed(.offline) }
-                else { value = .loaded(self.decodeAll(snap, decode)) }
-            }
+            // An empty from-cache snapshot is deliberately NOT treated as offline (unlike a missing document): with the
+            // persistent cache a genuinely empty list gets an empty from-cache snapshot on every listen after the first, and
+            // the server's confirmation is a metadata-only change this listener never receives, so the error would never clear.
+            else if let snap { value = .loaded(self.decodeAll(snap, decode)) }
             else { return }
             Self.deliver(handle) { onChange(value) }
         })

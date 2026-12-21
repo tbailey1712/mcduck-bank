@@ -19,16 +19,6 @@ final class AdapterMappingTests: XCTestCase {
         XCTAssertEqual(FirebaseBankReads.documentState(exists: false, fromCache: true), .offline)
     }
 
-    func test_queryState() {
-        // Offline with nothing cached: an empty answer from the cache is "no connection", never "an empty list".
-        XCTAssertEqual(FirebaseBankReads.queryState(isEmpty: true, fromCache: true), .offline)
-        // The server's later (or first) answer replaces it, so a genuinely empty list is shown once the server confirms.
-        XCTAssertEqual(FirebaseBankReads.queryState(isEmpty: true, fromCache: false), .present)
-        // Cached rows are shown, as for a document.
-        XCTAssertEqual(FirebaseBankReads.queryState(isEmpty: false, fromCache: true), .present)
-        XCTAssertEqual(FirebaseBankReads.queryState(isEmpty: false, fromCache: false), .present)
-    }
-
     func test_firestoreErrors() {
         func code(_ c: FirestoreErrorCode.Code) -> BankError { FirebaseBankReads.bankError(domain: FirestoreErrorDomain, code: c.rawValue) }
         XCTAssertEqual(code(.permissionDenied), .refused("You do not have access to this."))
