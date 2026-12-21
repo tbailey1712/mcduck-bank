@@ -164,6 +164,15 @@ final class ActivityDecodingTests: XCTestCase {
         XCTAssertFalse(ActivityText.sentence(for: e, names: [:]).contains("rc-secret-id"))
     }
 
+    func test_anEventNameInCapitals_stillChoosesTheTargetByEvent() throws {
+        XCTAssertEqual(try old("TRANSACTION_CREATED", ["user_id": "manager-1", "customer_id": "member-1"], user: "system").targetUid, "manager-1")
+        XCTAssertEqual(try old("Withdrawal_Request_Approved", ["customer_id": "member-1"]).targetUid, "member-1")
+    }
+
+    func test_anEmptySupersededBy_isNoSuccessor() throws {
+        XCTAssertEqual(try native("rate_change.supersede", target: nil, ["superseded_by": ""]).details.hasSuccessor, false)
+    }
+
     func test_absurdOldAmounts_areLeftOut_neverGarbage() throws {
         for amount: Any in [1e30, 1e16, 1e14, 9.1e13, Double.greatestFiniteMagnitude, 1e300] {
             XCTAssertNil(try old("withdrawal_request_approved", ["amount": amount]).details.amount, "\(amount)")

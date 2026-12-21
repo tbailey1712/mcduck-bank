@@ -89,6 +89,12 @@ final class FakeChannel<T>: @unchecked Sendable {
         handlers.forEach { $0(value) }
     }
 
+    /// A late callback from the first listener only (a later one, started after it, does not receive it).
+    func pushToFirstStarted(_ value: Loadable<T>) {
+        let handler = lock.withLock { everStarted.first }
+        handler?(value)
+    }
+
     /// Delivers to every active listener of this kind.
     func push(_ value: Loadable<T>) {
         let handlers: [(Loadable<T>) -> Void] = lock.withLock {

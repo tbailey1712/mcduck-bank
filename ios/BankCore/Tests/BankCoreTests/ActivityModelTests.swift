@@ -494,4 +494,65 @@ final class ActivityModelTests: XCTestCase {
         guard case .loaded(let d) = m.days else { return XCTFail("\(m.days)") }
         XCTAssertEqual(d.map { $0.items.map(\.id) }, [["new"], ["old"]])
     }
+
+    // MARK: fix round 2
+
+    func test_aFailedLoadMore_isForgotten_whenTheTabIsLeftAndComesBack() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1")], next: 1))
+        reads.enqueueAuditPage(.failure(BankError.offline))
+        await started(m)
+        await m.loadMore()
+        XCTAssertNotNil(m.loadMoreError)
+        m.stop()
+        reads.enqueueAuditPage(page([entry("n1")], next: 1))
+        m.start()
+        await m.waitForLoad()
+        XCTAssertNil(m.loadMoreError, "the list was read afresh; the old failure no longer applies")
+        reads.enqueueAuditPage(page([entry("n2", ago: 900)], next: nil))
+        await m.loadMore()
+        XCTAssertEqual(ids(m), ["n1", "n2"], "paging works again")
+    }
+
+    func test_start_clearsAnOldRefreshError() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1")]))
+        await started(m)
+        reads.enqueueAuditPage(.failure(BankError.offline))
+        await m.refresh()
+        XCTAssertEqual(m.refreshError, .offline)
+        m.stop()
+        let gate = reads.holdNextAuditPage()
+        reads.enqueueAuditPage(page([entry("n1")]))
+        m.start()
+        while !gate.hasEntered { await Task.yield() }
+        XCTAssertNil(m.refreshError, "cleared as soon as the new read begins")
+        gate.release()
+        await m.waitForLoad()
+    }
+
+    func test_aLateNamesCallback_afterStop_changesNothing() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1", action: "login_success", actor: "member-1", target: nil, details: AuditDetails())]))
+        await started(m)
+        XCTAssertEqual(firstSentence(m), "Someone signed in.")
+        m.stop()
+        reads.accountsListeners.pushToStopped(.loaded(people))
+        XCTAssertEqual(firstSentence(m), "Someone signed in.")
+        XCTAssertFalse(m.namesUnavailable)
+    }
+
+    func test_aLateNamesCallback_fromAReplacedListener_isIgnored() async {
+        let (m, reads) = make()
+        reads.auditPageResult = page([entry("n1", action: "login_success", actor: "member-1", target: nil, details: AuditDetails())])
+        await started(m)
+        reads.accountsListeners.push(.failed(.offline))
+        m.retry()
+        await m.waitForLoad()
+        reads.accountsListeners.push(.loaded(people))
+        XCTAssertEqual(firstSentence(m), "Robin signed in.")
+        let other = [Account(id: "member-1", displayName: "Zed", email: "z@example.com", balance: Cents(value: 0), held: Cents(value: 0))]
+        reads.accountsListeners.pushToFirstStarted(.loaded(other))
+        XCTAssertEqual(firstSentence(m), "Robin signed in.", "the listener that was stopped no longer speaks for the names")
+    }
 }

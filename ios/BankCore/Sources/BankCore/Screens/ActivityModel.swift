@@ -242,6 +242,7 @@ public final class ActivityModel {
             guard !Task.isCancelled, live(gen) else { return }
             pager = fresh
             hasSkippedEntries = fresh.skipped > 0
+            loadMoreError = nil
             isReloading = false
             publish()
         } catch {
