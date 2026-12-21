@@ -77,10 +77,6 @@ enum Theme {
         let tracking: CGFloat
         /// The system text style whose Dynamic Type curve this style follows.
         var relativeTo: Font.TextStyle = .body
-
-        var font: Font { .system(size: size, weight: weight) }
-        /// Extra space between lines so that the line box is `lineHeight` (system font is about 1.2 x size).
-        var lineSpacing: CGFloat { max(0, lineHeight - size * 1.2) }
     }
 
     // System font stands in for Inter. Amounts, percentages and list dates should add `.monospacedDigit()`.

@@ -256,7 +256,7 @@ struct AddTransactionView: View {
                 Text(model.successSentence).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant)
                     .multilineTextAlignment(.center)
                 if let after = model.sentBalanceAfter {
-                    Text("\(model.accountName)'s balance is now \(Money.format(after)).")
+                    Text("\(model.accountName)'s balance after this entry was \(Money.format(after)).")
                         .textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant).monospacedDigit()
                         .multilineTextAlignment(.center)
                 }

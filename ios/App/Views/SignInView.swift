@@ -125,7 +125,7 @@ struct WorkingView: View {
         BrandScreen {
             VStack(spacing: Theme.Spacing.gutterMd) {
                 ProgressView().tint(Theme.gold)
-                Text("Signing in...")
+                Text("One moment...")
                     .textStyle(Theme.Typography.bodyMd)
                     .foregroundStyle(Theme.onSurfaceVariant)
             }
