@@ -47,7 +47,9 @@ final class AdapterMappingTests: XCTestCase {
         XCTAssertEqual(FirebaseBankCalls.bankError(code: "internal", sdkMessage: "INTERNAL"),
                        .retryable(code: "internal", message: "The server could not complete this request."))
         XCTAssertEqual(FirebaseBankCalls.bankError(code: "resource-exhausted", sdkMessage: "RESOURCE EXHAUSTED"),
-                       .refused("The server could not complete this request."))
+                       .retryable(code: "resource-exhausted", message: "The server could not complete this request."))
+        XCTAssertEqual(FirebaseBankCalls.bankError(code: "data-loss", sdkMessage: "DATA LOSS"),
+                       .retryable(code: "data-loss", message: "The server could not complete this request."))
     }
 
     func test_serverSentencesPassThroughUnchanged() {

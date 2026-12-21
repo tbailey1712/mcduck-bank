@@ -36,8 +36,13 @@ final class BankErrorTests: XCTestCase {
         XCTAssertEqual(BankError.from(code: "already-exists", message: "This request key was already used for a different request."), .keyReused)
         XCTAssertEqual(BankError.from(code: "already-exists", message: "This request key was already used."), .refused("This request key was already used."))
     }
-    func test_unknownCodeIsRefused() {
-        XCTAssertEqual(BankError.from(code: "data-loss", message: "x"), .refused("x"))
+    func test_unknownCodeIsRetryable_notRefused() {
+        for c in ["data-loss", "cancelled", "unknown", "resource-exhausted", "unimplemented", "something-new"] {
+            XCTAssertEqual(BankError.from(code: c, message: "x"), .retryable(code: c, message: "x"), c)
+        }
+        for c in ["invalid-argument", "not-found", "already-exists", "permission-denied", "failed-precondition", "out-of-range"] {
+            XCTAssertEqual(BankError.from(code: c, message: "x"), .refused("x"), c)
+        }
         XCTAssertFalse(BankError.offline.message.isEmpty)
     }
     func test_emptyServerMessageGetsAGenericSentence() {

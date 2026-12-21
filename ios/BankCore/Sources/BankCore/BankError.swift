@@ -46,7 +46,12 @@ public enum BankError: Error, Equatable {
         case ("already-exists", "This request key was already used for a different request."): return .keyReused
         case ("aborted", _), ("unavailable", _), ("deadline-exceeded", _), ("internal", _):
             return .retryable(code: code, message: message)
-        default: return .refused(message)
+        case ("invalid-argument", _), ("not-found", _), ("already-exists", _), ("permission-denied", _),
+             ("failed-precondition", _), ("out-of-range", _):
+            return .refused(message)
+        // Any other code (cancelled, unknown, data-loss, resource-exhausted, unimplemented, a new one) may have reached the
+        // server: the outcome is unknown, so the same operation key is kept and the person tries again.
+        default: return .retryable(code: code, message: message)
         }
     }
 }
