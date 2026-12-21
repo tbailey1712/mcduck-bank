@@ -3,7 +3,7 @@ const { test, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const { HttpsError } = require('firebase-functions/v2/https');
 const {
-  runCall, lazyEmailSender, emulatorMessaging, inEmulator,
+  runCall, lazyEmailSender, emulatorMessaging, inEmulator, defaultApp,
 } = require('../../lib/wiring');
 
 const code = (c) => (e) => e.code === c;
@@ -117,4 +117,39 @@ test('emulator mode: the emulator, deployed, and deployed with FUNCTIONS_EMULATO
   assert.equal(inEmulator({ FUNCTIONS_EMULATOR: 'true', K_CONFIGURATION: '' }), false);
   assert.equal(inEmulator({}), false);
   assert.equal(inEmulator({ FUNCTIONS_EMULATOR: 'false' }), false);
+});
+
+// The functions library makes its own named app while it verifies a caller, so "some app exists"
+// does not mean the default app exists.
+
+const fakeApps = (names) => {
+  const initialized = [];
+  const apps = names.map((name) => ({ name }));
+  return {
+    initialized,
+    getApps: () => apps,
+    initializeApp: () => { const app = { name: '[DEFAULT]', made: true }; initialized.push(app); return app; },
+  };
+};
+
+test('default app: none exist, so one is created once and returned', () => {
+  const f = fakeApps([]);
+  const app = defaultApp(f);
+  assert.equal(f.initialized.length, 1);
+  assert.equal(app, f.initialized[0]);
+});
+
+test('default app: only the functions library named app exists, so the default is created', () => {
+  const f = fakeApps(['__FIREBASE_FUNCTIONS_SDK__']);
+  const app = defaultApp(f);
+  assert.equal(f.initialized.length, 1);
+  assert.equal(app, f.initialized[0]);
+});
+
+test('default app: present beside a named app, so it is returned and none is created', () => {
+  const f = fakeApps(['__FIREBASE_FUNCTIONS_SDK__', '[DEFAULT]']);
+  const app = defaultApp(f);
+  assert.equal(app.name, '[DEFAULT]');
+  assert.equal(app, f.getApps()[1]);
+  assert.equal(f.initialized.length, 0);
 });

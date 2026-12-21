@@ -110,6 +110,12 @@ const emulatorMessaging = {
 // therefore changes nothing.
 const inEmulator = (env = process.env) => env.FUNCTIONS_EMULATOR === 'true' && env.K_CONFIGURATION === undefined;
 
+// The functions library makes its own named app while it verifies a caller, so other apps can
+// exist before the default one does. Use the default app if there is one, else create it.
+function defaultApp({ getApps, initializeApp }) {
+  return getApps().find((a) => a.name === '[DEFAULT]') || initializeApp();
+}
+
 module.exports = {
-  runCall, runJob, callHandler, jobHandler, lazyEmailSender, emulatorMessaging, inEmulator,
+  runCall, runJob, callHandler, jobHandler, lazyEmailSender, emulatorMessaging, inEmulator, defaultApp,
 };

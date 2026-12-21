@@ -6,12 +6,12 @@
 const { onCall } = require('firebase-functions/v2/https');
 const { onSchedule } = require('firebase-functions/v2/scheduler');
 const { defineSecret, defineString } = require('firebase-functions/params');
-const { initializeApp, getApps, getApp } = require('firebase-admin/app');
+const { initializeApp, getApps } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 const { getAuth } = require('firebase-admin/auth');
 const { getMessaging } = require('firebase-admin/messaging');
 
-const { callHandler, jobHandler, lazyEmailSender, emulatorMessaging, inEmulator } = require('./lib/wiring');
+const { callHandler, jobHandler, lazyEmailSender, emulatorMessaging, inEmulator, defaultApp } = require('./lib/wiring');
 const { createMonitor, createReporting } = require('./lib/monitoring');
 const { forEachBank } = require('./lib/jobs');
 const { createPusher } = require('./lib/push');
@@ -49,7 +49,7 @@ const BASE = { region: 'us-central1', memory: '256MiB' };
 
 // A new ctx per call. Parameter values are read when used, never at load.
 function makeCtx() {
-  const app = getApps().length ? getApp() : initializeApp();
+  const app = defaultApp({ getApps, initializeApp });
   const db = getFirestore(app);
   return {
     db,
