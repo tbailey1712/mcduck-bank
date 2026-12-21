@@ -18,6 +18,13 @@ packages:
   GoogleSignIn:
     url: https://github.com/google/GoogleSignIn-iOS
     from: 10.1.0
+  Sentry:
+    url: https://github.com/getsentry/sentry-cocoa
+    exactVersion: 8.58.4
+configFiles:
+  Debug: Config/App.xcconfig
+  Stage: Config/App.xcconfig
+  Release: Config/App.xcconfig
 settings:
   base:
     SWIFT_VERSION: "5"
@@ -47,6 +54,8 @@ targets:
         product: GoogleSignIn
       - package: GoogleSignIn
         product: GoogleSignInSwift
+      - package: Sentry
+        product: Sentry
     info:
       path: App/Info.plist
       properties:
@@ -57,6 +66,8 @@ targets:
         UILaunchScreen: {}
         UIBackgroundModes: [remote-notification]
         LSApplicationCategoryType: public.app-category.finance
+        # Empty (no reporting) unless Config/Secrets.xcconfig gives the configuration a DSN.
+        SentryDSN: $(SENTRY_DSN)
     # Entitlements are set ONLY here, under entitlements.properties: XcodeGen rewrites
     # App/McDuckBank.entitlements on every generate, so hand edits to that file are lost.
     # aps-environment (push) is deliberately deferred to the task that has a signing team;
@@ -79,15 +90,18 @@ targets:
           PRODUCT_BUNDLE_IDENTIFIER: com.mcducklabs.mcduckbank
           APP_DISPLAY_NAME: McDuck Bank
           GOOGLE_PLIST: ""
+          SENTRY_DSN: ""
         Stage:
           PRODUCT_BUNDLE_IDENTIFIER: com.mcducklabs.mcduckbank.stage
           APP_DISPLAY_NAME: McDuck Bank Stage
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: STAGE
           GOOGLE_PLIST: GoogleService-Info-Stage.plist
+          SENTRY_DSN: $(SENTRY_DSN_STAGE)
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: com.mcducklabs.mcduckbank
           APP_DISPLAY_NAME: McDuck Bank
           GOOGLE_PLIST: GoogleService-Info.plist
+          SENTRY_DSN: $(SENTRY_DSN_PRODUCTION)
     preBuildScripts:
       - name: Copy GoogleService-Info plist (Stage and Release only)
         basedOnDependencyAnalysis: false

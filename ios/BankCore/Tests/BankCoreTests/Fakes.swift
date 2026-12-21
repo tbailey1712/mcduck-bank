@@ -122,6 +122,7 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     private var _rowsPageQueue: [(result: Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, skipped: Int)] = []
     private var _rowsPageGates: [Gate] = []
     private var _rowsPageSkipped = 0
+    private var _rowsPageSkippedFailures: [DecodeFailure] = []
     private var _rowsResult: Result<[LedgerRow], Error> = .success([])
     private var _auditPageResult: Result<AuditPage, Error> = .success(AuditPage(entries: [], next: nil))
     private var _auditPageQueue: [Result<AuditPage, Error>] = []
@@ -140,6 +141,10 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     /// How many rows `rowsPageResult` reports as skipped (undecodable).
     var rowsPageSkipped: Int {
         get { lock.withLock { _rowsPageSkipped } } set { lock.withLock { _rowsPageSkipped = newValue } }
+    }
+    /// What each skipped row failed on (collection and field), handed out with every page that has skipped rows.
+    var rowsPageSkippedFailures: [DecodeFailure] {
+        get { lock.withLock { _rowsPageSkippedFailures } } set { lock.withLock { _rowsPageSkippedFailures = newValue } }
     }
     /// The next `rowsPage` call (in call order) stays in flight until the gate is released; its answer is still the one
     /// that was current when the call was made.
@@ -197,7 +202,8 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         }
         await gate?.wait()   // the answer was chosen when the call was made; the gate only delays it
         let page = try r.get()
-        return LedgerPage(rows: page.rows, next: page.next, skipped: skipped)
+        return LedgerPage(rows: page.rows, next: page.next, skipped: skipped,
+                          skippedFailures: skipped > 0 ? rowsPageSkippedFailures : [])
     }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] {
         let r: Result<[LedgerRow], Error> = lock.withLock {
@@ -578,9 +584,13 @@ final class FakeDeviceRegistering: DeviceRegistering, @unchecked Sendable {
     var signedInAtUnregister: Bool? { lock.withLock { _signedInAtUnregister } }
     var failUnregister: Bool { get { lock.withLock { _failUnregister } } set { lock.withLock { _failUnregister = newValue } } }
     var failRegister: Bool { get { lock.withLock { _failRegister } } set { lock.withLock { _failRegister = newValue } } }
+    /// When set, `register` throws this instead of `.offline`.
+    var registerError: Error? { get { lock.withLock { _registerError } } set { lock.withLock { _registerError = newValue } } }
+    private var _registerError: Error?
     func holdUnregister() -> Gate { let g = Gate(); lock.withLock { _gate = g }; return g }
     func register(token: String) async throws {
         try lock.withLock {
+            if let e = _registerError { throw e }
             if _failRegister { throw BankError.offline }
             _events.append("register:\(token)")
         }

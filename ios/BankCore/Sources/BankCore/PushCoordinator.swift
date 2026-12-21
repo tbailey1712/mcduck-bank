@@ -27,9 +27,11 @@ public final class PushCoordinator {
     @ObservationIgnored private var awaitingLaunch = true
     /// Bumped by every sign-in and sign-out so a slow answer from an earlier one is dropped.
     @ObservationIgnored private var epoch = 0
+    @ObservationIgnored private let failures: FailureReporter
 
     public init(system: NotificationSystem, memory: PromptMemory, tokens: PushTokenControl,
-                makeRegistrar: @escaping (Identity) -> DeviceRegistering) {
+                makeRegistrar: @escaping (Identity) -> DeviceRegistering, reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "push", reporter: reporter)
         self.system = system; self.memory = memory; self.tokens = tokens; self.makeRegistrar = makeRegistrar
     }
 
@@ -164,6 +166,7 @@ public final class PushCoordinator {
             try await registrar.register(token: token)
             if e == epoch { writtenToken = token }
         } catch {
+            failures.failed(error, action: "registerToken")
             // Quiet: tried again on the next foreground or token.
         }
     }

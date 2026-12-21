@@ -58,6 +58,7 @@ public final class RequestsModel {
 
     public let identity: Identity
     @ObservationIgnored private let reads: BankReading
+    @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private let calls: BankCalling
     @ObservationIgnored private var listeners: [Listening] = []
     @ObservationIgnored private var generation = 0
@@ -71,7 +72,8 @@ public final class RequestsModel {
     /// One per item id, kept from the first send until the call finishes with a known outcome.
     @ObservationIgnored private var attempts: [String: Attempt] = [:]
 
-    public init(identity: Identity, reads: BankReading, calls: BankCalling) {
+    public init(identity: Identity, reads: BankReading, calls: BankCalling, reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "requests", reporter: reporter)
         self.identity = identity
         self.reads = reads
         self.calls = calls
@@ -90,13 +92,13 @@ public final class RequestsModel {
         let gen = generation
         listeners = [
             reads.pendingRequests { [weak self] v in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.requests = v; self.listsChanged() }
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(v, action: "requests"); self.requests = v; self.listsChanged() }
             },
             reads.accounts { [weak self] v in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.accounts = v; self.listsChanged() }
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(v, action: "accounts"); self.accounts = v; self.listsChanged() }
             },
             reads.pendingRateChanges { [weak self] v in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.rateChanges = v; self.listsChanged() }
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(v, action: "rateChanges"); self.rateChanges = v; self.listsChanged() }
             },
         ]
     }
@@ -353,6 +355,7 @@ public final class RequestsModel {
                 decided[id] = decision      // wait for the listener to remove it; no second decision meanwhile
             }
         } catch {
+            failures.failed(error, action: "decide")
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
             // Only an unknown outcome keeps the key; a definite answer ends the action.
             switch e {

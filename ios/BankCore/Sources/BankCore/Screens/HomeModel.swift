@@ -57,7 +57,7 @@ public final class HomeModel {
     /// A fresh request form for the owner, seeded with what is available now; nil when `canRequestWithdrawal` is false.
     public func makeRequestWithdrawalModel() -> RequestWithdrawalModel? {
         guard canRequestWithdrawal, case .loaded(let a) = account else { return nil }
-        return RequestWithdrawalModel(available: a.available, calls: calls)
+        return RequestWithdrawalModel(available: a.available, calls: calls, reporter: reporter)
     }
 
     #if DEBUG
@@ -65,7 +65,7 @@ public final class HomeModel {
     /// calls are wrapped (for example to make the first call time out).
     public func makeRequestWithdrawalModel(forcingAvailable: Cents?, wrapCalls: (BankCalling) -> BankCalling) -> RequestWithdrawalModel? {
         guard canRequestWithdrawal, case .loaded(let a) = account else { return nil }
-        return RequestWithdrawalModel(available: forcingAvailable ?? a.available, calls: wrapCalls(calls))
+        return RequestWithdrawalModel(available: forcingAvailable ?? a.available, calls: wrapCalls(calls), reporter: reporter)
     }
     #endif
 
@@ -107,6 +107,8 @@ public final class HomeModel {
     public let accountUid: String
     @ObservationIgnored private let reads: BankReading
     @ObservationIgnored private let calls: BankCalling
+    @ObservationIgnored private let failures: FailureReporter
+    @ObservationIgnored private let reporter: ErrorReporting
     @ObservationIgnored private var listeners: [Listening] = []
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
@@ -114,7 +116,9 @@ public final class HomeModel {
     @ObservationIgnored private var newestRowId: String??       // nil = nothing seen yet; .some(nil) = seen, no rows
     @ObservationIgnored private var operations: [String: BankOperation<Void>] = [:]
 
-    public init(identity: Identity, accountUid: String, reads: BankReading, calls: BankCalling) {
+    public init(identity: Identity, accountUid: String, reads: BankReading, calls: BankCalling, reporter: ErrorReporting = NoOpReporter()) {
+        self.reporter = reporter
+        self.failures = FailureReporter(screen: "home", reporter: reporter)
         self.identity = identity
         self.accountUid = accountUid
         self.reads = reads
@@ -130,13 +134,13 @@ public final class HomeModel {
         newestRowId = nil
         listeners = [
             reads.account(uid: uid) { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.account = value }
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "account"); self.account = value }
             },
             reads.bank { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.bank = value }
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "bank"); self.bank = value }
             },
             reads.requests(uid: uid, status: .pending) { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.pending = value }
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.pending = value }
             },
             reads.recentRows(uid: uid, limit: Self.recentLimit) { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.recentChanged(value, gen) }
@@ -180,6 +184,7 @@ public final class HomeModel {
             try await op.send()
             operations[id] = nil
         } catch {
+            failures.failed(error, action: "cancel")
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
             // A refusal is final: the next attempt is a new action. If the outcome is unknown the next tap reuses the key.
             if case .refused = e { operations[id] = nil }
@@ -208,6 +213,7 @@ public final class HomeModel {
 
     private func recentChanged(_ value: Loadable<[LedgerRow]>, _ gen: Int) {
         recent = value
+        failures.failed(value, action: "recent")
         guard case .loaded(let rows) = value else {
             // Without a snapshot there is no baseline to read the ledger against.
             if case .failed(let e) = value, newestRowId == nil { historyTask?.cancel(); setHistory(.failed(e)) }
@@ -236,6 +242,7 @@ public final class HomeModel {
                     try Task.checkCancellation()
                     page.rows.forEach { totals.add($0) }
                     skipped += page.skipped
+                    self?.failures.skipped(count: page.skipped, details: page.skippedFailures, action: "history", fallbackCollection: "transactions")
                     cursor = page.next
                 } while cursor != nil
                 result = skipped == 0 ? .loaded(totals)
@@ -243,6 +250,7 @@ public final class HomeModel {
             } catch is CancellationError {
                 return
             } catch {
+                self?.failures.failed(error, action: "history")
                 result = .failed((error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again."))
             }
             guard !Task.isCancelled, let self, self.live(gen) else { return }

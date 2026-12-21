@@ -57,6 +57,7 @@ public final class TransactionsModel {
     public let identity: Identity
     public let accountUid: String
     @ObservationIgnored private let reads: BankReading
+    @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private var rows: [LedgerRow] = []
     @ObservationIgnored private var seen: Set<String> = []
     @ObservationIgnored private var cursor: LedgerCursor?
@@ -69,7 +70,8 @@ public final class TransactionsModel {
     /// How many rows are loaded.
     public var rowCount: Int { if case .loaded(let s) = sections { return s.reduce(0) { $0 + $1.rows.count } }; return 0 }
 
-    public init(identity: Identity, accountUid: String, reads: BankReading) {
+    public init(identity: Identity, accountUid: String, reads: BankReading, reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "transactions", reporter: reporter)
         self.identity = identity
         self.accountUid = accountUid
         self.reads = reads
@@ -131,6 +133,7 @@ public final class TransactionsModel {
         } catch {
             guard live(gen) else { return }
             isReloading = false
+            failures.failed(error, action: "refresh")
             refreshError = Self.bankError(error)
         }
     }
@@ -151,6 +154,7 @@ public final class TransactionsModel {
             guard live(gen) else { return }
         } catch {
             guard live(gen) else { return }
+            failures.failed(error, action: "loadMore")
             loadMoreError = Self.bankError(error)
         }
         isLoadingMore = false
@@ -206,12 +210,14 @@ public final class TransactionsModel {
         } catch {
             guard !Task.isCancelled, live(gen) else { return }
             isReloading = false
+            failures.failed(error, action: "firstPage")
             sections = .failed(Self.bankError(error))
         }
     }
 
     /// Adds a page, skipping rows already shown (rows of one transfer share a timestamp, so a page boundary can repeat one).
     private func append(_ page: LedgerPage) {
+        failures.skipped(count: page.skipped, details: page.skippedFailures, action: "skipped", fallbackCollection: "transactions")
         for r in page.rows where seen.insert(r.id).inserted { rows.append(r) }
         cursor = page.next
         hasMore = page.next != nil

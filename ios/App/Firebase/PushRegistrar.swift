@@ -149,7 +149,7 @@ final class PushBridge: NSObject, MessagingDelegate, UNUserNotificationCenterDel
                                       makeRegistrar: { identity in
             DeviceRegistrar(bankId: identity.bankId, uid: identity.uid, platform: DeviceIdentity.platform,
                             deviceId: DeviceIdentity.installationId, store: store)
-        })
+        }, reporter: AppReporting.shared)
         super.init()
     }
 

@@ -17,13 +17,14 @@ struct McDuckBankApp: App {
     private let calls: FirebaseBankCalls
 
     init() {
+        AppReporting.startIfConfigured()
         Self.configureFirebase(for: AppEnvironment.current)
         PushBridge.shared.startMessaging()
         let auth = FirebaseAuthClient()
         let calls = FirebaseBankCalls()
         self.auth = auth
         self.calls = calls
-        _session = State(initialValue: Session(auth: auth, calls: calls))
+        _session = State(initialValue: Session(auth: auth, calls: calls, reporter: AppReporting.shared))
     }
 
     var body: some Scene {

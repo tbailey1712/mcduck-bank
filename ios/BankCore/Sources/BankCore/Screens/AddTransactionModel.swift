@@ -85,6 +85,7 @@ public final class AddTransactionModel {
     }
 
     @ObservationIgnored private let calls: BankCalling
+    @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private let houseUid: String?
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let locale: Locale
@@ -95,7 +96,9 @@ public final class AddTransactionModel {
     /// `uid` preselects an account (when opened from a customer); otherwise the first one. `houseUid` is the house account,
     /// which a withdrawal also credits. `retryDelays` stay empty in the app: nothing is resent by itself.
     public init(accounts: [Account], uid: String? = nil, houseUid: String? = nil, calls: BankCalling,
-                now: @escaping () -> Date = { Date() }, locale: Locale = .current, retryDelays: [TimeInterval] = []) {
+                now: @escaping () -> Date = { Date() }, locale: Locale = .current, retryDelays: [TimeInterval] = [],
+                reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "addTransaction", reporter: reporter)
         self.accounts = accounts
         self.chosenUid = uid ?? accounts.first?.id ?? ""
         self.houseUid = houseUid
@@ -325,6 +328,7 @@ public final class AddTransactionModel {
             mayHaveBeenSent = false              // this same operation answered
             step = .sent
         } catch {
+            failures.failed(error, action: "send")
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Please try again.")
             if Self.outcomeIsUnknown(e) {
                 mayHaveBeenSent = true           // keep `operation`: the retry must reuse its key

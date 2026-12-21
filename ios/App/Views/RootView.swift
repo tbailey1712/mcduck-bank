@@ -56,7 +56,7 @@ struct RootView: View {
             case .failed(let error):
                 FailureView(error: error, onRetry: retry, onSignOut: signOut)
             case .signedIn(let identity):
-                SignedInView(identity: identity, reads: FirebaseBankReads(bankId: identity.bankId), calls: calls,
+                SignedInView(identity: identity, reads: FirebaseBankReads(bankId: identity.bankId, reporter: AppReporting.shared), calls: calls,
                              session: session, push: push, photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
                     .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)")
             }
@@ -181,16 +181,17 @@ struct SignedInView: View {
         self.photoURL = photoURL
         self.onSignOut = onSignOut
         self.reads = reads
-        _home = State(initialValue: HomeModel(identity: identity, accountUid: identity.uid, reads: reads, calls: calls))
-        _transactions = State(initialValue: TransactionsModel(identity: identity, accountUid: identity.uid, reads: reads))
-        _requests = State(initialValue: identity.role == .manager ? RequestsModel(identity: identity, reads: reads, calls: Self.requestCalls(calls)) : nil)
-        _customers = State(initialValue: identity.role == .manager ? CustomersModel(identity: identity, reads: reads) : nil)
-        _settings = State(initialValue: identity.role == .manager ? SettingsModel(identity: identity, reads: reads, calls: calls) : nil)
-        _activity = State(initialValue: identity.role == .manager ? ActivityModel(reads: Self.activityReads(reads)) : nil)
+        _home = State(initialValue: HomeModel(identity: identity, accountUid: identity.uid, reads: reads, calls: calls, reporter: AppReporting.shared))
+        _transactions = State(initialValue: TransactionsModel(identity: identity, accountUid: identity.uid, reads: reads, reporter: AppReporting.shared))
+        _requests = State(initialValue: identity.role == .manager ? RequestsModel(identity: identity, reads: reads, calls: Self.requestCalls(calls), reporter: AppReporting.shared) : nil)
+        _customers = State(initialValue: identity.role == .manager ? CustomersModel(identity: identity, reads: reads, reporter: AppReporting.shared) : nil)
+        _settings = State(initialValue: identity.role == .manager ? SettingsModel(identity: identity, reads: reads, calls: calls, reporter: AppReporting.shared) : nil)
+        _activity = State(initialValue: identity.role == .manager ? ActivityModel(reads: Self.activityReads(reads), reporter: AppReporting.shared) : nil)
         _profile = State(initialValue: ProfileModel(identity: identity, reads: reads, session: session,
                                                     notifications: SystemNotificationSystem(), info: .current,
                                                     cleanup: { await push.cleanup() },
-                                                    enableNotifications: { await push.turnOn() }))
+                                                    enableNotifications: { await push.turnOn() },
+                                                    reporter: AppReporting.shared))
         var first = AppSection.home
         #if DEBUG
         // `-startTab <section>` (screenshots only): open on that tab, for example `-startTab transactions`.

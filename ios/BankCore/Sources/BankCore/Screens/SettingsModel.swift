@@ -91,6 +91,7 @@ public final class SettingsModel {
     public let identity: Identity
     @ObservationIgnored private let reads: BankReading
     @ObservationIgnored private let calls: BankCalling
+    @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private let locale: Locale
     @ObservationIgnored private let now: () -> Date
 
@@ -112,7 +113,9 @@ public final class SettingsModel {
     @ObservationIgnored private var generations: [Kind: Int] = [:]
     @ObservationIgnored private var started = false
 
-    public init(identity: Identity, reads: BankReading, calls: BankCalling, locale: Locale = .current, now: @escaping () -> Date = Date.init) {
+    public init(identity: Identity, reads: BankReading, calls: BankCalling, locale: Locale = .current, now: @escaping () -> Date = Date.init,
+                reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "settings", reporter: reporter)
         self.identity = identity; self.reads = reads; self.calls = calls; self.locale = locale; self.now = now
         _selectedMonth = StatementMonth.current(now: now()).previous
     }
@@ -165,19 +168,19 @@ public final class SettingsModel {
         switch kind {
         case .bank:
             listeners[kind] = reads.bank { [weak self] v in
-                MainActor.assumeIsolated { guard let me = live(self) else { return }; me.bank = v; me.bankChanged() }
+                MainActor.assumeIsolated { guard let me = live(self) else { return }; me.failures.failed(v, action: "bank"); me.bank = v; me.bankChanged() }
             }
         case .settings:
             listeners[kind] = reads.settings { [weak self] v in
-                MainActor.assumeIsolated { guard let me = live(self) else { return }; me.settings = v }
+                MainActor.assumeIsolated { guard let me = live(self) else { return }; me.failures.failed(v, action: "settings"); me.settings = v }
             }
         case .accounts:
             listeners[kind] = reads.accounts { [weak self] v in
-                MainActor.assumeIsolated { guard let me = live(self) else { return }; me.accounts = v }
+                MainActor.assumeIsolated { guard let me = live(self) else { return }; me.failures.failed(v, action: "accounts"); me.accounts = v }
             }
         case .rateChanges:
             listeners[kind] = reads.pendingRateChanges { [weak self] v in
-                MainActor.assumeIsolated { guard let me = live(self) else { return }; me.rateChanges = v }
+                MainActor.assumeIsolated { guard let me = live(self) else { return }; me.failures.failed(v, action: "rateChanges"); me.rateChanges = v }
             }
         }
     }
@@ -380,6 +383,7 @@ public final class SettingsModel {
             premiumResultText = text
             return .noChange
         } catch {
+            failures.failed(error, action: "premium")
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
             switch e {
             case .retryable, .offline: proposal = attempt
@@ -435,6 +439,7 @@ public final class SettingsModel {
         do {
             _ = try await attempt.operation.send()
         } catch {
+            failures.failed(error, action: "registration")
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
             switch e {
             case .retryable, .offline: registrationAttempt = attempt
@@ -582,6 +587,7 @@ public final class SettingsModel {
             if retrying && !r.alreadyRequested { unknownMonths.remove(month) }
             statementsResult = r
         } catch {
+            failures.failed(error, action: "statements")
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
             switch e {
             case .retryable, .offline:

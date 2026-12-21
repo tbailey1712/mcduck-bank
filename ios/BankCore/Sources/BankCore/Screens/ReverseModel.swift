@@ -54,6 +54,7 @@ public final class ReverseModel {
     }
 
     @ObservationIgnored private let calls: BankCalling
+    @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private let accounts: [Account]
     @ObservationIgnored private let houseUid: String?
     @ObservationIgnored private let retryDelays: [TimeInterval]
@@ -63,7 +64,8 @@ public final class ReverseModel {
     /// the house account from the house account's own entries. `retryDelays` stay empty in the app (nothing is resent
     /// by itself); they exist only for tests.
     public init(row: LedgerRow, calls: BankCalling, accounts: [Account] = [], houseUid: String? = nil,
-                retryDelays: [TimeInterval] = []) {
+                retryDelays: [TimeInterval] = [], reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "reverse", reporter: reporter)
         self.row = row
         self.calls = calls
         self.accounts = accounts
@@ -220,6 +222,7 @@ public final class ReverseModel {
             state = .sent
             return negative
         } catch {
+            failures.failed(error, action: "send")
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Please try again.")
             if Self.outcomeIsUnknown(e) {
                 mayHaveBeenSent = true       // keep `operation`: the retry must reuse its key

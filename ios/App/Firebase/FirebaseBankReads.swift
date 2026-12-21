@@ -11,7 +11,19 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
     private let bankId: String
     private let log = Logger(subsystem: "com.mcducklabs.mcduckbank", category: "reads")
 
-    init(bankId: String) { self.bankId = bankId }
+    private let reporter: ErrorReporting
+    /// Listener reads have no screen model to count skipped documents, so the adapter reports them (by collection and
+    /// field only), once per process for each pair.
+    private static let reportedLock = NSLock()
+    nonisolated(unsafe) private static var reported: Set<String> = []
+
+    init(bankId: String, reporter: ErrorReporting = NoOpReporter()) { self.bankId = bankId; self.reporter = reporter }
+
+    private func reportDecode(_ e: DecodeError, action: String) {
+        let failure = DecodeFailure(e)
+        let fresh = Self.reportedLock.withLock { Self.reported.insert(action + "|" + failure.collection + "." + failure.field).inserted }
+        if fresh { reporter.report(failure, context: ReportContext(screen: "reads", action: action, serverCode: nil)) }
+    }
 
     private var db: Firestore { Firestore.firestore() }
     private var bank: DocumentReference { db.collection("banks").document(bankId) }
@@ -90,6 +102,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         let result = Decode.list(docs.map { (id: $0.documentID, data: Self.plain($0.data())) }, one)
         for s in result.skipped {
             log.error("skipped a document that did not decode: \(s.path, privacy: .public) field \(s.field, privacy: .public)")
+            reportDecode(s, action: "listener")
         }
         return result.items
     }
@@ -98,7 +111,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
                              decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
         let handle = Registration()
         let log = self.log
-        handle.set(ref.addSnapshotListener { snap, error in
+        handle.set(ref.addSnapshotListener { [weak self] snap, error in
             let value: Loadable<T>
             if let error { value = .failed(Self.map(error)) }
             else if let snap {
@@ -109,6 +122,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
                     do { value = .loaded(try decode(snap.documentID, Self.plain(snap.data() ?? [:]))) }
                     catch let e as DecodeError {
                         log.error("a document did not decode: \(e.path, privacy: .public) field \(e.field, privacy: .public)")
+                        self?.reportDecode(e, action: "document")
                         value = .failed(.refused("This could not be read."))
                     } catch { value = .failed(.refused("This could not be read.")) }
                 }
@@ -131,14 +145,14 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         return handle
     }
 
-    private func fetch<T>(_ query: Query, decode: (String, [String: Any]) throws -> T) async throws -> (items: [T], last: QueryDocumentSnapshot?, rawCount: Int, skipped: Int) {
+    private func fetch<T>(_ query: Query, decode: (String, [String: Any]) throws -> T) async throws -> (items: [T], last: QueryDocumentSnapshot?, rawCount: Int, skipped: Int, skippedFailures: [DecodeFailure]) {
         let snap: QuerySnapshot
         do { snap = try await query.getDocuments(source: .server) } catch { throw Self.map(error) }
         let result = Decode.list(snap.documents.map { (id: $0.documentID, data: Self.plain($0.data())) }, decode)
         for s in result.skipped {
             log.error("skipped a document that did not decode: \(s.path, privacy: .public) field \(s.field, privacy: .public)")
         }
-        return (result.items, snap.documents.last, snap.documents.count, result.skipped.count)
+        return (result.items, snap.documents.last, snap.documents.count, result.skipped.count, result.skipped.map(DecodeFailure.init))
     }
 
     // MARK: BankReading
@@ -199,7 +213,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         let page = try await fetch(q.limit(to: limit)) { try Decode.ledgerRow(id: $0, $1) }
         // The cursor is the last document read, even one that was skipped, so paging never stalls on a bad row.
         let next = page.rawCount == limit ? page.last.map { LedgerCursor($0) } : nil
-        return LedgerPage(rows: page.items, next: next, skipped: page.skipped)
+        return LedgerPage(rows: page.items, next: next, skipped: page.skipped, skippedFailures: page.skippedFailures)
     }
 
     /// Equality only: no ordering, so no index.
@@ -219,6 +233,6 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         }
         // The cursor is the last document read, even one that was skipped, so paging never stalls on a bad entry.
         let page = try await fetch(q.limit(to: limit)) { try Decode.audit(id: $0, $1) }
-        return AuditPage(entries: page.items, next: page.rawCount == limit ? page.last.map { AuditCursor($0) } : nil, skipped: page.skipped)
+        return AuditPage(entries: page.items, next: page.rawCount == limit ? page.last.map { AuditCursor($0) } : nil, skipped: page.skipped, skippedFailures: page.skippedFailures)
     }
 }

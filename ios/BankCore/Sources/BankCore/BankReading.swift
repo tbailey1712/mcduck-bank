@@ -24,8 +24,10 @@ public struct LedgerPage: Sendable {
     public let rows: [LedgerRow]
     public let next: LedgerCursor?
     public let skipped: Int
-    public init(rows: [LedgerRow], next: LedgerCursor?, skipped: Int = 0) {
-        self.rows = rows; self.next = next; self.skipped = skipped
+    /// Which collection and field each skipped document failed on (for error reports only; never values).
+    public let skippedFailures: [DecodeFailure]
+    public init(rows: [LedgerRow], next: LedgerCursor?, skipped: Int = 0, skippedFailures: [DecodeFailure] = []) {
+        self.rows = rows; self.next = next; self.skipped = skipped; self.skippedFailures = skippedFailures
     }
 }
 
@@ -34,8 +36,9 @@ public struct AuditPage: Sendable {
     public let entries: [AuditEntry]
     public let next: AuditCursor?
     public let skipped: Int
-    public init(entries: [AuditEntry], next: AuditCursor?, skipped: Int = 0) {
-        self.entries = entries; self.next = next; self.skipped = skipped
+    public let skippedFailures: [DecodeFailure]
+    public init(entries: [AuditEntry], next: AuditCursor?, skipped: Int = 0, skippedFailures: [DecodeFailure] = []) {
+        self.entries = entries; self.next = next; self.skipped = skipped; self.skippedFailures = skippedFailures
     }
 }
 

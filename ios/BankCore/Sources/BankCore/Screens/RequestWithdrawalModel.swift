@@ -60,11 +60,13 @@ public final class RequestWithdrawalModel {
     @ObservationIgnored private let locale: Locale
     @ObservationIgnored private let retryDelays: [TimeInterval]
     @ObservationIgnored private var operation: BankOperation<String>?
+    @ObservationIgnored private let failures: FailureReporter
 
     /// `retryDelays` stay empty in the app: this screen never resends by itself. They exist only for tests of the
     /// operation's pauses.
     public init(available: Cents, calls: BankCalling, locale: Locale = .current,
-                retryDelays: [TimeInterval] = []) {
+                retryDelays: [TimeInterval] = [], reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "requestWithdrawal", reporter: reporter)
         self.available = available
         self.calls = calls
         self.locale = locale
@@ -200,6 +202,7 @@ public final class RequestWithdrawalModel {
             mayHaveBeenSent = false              // this same operation answered
             state = .sent
         } catch {
+            failures.failed(error, action: "send")
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Please try again.")
             if Self.outcomeIsUnknown(e) {
                 mayHaveBeenSent = true                             // keep `operation`: the retry must reuse its key

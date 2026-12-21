@@ -70,6 +70,7 @@ public final class ActivityModel {
     }
 
     @ObservationIgnored private let reads: BankReading
+    @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private var pager = Pager()
     @ObservationIgnored private var names: [String: String] = [:]
@@ -83,8 +84,9 @@ public final class ActivityModel {
     /// A first page (start, retry, refresh) is awaited: the old cursor must not be used until it has arrived.
     @ObservationIgnored private var isReloading = false
 
-    public init(reads: BankReading, now: @escaping @Sendable () -> Date = { Date() }) {
+    public init(reads: BankReading, now: @escaping @Sendable () -> Date = { Date() }, reporter: ErrorReporting = NoOpReporter()) {
         self.reads = reads
+        self.failures = FailureReporter(screen: "activity", reporter: reporter)
         self.now = now
     }
 
@@ -153,6 +155,7 @@ public final class ActivityModel {
         } catch {
             guard live(gen) else { return }
             isReloading = false
+            failures.failed(error, action: "refresh")
             refreshError = Self.bankError(error)
         }
     }
@@ -175,6 +178,7 @@ public final class ActivityModel {
             guard live(gen) else { return }
         } catch {
             guard live(gen) else { return }
+            failures.failed(error, action: "loadMore")
             loadMoreError = Self.bankError(error)
         }
         isLoadingMore = false
@@ -205,6 +209,7 @@ public final class ActivityModel {
                 switch value {
                 case .loading: return
                 case .failed:
+                    self.failures.failed(value, action: "names")
                     self.namesFailed = true
                 case .loaded(let accounts):
                     self.namesFailed = false
@@ -248,6 +253,7 @@ public final class ActivityModel {
         } catch {
             guard !Task.isCancelled, live(gen) else { return }
             isReloading = false
+            failures.failed(error, action: "firstPage")
             // A list already on screen (the tab was left and came back) is not blanked by a failed re-read.
             if case .loaded = days { refreshError = Self.bankError(error) } else { days = .failed(Self.bankError(error)) }
         }
@@ -262,6 +268,7 @@ public final class ActivityModel {
             var added = false
             for e in page.entries where p.seen.insert(e.id).inserted { p.entries.append(e); added = true }
             p.skipped += page.skipped
+            failures.skipped(count: page.skipped, details: page.skippedFailures, action: "skipped", fallbackCollection: "audit")
             if let next = page.next {
                 p.cursor = next
             } else if p.source == .new {

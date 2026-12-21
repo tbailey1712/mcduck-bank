@@ -51,13 +51,15 @@ public final class Session {
     @ObservationIgnored private let auth: AuthClient
     @ObservationIgnored private let calls: BankCalling
     @ObservationIgnored private let cleanupLimit: Duration
+    @ObservationIgnored private let failures: FailureReporter
     /// Bumped by every sign-in and every sign-out. An operation that finds it changed after an `await` is stale and drops its result.
     @ObservationIgnored private var epoch = 0
     @ObservationIgnored private var signingOut = false
     /// Set when `auth.signOut()` failed: `start()` retries it before anything else.
     @ObservationIgnored private var signOutPending = false
 
-    public init(auth: AuthClient, calls: BankCalling, cleanupLimit: Duration = .seconds(5)) {
+    public init(auth: AuthClient, calls: BankCalling, cleanupLimit: Duration = .seconds(5), reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "session", reporter: reporter)
         self.auth = auth
         self.calls = calls
         self.cleanupLimit = cleanupLimit
@@ -90,6 +92,7 @@ public final class Session {
             if e == epoch { state = .signedOut }
             return
         } catch {
+            failures.failed(error, action: "signIn")
             if e == epoch { state = .failed(Self.bankError(error)) }
             return
         }
@@ -141,6 +144,7 @@ public final class Session {
 
     private func finishSignOut(clean: Bool) {
         signOutPending = !clean
+        if !clean { failures.failed(BankError.retryable(code: "sign-out-failed", message: ""), action: "signOut") }
         state = clean ? .signedOut
             : .failed(.retryable(code: "sign-out-failed", message: "Sign-out did not complete. Try again."))
     }
@@ -156,12 +160,14 @@ public final class Session {
             if state == .signedOut { state = .registrationClosed }
             return
         } catch {
+            failures.failed(error, action: "createAccount")
             if e == epoch { state = .failed(Self.bankError(error)) }
             return
         }
         guard e == epoch else { return }
         let claims: (bankId: String?, role: String?, displayName: String, email: String)
         do { claims = try await auth.refreshClaims() } catch {
+            failures.failed(error, action: "refreshClaims")
             if e == epoch { state = .failed(Self.bankError(error)) }
             return
         }

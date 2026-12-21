@@ -19,7 +19,7 @@ struct CustomerAccountView: View {
         self.identity = identity
         self.calls = calls
         self.customers = customers
-        let models = CustomerAccount.models(identity: identity, uid: uid, reads: reads, calls: calls)
+        let models = CustomerAccount.models(identity: identity, uid: uid, reads: reads, calls: calls, reporter: AppReporting.shared)
         _home = State(initialValue: models.home)
         _transactions = State(initialValue: models.transactions)
     }
@@ -37,7 +37,7 @@ struct CustomerAccountView: View {
             .navigationTitle(title)
             .navigationDestination(isPresented: $showHistory) {
                 TransactionsView(model: transactions, reverse: ReverseSupport(
-                    makeModel: { row in ReverseModel(row: row, calls: calls, accounts: customers.accounts, houseUid: customers.houseUid) },
+                    makeModel: { row in ReverseModel(row: row, calls: calls, accounts: customers.accounts, houseUid: customers.houseUid, reporter: AppReporting.shared) },
                     onReversed: { Task { await transactions.refresh() } }))
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
@@ -61,7 +61,7 @@ struct CustomerAccountView: View {
 
     private func openAdd() {
         guard !customers.accounts.isEmpty else { return }
-        adding = AddTransactionModel(accounts: customers.accounts, uid: uid, houseUid: customers.houseUid, calls: calls)
+        adding = AddTransactionModel(accounts: customers.accounts, uid: uid, houseUid: customers.houseUid, calls: calls, reporter: AppReporting.shared)
     }
 
     #if DEBUG

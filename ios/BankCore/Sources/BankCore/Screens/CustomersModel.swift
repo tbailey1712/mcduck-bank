@@ -51,11 +51,13 @@ public final class CustomersModel {
 
     public let identity: Identity
     @ObservationIgnored private let reads: BankReading
+    @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private var listeners: [Listening] = []
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
 
-    public init(identity: Identity, reads: BankReading) {
+    public init(identity: Identity, reads: BankReading, reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "customers", reporter: reporter)
         self.identity = identity
         self.reads = reads
     }
@@ -67,14 +69,15 @@ public final class CustomersModel {
         let gen = generation
         listeners = [
             reads.accounts { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.accountsState = value; self.rebuild() }
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "accounts"); self.accountsState = value; self.rebuild() }
             },
             reads.pendingRequests { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.pendingState = value; self.rebuild() }
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.pendingState = value; self.rebuild() }
             },
             reads.settings { [weak self] value in
                 MainActor.assumeIsolated {
                     guard let self, self.live(gen) else { return }
+                    self.failures.failed(value, action: "settings")
                     if case .loaded(let s) = value { self.houseUid = s.houseAccountUid }
                 }
             },
@@ -129,10 +132,11 @@ public final class CustomersModel {
 /// signed-in manager's identity only decides what may be done (a manager cannot cancel or request for someone else).
 public enum CustomerAccount {
     @MainActor
-    public static func models(identity: Identity, uid: String, reads: BankReading, calls: BankCalling)
+    public static func models(identity: Identity, uid: String, reads: BankReading, calls: BankCalling,
+                              reporter: ErrorReporting = NoOpReporter())
         -> (home: HomeModel, transactions: TransactionsModel) {
-        (HomeModel(identity: identity, accountUid: uid, reads: reads, calls: calls),
-         TransactionsModel(identity: identity, accountUid: uid, reads: reads))
+        (HomeModel(identity: identity, accountUid: uid, reads: reads, calls: calls, reporter: reporter),
+         TransactionsModel(identity: identity, accountUid: uid, reads: reads, reporter: reporter))
     }
 }
 

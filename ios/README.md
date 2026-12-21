@@ -4,6 +4,7 @@
 - XcodeGen 2.49.1 (`brew install xcodegen`), Xcode 27.2, Swift 6.4 (project `SWIFT_VERSION: 5`)
 - firebase-ios-sdk 13.3.0 (FirebaseAuth, FirebaseFirestore, FirebaseFunctions, FirebaseMessaging)
 - GoogleSignIn-iOS 10.1.0 (GoogleSignIn, GoogleSignInSwift)
+- sentry-cocoa 8.58.4, pinned exactly (product `Sentry`; used only in `App/Firebase/SentryReporter.swift`)
 - Deployment targets: iOS 17.0, macOS 14.0
 
 ## Commands
@@ -27,3 +28,9 @@ Debug builds run against the emulator (`-environment emulator`, the default; por
 - Firebase Auth keeps its user in the data-protection keychain, which an ad-hoc signed Mac host does not have (no signing team). On Mac `EmulatorTests` therefore skip; they run on the iPhone simulator step.
 - Seed: `manager-1` Pat (house account), `member-1` Robin (100000 cents, pending request `seed-request-member-1-0001` of 2000 "Birthday gift"), `member-2` Sam (5000); rate 2.00, premium -2.14, benchmark 4.14, registration closed, one pending rate change to 2.25.
 - To sign in as a seeded user in the emulator build: `try await FirebaseAuthClient().signInAsTestUser("member-1")` (any other uid is a brand-new Google user without an account).
+
+## Error reporting (Sentry, Task 19)
+- Errors and crashes only; nothing personal leaves the device. `BankCore` decides what is reported (`ReportPolicy`) and scrubs text; only `App/Firebase/SentryReporter.swift` touches the SDK.
+- Without a DSN it is a complete no-op, and the SDK never starts in the emulator environment (Debug) or under tests. A fresh clone builds with no `Config/Secrets.xcconfig`.
+- To switch it on: copy `Config/Secrets.example.xcconfig` to `Config/Secrets.xcconfig` (git-ignored) and fill `SENTRY_DSN_STAGE` (Stage builds) and `SENTRY_DSN_PRODUCTION` (Release builds). In xcconfig `//` starts a comment, so write `https:/$()/key@host/1` for `https://key@host/1`. Then run `scripts/generate.sh` and build.
+- Sentry binary frameworks are downloaded by SwiftPM from GitHub releases (about 470 MB for the five variants the manifest lists).

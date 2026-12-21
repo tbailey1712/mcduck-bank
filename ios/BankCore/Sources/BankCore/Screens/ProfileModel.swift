@@ -76,10 +76,12 @@ public final class ProfileModel {
     @ObservationIgnored private var listener: Listening?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
+    @ObservationIgnored private let failures: FailureReporter
 
     public init(identity: Identity, reads: BankReading, session: SigningOut, notifications: NotificationStatus,
                 info: AppInfo, cleanup: @escaping () async -> Void = {},
-                enableNotifications: @escaping () async -> Void = {}) {
+                enableNotifications: @escaping () async -> Void = {}, reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "profile", reporter: reporter)
         self.identity = identity; self.reads = reads; self.session = session
         self.notifications = notifications; self.info = info; self.cleanup = cleanup
         self.enableNotifications = enableNotifications
@@ -124,7 +126,7 @@ public final class ProfileModel {
         generation += 1
         let gen = generation
         listener = reads.bank { [weak self] value in
-            MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.bank = value }
+            MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "bank"); self.bank = value }
         }
     }
 
