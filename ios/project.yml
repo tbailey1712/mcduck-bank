@@ -64,12 +64,16 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: $(APP_DISPLAY_NAME)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
         UIUserInterfaceStyle: Dark
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
         UILaunchScreen: {}
         UIBackgroundModes: [remote-notification]
         LSApplicationCategoryType: public.app-category.finance
+        # HTTPS and system crypto only, so TestFlight skips the export-compliance question on every upload.
+        ITSAppUsesNonExemptEncryption: false
         # Empty (no reporting) unless Config/Secrets.xcconfig gives the configuration a DSN.
         SentryDSN: $(SENTRY_DSN)
         CFBundleURLTypes:

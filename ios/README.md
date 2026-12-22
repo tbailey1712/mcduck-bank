@@ -41,3 +41,8 @@ Debug builds run against the emulator (`-environment emulator`, the default; por
 - Mac: `scripts/generate.sh`, then `xcodebuild -project McDuckBank.xcodeproj -scheme "McDuckBank Stage" -configuration Stage -destination 'platform=macOS' -allowProvisioningUpdates build`. The Mac must be registered on your developer account first (Xcode: select the Stage scheme and My Mac, Signing & Capabilities, Register Device).
 - iPhone: connect and trust the phone, enable Developer Mode (Settings, Privacy & Security), then build with `-destination 'generic/platform=iOS'` (or the device) and `-allowProvisioningUpdates`, or run the Stage scheme from Xcode. A device must be registered for the development profile to include it.
 - Release entitlements say `aps-environment` `development`, as the automatic development profile requires; an App Store or TestFlight export re-signs with a distribution profile and carries `production`. A Stage build exported that way therefore targets the production APNs environment: the APNs key uploaded for the staging server must cover both.
+
+## TestFlight build (Stage)
+- `scripts/archive-stage.sh archive [build-number]` regenerates the project and archives the Stage scheme for iOS (build number defaults to a timestamp; it must increase with every upload). Prints the bundle id, version and build number.
+- `scripts/archive-stage.sh export` makes a local `.ipa` in `build/archives/export` from that archive; uploads nothing.
+- `MCDUCK_CONFIRM_UPLOAD=yes scripts/archive-stage.sh upload` sends the archive to App Store Connect for TestFlight; without the variable it only says what it would upload.
