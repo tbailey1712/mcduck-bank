@@ -76,8 +76,8 @@ verify_archive() {
   if [ "$bundle" != "$EXPECTED_BUNDLE_ID" ]; then
     echo "Archive check FAILED: bundle id is '$bundle', expected '$EXPECTED_BUNDLE_ID' for $TARGET." >&2; exit 1
   fi
-  if [ "$TARGET" = "production" ] && [ "$icon" = "AppIcon-Stage" ]; then
-    echo "Archive check FAILED: production archive carries the Stage icon (AppIcon-Stage)." >&2; exit 1
+  if [ "$TARGET" = "production" ] && [ "$icon" != "AppIcon" ]; then
+    echo "Archive check FAILED: production archive icon is '$icon', expected AppIcon." >&2; exit 1
   fi
   if [ "$TARGET" = "stage" ] && [ "$icon" != "AppIcon-Stage" ]; then
     echo "Archive check FAILED: stage archive icon is '$icon', expected AppIcon-Stage." >&2; exit 1
@@ -92,6 +92,11 @@ case "${1:-}" in
     if [ "$TARGET" = "production" ] && [ ! -e App/GoogleService-Info.plist ]; then
       echo "Refusing to archive Production: ios/App/GoogleService-Info.plist does not exist (the production Firebase config)." >&2
       echo "Nothing was built. Add the production plist (it is not committed), then re-run." >&2
+      exit 1
+    fi
+    if [ "$TARGET" = "stage" ] && [ ! -e App/GoogleService-Info-Stage.plist ]; then
+      echo "Refusing to archive Stage: ios/App/GoogleService-Info-Stage.plist does not exist (the staging Firebase config)." >&2
+      echo "Nothing was built." >&2
       exit 1
     fi
     mkdir -p "$ARCHIVE_DIR"
@@ -109,6 +114,7 @@ case "${1:-}" in
     ;;
   export)
     require_archive
+    verify_archive >/dev/null
     run_logged "$ARCHIVE_DIR/export-$TARGET.log" -exportArchive -archivePath "$ARCHIVE" \
       -exportOptionsPlist Config/ExportOptions-TestFlight.plist -exportPath "$EXPORT_DIR" -allowProvisioningUpdates
     echo "EXPORT SUCCEEDED: $EXPORT_DIR"
