@@ -42,7 +42,9 @@ Debug builds run against the emulator (`-environment emulator`, the default; por
 - iPhone: connect and trust the phone, enable Developer Mode (Settings, Privacy & Security), then build with `-destination 'generic/platform=iOS'` (or the device) and `-allowProvisioningUpdates`, or run the Stage scheme from Xcode. A device must be registered for the development profile to include it.
 - Release entitlements say `aps-environment` `development`, as the automatic development profile requires; an App Store or TestFlight export re-signs with a distribution profile and carries `production`. A Stage build exported that way therefore targets the production APNs environment: the APNs key uploaded for the staging server must cover both.
 
-## TestFlight build (Stage)
-- `scripts/archive-stage.sh archive [build-number]` regenerates the project and archives the Stage scheme for iOS (build number defaults to a timestamp; it must increase with every upload). Prints the bundle id, version and build number.
-- `scripts/archive-stage.sh export` makes a local `.ipa` in `build/archives/export` from that archive; uploads nothing.
-- `MCDUCK_CONFIRM_UPLOAD=yes scripts/archive-stage.sh upload` sends the archive to App Store Connect for TestFlight; without the variable it only says what it would upload.
+## TestFlight builds (Stage and Production)
+- `scripts/archive.sh stage archive [build-number]` regenerates the project and archives the Stage scheme (staging backend, bundle id `com.mcducklabs.mcduckbank.stage`); the build number defaults to a timestamp and must increase with every upload. `archive-stage.sh` still works as a wrapper for it.
+- `scripts/archive.sh production archive [build-number]` archives the `McDuckBank` scheme in Release (bundle id `com.mcducklabs.mcduckbank`); refuses unless `App/GoogleService-Info.plist` exists. Every archive is checked for the right bundle id and icon.
+- `scripts/archive.sh <stage|production> export` makes a local `.ipa` in `build/archives/export-<target>`; uploads nothing.
+- `MCDUCK_CONFIRM_UPLOAD=yes scripts/archive.sh stage upload` sends the Stage archive to App Store Connect for TestFlight; without the variable it only refuses.
+- `MCDUCK_CONFIRM_UPLOAD=yes MCDUCK_CONFIRM_PRODUCTION=yes scripts/archive.sh production upload` uploads the PRODUCTION app; both variables are required.
