@@ -246,6 +246,7 @@ struct SettingsView: View {
                             get: { model.registrationOpen ?? false },
                             set: { registrationTarget = $0 }))   // asks first; the switch keeps showing the bank's value
                             .labelsHidden()
+                            .toggleStyle(.switch)
                             .tint(Theme.green)
                             .disabled(model.isChangingRegistration)
                             .accessibilityLabel("Open registration")
