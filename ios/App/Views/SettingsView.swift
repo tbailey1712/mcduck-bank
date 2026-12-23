@@ -3,7 +3,7 @@ import BankCore
 
 /// Manager Settings (design: manager_settings_mobile): how the interest rate is made up and a new Fed funds premium,
 /// registration, statements, then the account rows shared with Profile. Each section has its own loading and error
-/// state, and Sign out always works. Nothing here locks navigation, not even a statements send that takes minutes.
+/// state. Sign out waits while a send is out (`SettingsModel.canSignOut`). Nothing here locks navigation, not even a statements send that takes minutes.
 struct SettingsView: View {
     let model: SettingsModel
     let profile: ProfileModel
@@ -381,7 +381,7 @@ struct SettingsView: View {
                 VersionRow(text: profile.versionText)
                 if let environment = profile.environmentText { EnvironmentRow(name: environment) }
             }
-            SignOutButton(isRunning: profile.isSigningOut) { Task { await profile.signOut() } }
+            SignOutButton(isRunning: profile.isSigningOut, blockedHint: model.signOutBlockedHint) { Task { await profile.signOut() } }
         }
     }
 
