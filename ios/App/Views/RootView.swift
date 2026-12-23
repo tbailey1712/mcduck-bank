@@ -177,6 +177,8 @@ struct SignedInView: View {
     @State private var sidebarPick: AppSection?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var home: HomeModel
+    /// A manager's own history pushed from Home's "See all" (tab layout only).
+    @State private var showOwnHistory = false
     @State private var transactions: TransactionsModel
     /// Managers only: the queue's listeners also feed the tab's badge, so it runs while any tab is showing.
     @State private var requests: RequestsModel?
@@ -365,7 +367,24 @@ struct SignedInView: View {
     @ViewBuilder private func content(for section: AppSection) -> some View {
         switch section {
         case .home:
-            HomeView(model: home, photoURL: photoURL, onSeeAll: { selection = .transactions })
+            switch AppSection.seeAllDestination(role: identity.role, usesSidebar: usesSidebar) {
+            case .selectTransactions:
+                HomeView(model: home, photoURL: photoURL, onSeeAll: { selection = .transactions })
+            case .pushHistory:
+                NavigationStack {
+                    HomeView(model: home, photoURL: photoURL, onSeeAll: { showOwnHistory = true })
+                        #if os(iOS)
+                        .toolbar(.hidden, for: .navigationBar)
+                        #endif
+                        .navigationDestination(isPresented: $showOwnHistory) {
+                            TransactionsView(model: transactions)
+                                #if os(iOS)
+                                .navigationBarTitleDisplayMode(.inline)
+                                #endif
+                                .navigationTitle("Transactions")
+                        }
+                }
+            }
         case .transactions:
             TransactionsView(model: transactions)
         case .profile:
