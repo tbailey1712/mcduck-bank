@@ -361,6 +361,7 @@ struct SignedInView: View {
             selection = fallback
             pushNotice = ErrorStateView.message(for: error)
         }
+        if destination != nil, selection == .home { showOwnHistory = false }   // land on Home itself, not a pushed history
         if destination != nil { sidebarPick = selection }     // in a collapsed split view this also shows the section the route chose
     }
 
@@ -377,11 +378,13 @@ struct SignedInView: View {
                         .toolbar(.hidden, for: .navigationBar)
                         #endif
                         .navigationDestination(isPresented: $showOwnHistory) {
+                            // The page's own large "Transactions" header is the one title (and the one VoiceOver header).
+                            // Only this pushed path stops the model on pop: the sidebar layout never builds it.
                             TransactionsView(model: transactions)
                                 #if os(iOS)
                                 .navigationBarTitleDisplayMode(.inline)
                                 #endif
-                                .navigationTitle("Transactions")
+                                .onDisappear { transactions.stop() }
                         }
                 }
             }
