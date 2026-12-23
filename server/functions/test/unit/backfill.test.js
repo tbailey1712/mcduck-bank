@@ -50,17 +50,23 @@ function target(over = {}) {
   for (const [k, v] of [...docs]) if (v === null) docs.delete(k);
   const updates = [];
   const other = [];
-  const snap = (path) => ({ exists: docs.has(path), ref: { path }, data: () => (docs.has(path) ? { ...docs.get(path) } : undefined) });
+  const times = new Map([...docs.keys()].map((k) => [k, 1]));
+  const snap = (path) => ({
+    exists: docs.has(path), ref: { path }, updateTime: times.get(path), data: () => (docs.has(path) ? { ...docs.get(path) } : undefined),
+  });
   const db = {
     docs,
+    times,
     updates,
     other,
     doc: (path) => ({
       path,
-      async update(fields) {
-        if (!docs.has(path)) throw new Error('not-found');
+      async update(fields, precondition) {
+        if (!docs.has(path)) throw Object.assign(new Error('secret text'), { code: 'not-found' });
+        if (precondition && precondition.lastUpdateTime !== times.get(path)) throw Object.assign(new Error('secret text'), { code: 'failed-precondition' });
         updates.push({ path, fields });
         docs.set(path, { ...docs.get(path), ...fields });
+        times.set(path, times.get(path) + 1);
       },
       async set() { other.push('set'); },
       async create() { other.push('create'); },
@@ -146,12 +152,12 @@ test('a write issues updates holding only the two field names, and nothing else'
   assert.deepEqual(await verifyFills(db, r.items), []);
 });
 
-test('verifyFills reports a document that does not hold the planned values', async () => {
+test('verifyFills reports a document (by id and field name) that does not hold the planned values', async () => {
   const db = target();
   const r = await classify(db, planned().items);
   await applyFills(db, r.items);
   db.docs.set(`${B}/transactions/t1`, { ...db.docs.get(`${B}/transactions/t1`), legacy_comment: 'changed' });
-  assert.deepEqual(await verifyFills(db, r.items), [`${B}/transactions/t1`]);
+  assert.deepEqual(await verifyFills(db, r.items), [{ id: 't1', field: 'legacy_comment' }]);
 });
 
 function deps(db, over = {}) {
@@ -206,4 +212,67 @@ test('plan blockers stop the backfill before the target is opened', async () => 
   const { d } = deps(target(), { readSource: async () => bad, openTarget: () => { opened = true; return { db: target() }; } });
   assert.equal(await runBackfill(options(true), d), 1);
   assert.equal(opened, false);
+});
+
+test('verifyFills reports another field that is not as it was read', async () => {
+  const db = target();
+  const r = await classify(db, planned().items);
+  await applyFills(db, r.items);
+  db.docs.set(`${B}/transactions/t2`, { ...db.docs.get(`${B}/transactions/t2`), description: 'changed', extra: 1 });
+  const bad = await verifyFills(db, r.items);
+  assert.deepEqual(bad.map((b) => `${b.id}.${b.field}`).sort(), ['t2.description', 't2.extra']);
+});
+
+test('a document changed after it was read is not updated; the failure names its id and code only', async () => {
+  const db = target();
+  const r = await classify(db, planned().items);
+  db.times.set(`${B}/transactions/t1`, 50); // someone else wrote it
+  const result = await applyFills(db, r.items);
+  assert.deepEqual(result.failures, [{ id: 't1', kind: 'transactions', code: 'failed-precondition' }]);
+  assert.equal(result.filled, 2);
+  assert.equal(db.updates.some((u) => u.path.endsWith('/t1')), false);
+  assert.doesNotMatch(JSON.stringify(result), /secret text/);
+});
+
+test('conflicts exit 1 in a dry run and in a write, after the clean documents are filled', async () => {
+  const mk = () => target({ [`${B}/transactions/t1`]: { legacy_amount: 5, legacy_comment: 'other' } });
+  let db = mk();
+  let x = deps(db);
+  assert.equal(await runBackfill(options(false), x.d), 1);
+  assert.deepEqual(db.updates, []);
+  db = mk();
+  x = deps(db);
+  assert.equal(await runBackfill(options(true), x.d), 1);
+  assert.deepEqual(db.updates.map((u) => u.path).sort(), [`${B}/accounts/member-1`, `${B}/transactions/t2`]);
+  assert.match(x.lines.join('\n'), /conflict: transactions t1/);
+  assert.match(x.lines.join('\n'), /Read back: 2 filled/);
+});
+
+test('missing alone exits 0', async () => {
+  const x = deps(target({ [`${B}/transactions/t1`]: null }));
+  assert.equal(await runBackfill(options(false), x.d), 0);
+});
+
+test('an exception after writing began is a failure, not "could not run"', async () => {
+  const db = target();
+  const real = db.getAll;
+  let reads = 0;
+  db.getAll = async (...refs) => { reads += 1; if (reads > 1) throw Object.assign(new Error('secret text'), { code: 'unavailable' }); return real(...refs); };
+  const x = deps(db);
+  assert.equal(await runBackfill(options(true), x.d), 1);
+  assert.match(x.lines.join('\n'), /FAILED \(unexpected unavailable\)/);
+  assert.doesNotMatch(x.lines.join('\n'), /secret text/);
+});
+
+test('a failed update is reported by id and code and fails the run', async () => {
+  const db = target();
+  const x = deps(db);
+  const realDoc = db.doc;
+  db.doc = (path) => {
+    const d = realDoc(path);
+    if (path.endsWith('/t2')) d.update = async () => { throw Object.assign(new Error('secret text'), { code: 'permission-denied' }); };
+    return d;
+  };
+  assert.equal(await runBackfill(options(true), x.d), 1);
+  assert.match(x.lines.join('\n'), /update failed: transactions t2 \(permission-denied\)/);
 });

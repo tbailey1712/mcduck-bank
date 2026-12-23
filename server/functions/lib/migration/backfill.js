@@ -58,38 +58,54 @@ async function classify(db, items) {
         if (got[f] === undefined) fill[f] = item.fields[f];
         else if (canonical(got[f]) !== canonical(item.fields[f])) return { ...item, status: 'conflict' };
       }
-      return Object.keys(fill).length === 0 ? { ...item, status: 'already' } : { ...item, status: 'to fill', fill };
+      // The data and update time are kept so the write can refuse a document that changed since,
+      // and the read-back can prove every other field is untouched.
+      return Object.keys(fill).length === 0 ? { ...item, status: 'already' } : {
+        ...item, status: 'to fill', fill, before: got, updateTime: snap.updateTime,
+      };
     }),
   };
 }
 
-// update() fails on a missing document, so nothing can be created here.
+// update() fails on a missing document, so nothing can be created here, and the update time
+// precondition fails it if the document changed after it was read. Failures name the
+// document and the error code only.
 async function applyFills(db, items) {
   let filled = 0;
-  let failed = 0;
+  const failures = [];
   const byKind = { transactions: 0, accounts: 0 };
   for (const item of items) {
     if (item.status !== 'to fill') continue;
     try {
       // eslint-disable-next-line no-await-in-loop
-      await db.doc(item.path).update(item.fill);
+      await db.doc(item.path).update(item.fill, item.updateTime ? { lastUpdateTime: item.updateTime } : undefined);
       filled += 1;
       byKind[item.kind] += 1;
     } catch (err) {
-      failed += 1;
+      failures.push({ id: item.id, kind: item.kind, code: String((err && err.code) || (err && err.name) || 'error') });
     }
   }
-  return { filled, failed, byKind };
+  return {
+    filled, failed: failures.length, failures, byKind,
+  };
 }
 
-// Paths of filled documents that do not now hold the planned values.
+// Differences between the filled documents and what was planned, as { id, field } (names
+// only): a planned field that does not match, or any other field that is not as it was read.
 async function verifyFills(db, items) {
   const done = items.filter((i) => i.status === 'to fill');
   const snaps = await readAll(db, done);
   const bad = [];
   done.forEach((item, i) => {
     const got = snaps[i].exists ? snaps[i].data() : {};
-    if (Object.keys(item.fields).some((f) => canonical(got[f]) !== canonical(item.fields[f]))) bad.push(item.path);
+    const before = item.before || {};
+    for (const f of Object.keys(item.fields)) {
+      if (canonical(got[f]) !== canonical(item.fields[f])) bad.push({ id: item.id, field: f });
+    }
+    for (const f of new Set([...Object.keys(before), ...Object.keys(got)])) {
+      if (FIELDS.includes(f)) continue;
+      if (canonical(got[f]) !== canonical(before[f])) bad.push({ id: item.id, field: f });
+    }
   });
   return bad;
 }
@@ -115,30 +131,42 @@ async function runBackfill(options, deps) {
 
   const target = deps.openTarget();
   const { items } = await classify(target.db, plan.items);
-  let result = { filled: 0, failed: 0, byKind: { transactions: 0, accounts: 0 } };
-  if (options.write) result = await applyFills(target.db, items);
+  const conflicts = items.filter((i) => i.status === 'conflict').length;
   const count = (kind, status) => items.filter((i) => i.kind === kind && i.status === status).length;
-  for (const kind of KINDS) {
-    const filled = options.write ? result.byKind[kind] : 0;
-    log(`${kind}: to fill ${count(kind, 'to fill')}, filled ${filled}, already ${count(kind, 'already')}, missing ${count(kind, 'missing')}, conflict ${count(kind, 'conflict')}`);
-  }
-  for (const status of ['missing', 'conflict']) {
+  const summary = (filledBy) => {
     for (const kind of KINDS) {
-      const ids = items.filter((i) => i.kind === kind && i.status === status).map((i) => safe(i.id));
-      if (ids.length) log(`${status}: ${kind} ${ids.join(', ')}`);
+      log(`${kind}: to fill ${count(kind, 'to fill')}, filled ${filledBy ? filledBy[kind] : 0}, already ${count(kind, 'already')}, missing ${count(kind, 'missing')}, conflict ${count(kind, 'conflict')}`);
     }
-  }
-  if (!options.write) { log('Dry run: nothing was written.'); return 0; }
+    for (const status of ['missing', 'conflict']) {
+      for (const kind of KINDS) {
+        const ids = items.filter((i) => i.kind === kind && i.status === status).map((i) => safe(i.id));
+        if (ids.length) log(`${status}: ${kind} ${ids.join(', ')}`);
+      }
+    }
+  };
+  const verdict = () => {
+    if (conflicts > 0) log(`${conflicts} document(s) hold a different value and were left alone: the backfill is incomplete.`);
+    return conflicts > 0 ? 1 : 0;
+  };
+  if (!options.write) { summary(null); log('Dry run: nothing was written.'); return verdict(); }
 
-  if (result.failed > 0) log(`${result.failed} update(s) failed.`);
-  const bad = await verifyFills(target.db, items);
-  if (bad.length > 0 || result.failed > 0) {
-    for (const p of bad) log(`did not match the plan: ${p}`);
-    log('Read back: the filled documents did not match the plan.');
+  // From here a failure may follow a partial write: it is never "could not run".
+  try {
+    const result = await applyFills(target.db, items);
+    summary(result.byKind);
+    for (const f of result.failures) log(`update failed: ${f.kind} ${safe(f.id)} (${f.code})`);
+    const bad = await verifyFills(target.db, items);
+    for (const b of bad) log(`read-back differs: ${safe(b.id)} field ${b.field}`);
+    if (bad.length > 0 || result.failed > 0) {
+      log('Read back: the filled documents did not match the plan.');
+      return 1;
+    }
+    log(`Read back: ${result.filled} filled document(s) match the plan and no other field changed.`);
+  } catch (err) {
+    log(`FAILED (unexpected ${String((err && err.code) || (err && err.name) || 'error')}): some documents may already be filled; run the dry run again to see what is left.`);
     return 1;
   }
-  log(`Read back: ${result.filled} filled document(s) match the plan.`);
-  return 0;
+  return verdict();
 }
 
 module.exports = {

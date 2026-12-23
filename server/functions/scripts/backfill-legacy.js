@@ -16,8 +16,10 @@
 // Credentials are Application Default Credentials. Listing sign-ins may need
 // GOOGLE_CLOUD_QUOTA_PROJECT set to the source project.
 //
-// The console shows counts and document ids only. Exit code: 0 done, 1 blockers or a failed
-// write or read-back, 2 usage error or could not run.
+// The console shows counts and document ids only. Exit code, as in migrate.js: 0 done, 1 ran
+// but not clean (blockers, any document holding a different value, a failed write or
+// read-back, in a dry run as well), 2 usage error or could not run. Documents that are not
+// in conflict are still filled and verified before a conflict makes the exit code 1.
 
 const { runBackfill } = require('../lib/migration/backfill');
 
