@@ -60,9 +60,9 @@ final class RequestsModelTests: XCTestCase {
         m.start()
         XCTAssertEqual(m.items, .loading)
         reads.pendingRequestsListeners.push(.loaded([request("new", at: 200), request("old", at: 100)]))
-        XCTAssertEqual(m.items, .loading, "accounts are still missing")
+        XCTAssertEqual(m.items, .loading, "two listeners are still missing")
         reads.accountsListeners.push(.loaded([account()]))
-        XCTAssertEqual(ids(m), ["old", "new"], "requests and accounts are enough; rates are not waited for")
+        XCTAssertEqual(m.items, .loading)
         reads.pendingRateChangesListeners.push(.loaded([rate("rc-1", at: 500)]))
         XCTAssertEqual(ids(m), ["rc-1", "old", "new"], "rate changes on top, then requests oldest first")
         XCTAssertEqual(m.badgeCount, 3)
@@ -89,102 +89,36 @@ final class RequestsModelTests: XCTestCase {
         XCTAssertEqual(calls.calls.count, 1)
     }
 
-    func test_requestsOrAccountsFailing_showsError() {
-        for failing in 0..<2 {
+    func test_eitherListenerFailing_showsError() {
+        for failing in 0..<3 {
             let (m, reads, _) = make()
             m.start()
-            // The others deliver first, then one fails: the list is an error, never the good halves.
+            // The other two deliver first, then one fails: the list is an error, never the two good halves.
             if failing != 0 { reads.pendingRequestsListeners.push(.loaded([request()])) }
             if failing != 1 { reads.accountsListeners.push(.loaded([account()])) }
-            reads.pendingRateChangesListeners.push(.loaded([rate()]))
-            if failing == 0 { reads.pendingRequestsListeners.push(.failed(.offline)) } else { reads.accountsListeners.push(.failed(.offline)) }
+            if failing != 2 { reads.pendingRateChangesListeners.push(.loaded([rate()])) }
+            switch failing {
+            case 0: reads.pendingRequestsListeners.push(.failed(.offline))
+            case 1: reads.accountsListeners.push(.failed(.offline))
+            default: reads.pendingRateChangesListeners.push(.failed(.offline))
+            }
             XCTAssertEqual(m.items, .failed(.offline), "listener \(failing)")
             XCTAssertEqual(m.badgeCount, 0)
         }
     }
 
-    func test_requestsFailing_beforeTheOthersDeliver_isAlreadyAnError() {
-        let (m, reads, _) = make()
-        m.start()
-        reads.pendingRequestsListeners.push(.failed(.offline))
-        XCTAssertEqual(m.items, .failed(.offline))
-    }
-
-    // MARK: the rate-change list is not fatal
-
-    func test_ratesStillLoading_requestsShowAtOnce_noNotice() {
-        let (m, reads, _) = make()
-        m.start()
-        reads.pendingRequestsListeners.push(.loaded([request()]))
-        XCTAssertEqual(m.items, .loading, "accounts missing")
-        reads.accountsListeners.push(.loaded([account()]))
-        XCTAssertEqual(ids(m), ["req-1"])
-        XCTAssertNil(m.ratesNotice, "still loading is not a failure")
-        XCTAssertEqual(m.badgeCount, 1)
-    }
-
-    func test_ratesLoadedEmpty_noNotice() {
-        let (m, _, _) = loaded(requests: [request()], accounts: [account()], rates: [])
-        XCTAssertEqual(ids(m), ["req-1"])
-        XCTAssertNil(m.ratesNotice)
-    }
-
-    func test_ratesLoadedWithOne_listedFirst() {
-        let (m, _, _) = loaded(requests: [request()], accounts: [account()], rates: [rate("rc-1")])
-        XCTAssertEqual(ids(m), ["rc-1", "req-1"])
-        XCTAssertNil(m.ratesNotice)
-    }
-
-    func test_ratesFailed_requestsStayWithNotice() {
+    func test_failingListener_beforeTheOthersDeliver_isAlreadyAnError() {
         let (m, reads, _) = make()
         m.start()
         reads.pendingRateChangesListeners.push(.failed(.offline))
-        XCTAssertEqual(m.items, .loading)
-        reads.pendingRequestsListeners.push(.loaded([request()]))
-        reads.accountsListeners.push(.loaded([account()]))
-        XCTAssertEqual(ids(m), ["req-1"])
-        XCTAssertEqual(m.ratesNotice, "Rate proposals could not be loaded.")
-        XCTAssertEqual(RequestsModel.ratesNoticeText, "Rate proposals could not be loaded.")
-        XCTAssertEqual(m.badgeCount, 1)
-    }
-
-    func test_ratesFailedAfterLoading_dropsProposalAndShowsNotice() {
-        let (m, reads, _) = loaded(requests: [request()], accounts: [account()], rates: [rate("rc-1")])
-        reads.pendingRateChangesListeners.push(.failed(.offline))
-        XCTAssertEqual(ids(m), ["req-1"])
-        XCTAssertEqual(m.ratesNotice, RequestsModel.ratesNoticeText)
-    }
-
-    func test_ratesRecover_noticeGoesAndProposalAppears() {
-        let (m, reads, _) = loaded(requests: [request()], accounts: [account()])
-        reads.pendingRateChangesListeners.push(.failed(.offline))
-        XCTAssertNotNil(m.ratesNotice)
-        reads.pendingRateChangesListeners.push(.loaded([rate("rc-1")]))
-        XCTAssertNil(m.ratesNotice)
-        XCTAssertEqual(ids(m), ["rc-1", "req-1"])
-    }
-
-    func test_requestsFailed_failsEvenWhenRatesLoaded() {
-        let (m, reads, _) = loaded(requests: [request()], accounts: [account()], rates: [rate("rc-1")])
-        reads.pendingRequestsListeners.push(.failed(.offline))
-        XCTAssertEqual(m.items, .failed(.offline))
-        XCTAssertNil(m.ratesNotice, "no notice on a failed screen")
-    }
-
-    func test_ratesFailedAndRequestsFailed_screenFails() {
-        let (m, reads, _) = make()
-        m.start()
-        reads.pendingRateChangesListeners.push(.failed(.offline))
-        reads.pendingRequestsListeners.push(.failed(.offline))
         XCTAssertEqual(m.items, .failed(.offline))
     }
 
     func test_retryRestartsAllThreeListeners() {
         let (m, reads, _) = loaded(requests: [request()], accounts: [account()])
         reads.pendingRateChangesListeners.push(.failed(.offline))
-        XCTAssertNotNil(m.ratesNotice)
+        XCTAssertEqual(m.items, .failed(.offline))
         m.retry()
-        XCTAssertNil(m.ratesNotice)
         XCTAssertEqual(m.items, .loading)
         XCTAssertEqual(reads.pendingRequestsListeners.startedCount, 2)
         XCTAssertEqual(reads.accountsListeners.startedCount, 2)
