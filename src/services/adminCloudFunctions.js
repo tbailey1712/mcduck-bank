@@ -126,25 +126,118 @@ class AdminCloudFunctions {
   }
 
   /**
+   * Send a Telegram notification
+   * Requires admin authentication
+   * @param {string} message - Message content to send
+   * @param {string} type - Notification type (e.g., 'test', 'admin_test', 'withdrawal_request')
+   * @returns {Promise<Object>} Results of Telegram notification
+   */
+  async sendTelegram(message, type) {
+    try {
+      console.log('🔐 Calling secure sendTelegram Cloud Function...', { type });
+
+      // Lazy initialization: create callable function when needed
+      if (!this.sendTelegramFunction) {
+        this.sendTelegramFunction = httpsCallable(functions, 'sendTelegramNotification');
+      }
+
+      const result = await this.sendTelegramFunction({ message, type });
+
+      console.log('✅ Telegram notification sent:', result.data);
+      return result.data;
+    } catch (error) {
+      console.error('❌ Error calling sendTelegram:', error);
+
+      // Handle Firebase Functions errors
+      if (error.code === 'unauthenticated') {
+        throw new Error('You must be logged in to perform this action.');
+      } else if (error.code === 'permission-denied') {
+        throw new Error('You do not have permission to send Telegram notifications. Admin access required.');
+      } else {
+        throw new Error(`Telegram notification failed: ${error.message}`);
+      }
+    }
+  }
+
+  /**
    * One-time setup to grant admin privileges to current user
    * @returns {Promise<Object>} Results of admin setup
    */
   async setupAdmin() {
     try {
       console.log('🔐 Calling setupAdmin Cloud Function...');
-      
+
       // Lazy initialization: create callable function when needed
       if (!this.setupAdminFunction) {
         this.setupAdminFunction = httpsCallable(functions, 'setupAdmin');
       }
-      
+
       const result = await this.setupAdminFunction({});
-      
+
       console.log('✅ Admin setup completed:', result.data);
       return result.data;
     } catch (error) {
       console.error('❌ Error calling setupAdmin:', error);
       throw new Error(`Admin setup failed: ${error.message}`);
+    }
+  }
+
+  /**
+   * Create a new user account via Cloud Function
+   * Server-side: checks allowNewUsers config, sets safe defaults
+   * @returns {Promise<Object>} Created account data
+   */
+  async createAccount() {
+    try {
+      console.log('🔐 Calling createAccount Cloud Function...');
+      if (!this.createAccountFunction) {
+        this.createAccountFunction = httpsCallable(functions, 'createAccount');
+      }
+      const result = await this.createAccountFunction({});
+      console.log('✅ Account creation completed:', result.data);
+      return result.data;
+    } catch (error) {
+      console.error('❌ Error calling createAccount:', error);
+      throw new Error(`Account creation failed: ${error.message}`);
+    }
+  }
+
+  /**
+   * Update session info via Cloud Function (server writes lastLogin, lastIp, etc.)
+   * @param {string} sessionToken - Client session token
+   * @returns {Promise<Object>} Success status
+   */
+  async updateSessionInfo(sessionToken) {
+    try {
+      if (!this.updateSessionInfoFunction) {
+        this.updateSessionInfoFunction = httpsCallable(functions, 'updateSessionInfo');
+      }
+      const result = await this.updateSessionInfoFunction({ sessionToken });
+      return result.data;
+    } catch (error) {
+      console.warn('⚠️ Session info update failed (non-critical):', error.message);
+      // Non-critical: don't throw, just log
+      return { success: false };
+    }
+  }
+
+  /**
+   * Merge account when UID changes via Cloud Function
+   * Server-side: updates account fields and migrates transactions
+   * @returns {Promise<Object>} Merge results
+   */
+  async mergeAccount() {
+    try {
+      console.log('🔐 Calling mergeAccount Cloud Function...');
+      if (!this.mergeAccountFunction) {
+        this.mergeAccountFunction = httpsCallable(functions, 'mergeAccount');
+      }
+      const result = await this.mergeAccountFunction({});
+      console.log('✅ Account merge completed:', result.data);
+      return result.data;
+    } catch (error) {
+      console.error('❌ Error calling mergeAccount:', error);
+      throw new Error(`Account merge failed: ${error.message}`);
     }
   }
 

@@ -1,0 +1,79 @@
+import SwiftUI
+import BankCore
+import FirebaseCore
+import FirebaseAuth
+import FirebaseFirestore
+import FirebaseFunctions
+import GoogleSignIn
+
+@main
+struct McDuckBankApp: App {
+    #if canImport(UIKit)
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #elseif canImport(AppKit)
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #endif
+    @State private var session: Session
+    private let auth: FirebaseAuthClient
+    private let calls: FirebaseBankCalls
+
+    init() {
+        AppReporting.startIfConfigured()
+        Self.configureFirebase(for: AppEnvironment.current)
+        PushBridge.shared.startMessaging()
+        let auth = FirebaseAuthClient(reporter: AppReporting.shared)
+        let calls = FirebaseBankCalls(reporter: AppReporting.shared)
+        self.auth = auth
+        self.calls = calls
+        _session = State(initialValue: Session(auth: auth, calls: calls, reporter: AppReporting.shared))
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView(session: session, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
+                // Google sign-in returns through the app's reversed-client-id URL scheme.
+                .onOpenURL { url in _ = GIDSignIn.sharedInstance.handle(url) }
+                #if os(macOS)
+                .frame(minWidth: 900, minHeight: 600)
+                #if DEBUG
+                .onAppear { DebugSnapshot.scheduleIfAsked() }
+                #endif
+                #endif
+        }
+        #if os(macOS)
+        .defaultSize(width: 1100, height: 720)
+        .commands { SessionCommands() }
+        #endif
+    }
+
+    static func configureFirebase(for environment: AppEnvironment) {
+        switch environment {
+        case .emulator:
+            #if DEBUG
+            let options = FirebaseOptions(googleAppID: "1:000000000000:ios:0000000000000000", gcmSenderID: "000000000000")
+            options.projectID = "demo-mcduck"
+            // Non-secret placeholder for the emulator project demo-mcduck. Firebase only checks the
+            // shape (39 characters, "AIza" prefix); the emulators accept any key.
+            options.apiKey = "AIza" + "FAKE-EMULATOR-KEY-DEMO-MCDUCK-00000"
+            FirebaseApp.configure(options: options)
+
+            Auth.auth().useEmulator(withHost: "127.0.0.1", port: 9099)
+            let settings = Firestore.firestore().settings
+            settings.host = "127.0.0.1:8181"
+            settings.isSSLEnabled = false
+            settings.cacheSettings = MemoryCacheSettings()
+            Firestore.firestore().settings = settings
+            Functions.functions(region: "us-central1").useEmulator(withHost: "127.0.0.1", port: 5001)
+            #else
+            fatalError("The emulator environment exists only in Debug builds.")
+            #endif
+        case .stage, .production:
+            let name = environment.plistName ?? "GoogleService-Info"
+            guard let path = Bundle.main.path(forResource: name, ofType: "plist"),
+                  let options = FirebaseOptions(contentsOfFile: path) else {
+                fatalError("Missing \(name).plist in the app bundle. Put it in ios/App/ (git-ignored) and run ios/scripts/generate.sh.")
+            }
+            FirebaseApp.configure(options: options)
+        }
+    }
+}

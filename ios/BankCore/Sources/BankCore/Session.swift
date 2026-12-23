@@ -1,0 +1,235 @@
+import Foundation
+import Observation
+
+/// Who is signed in, once the token carries a bank id and a known role.
+/// Only `Session` creates one; the initializer is internal to the package.
+public struct Identity: Equatable, Sendable {
+    public let uid: String
+    public let bankId: String
+    public let role: Role
+    public let displayName: String
+    public let email: String
+
+    init(uid: String, bankId: String, role: Role, displayName: String, email: String) {
+        self.uid = uid
+        self.bankId = bankId
+        self.role = role
+        self.displayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? email : displayName
+        self.email = email
+    }
+}
+
+#if DEBUG
+extension Identity {
+    /// For SwiftUI previews and test doubles only: a real identity comes from `Session`.
+    public static func preview(uid: String, bankId: String = "bank-1", role: Role, displayName: String, email: String) -> Identity {
+        Identity(uid: uid, bankId: bankId, role: role, displayName: displayName, email: email)
+    }
+}
+#endif
+
+/// Thrown by an `AuthClient` when the person closes the Google sheet without choosing an account.
+public struct SignInCancelled: Error, Equatable, Sendable { public init() {} }
+
+public protocol AuthClient: Sendable {
+    var currentUid: String? { get }
+    func signInWithGoogle() async throws
+    /// Forces a token refresh and returns the claims and profile it now carries.
+    func refreshClaims() async throws -> (bankId: String?, role: String?, displayName: String, email: String)
+    func signOut() throws
+}
+
+@MainActor
+@Observable
+public final class Session {
+    public enum State: Equatable {
+        case signedOut, working, registrationClosed, failed(BankError), signedIn(Identity)
+    }
+
+    public private(set) var state: State = .signedOut
+
+    @ObservationIgnored private let auth: AuthClient
+    @ObservationIgnored private let calls: BankCalling
+    @ObservationIgnored private let cleanupLimit: Duration
+    @ObservationIgnored private let failures: FailureReporter
+    /// Bumped by every sign-in and every sign-out. An operation that finds it changed after an `await` is stale and drops its result.
+    @ObservationIgnored private var epoch = 0
+    @ObservationIgnored private var signingOut = false
+    /// Set when `auth.signOut()` failed: `start()` retries it before anything else.
+    @ObservationIgnored private var signOutPending = false
+
+    public init(auth: AuthClient, calls: BankCalling, cleanupLimit: Duration = .seconds(5), reporter: ErrorReporting = NoOpReporter()) {
+        self.failures = FailureReporter(screen: "session", reporter: reporter)
+        self.auth = auth
+        self.calls = calls
+        self.cleanupLimit = cleanupLimit
+    }
+
+    /// On launch: if a user exists, run the same steps as after sign-in.
+    public func start() async {
+        switch state {
+        case .signedOut, .failed: break
+        default: return
+        }
+        if signOutPending {
+            state = .working
+            finishSignOut(clean: performAuthSignOut())
+            return
+        }
+        guard auth.currentUid != nil else { return }
+        epoch += 1
+        await establish(epoch)
+    }
+
+    public func signIn() async {
+        guard state != .working else { return }
+        state = .working
+        epoch += 1
+        let e = epoch
+        do {
+            try await auth.signInWithGoogle()
+        } catch is SignInCancelled {
+            if e == epoch { state = .signedOut }
+            return
+        } catch {
+            failures.failed(error, action: "signIn")
+            if e == epoch { state = .failed(Self.bankError(error)) }
+            return
+        }
+        guard e == epoch else {
+            // Signed out while the Google sheet was open: the late user must not stay signed in to Firebase.
+            // (If a sign-out is still running it signs out last; if a newer sign-in owns the session, leave it.)
+            if !signingOut, state == .signedOut, auth.currentUid != nil { finishSignOut(clean: performAuthSignOut()) }
+            return
+        }
+        signOutPending = false
+        await establish(e)
+    }
+
+    /// On return to foreground: refresh the token and update the identity. Does nothing unless signed in.
+    public func refreshRole() async {
+        guard case .signedIn(let current) = state else { return }
+        let e = epoch
+        let claims: (bankId: String?, role: String?, displayName: String, email: String)
+        do { claims = try await auth.refreshClaims() } catch { return }  // a network blip keeps the identity
+        guard e == epoch, auth.currentUid == current.uid else { return }
+        switch Self.identity(uid: current.uid, claims: claims) {
+        case .success(let id): state = .signedIn(id)
+        case .failure(let err): noteIdentityFailure(err); state = .failed(err)
+        }
+    }
+
+    /// Runs `before` (device cleanup) for at most the time limit, then always signs out.
+    /// `before` should honour cancellation and must not write after it is cancelled: a cleanup that
+    /// outlives the limit is abandoned, not stopped, and a cleanup that blocks the main actor cannot be bounded.
+    public func signOut(before: @escaping () async -> Void) async {
+        guard !signingOut else { return }
+        signingOut = true
+        defer { signingOut = false }
+        epoch += 1
+        state = .working
+        await runLimited(before)
+        finishSignOut(clean: performAuthSignOut())
+    }
+
+    // MARK: - Private
+
+    private func performAuthSignOut() -> Bool {
+        for _ in 0..<2 {
+            try? auth.signOut()
+            if auth.currentUid == nil { return true }
+        }
+        return false
+    }
+
+    private func finishSignOut(clean: Bool) {
+        signOutPending = !clean
+        if !clean { failures.failed(BankError.retryable(code: "sign-out-failed", message: ""), action: "signOut") }
+        state = clean ? .signedOut
+            : .failed(.retryable(code: "sign-out-failed", message: "Sign-out did not complete. Try again."))
+    }
+
+    private func establish(_ e: Int) async {
+        state = .working
+        guard let uid = auth.currentUid else { state = .signedOut; return }
+        do {
+            _ = try await calls.createAccount()
+        } catch let err as BankError where err == .registrationClosed {
+            guard e == epoch else { return }
+            finishSignOut(clean: performAuthSignOut())
+            if state == .signedOut { state = .registrationClosed }
+            return
+        } catch {
+            failures.failed(error, action: "createAccount")
+            if e == epoch { state = .failed(Self.bankError(error)) }
+            return
+        }
+        guard e == epoch else { return }
+        let claims: (bankId: String?, role: String?, displayName: String, email: String)
+        do { claims = try await auth.refreshClaims() } catch {
+            failures.failed(error, action: "refreshClaims")
+            if e == epoch { state = .failed(Self.bankError(error)) }
+            return
+        }
+        guard e == epoch else { return }
+        guard auth.currentUid == uid else { state = .signedOut; return }
+        switch Self.identity(uid: uid, claims: claims) {
+        case .success(let id): state = .signedIn(id)
+        case .failure(let err): noteIdentityFailure(err); state = .failed(err)
+        }
+    }
+
+    private static func identity(uid: String, claims: (bankId: String?, role: String?, displayName: String, email: String)) -> Result<Identity, BankError> {
+        guard let bankId = claims.bankId, !bankId.isEmpty, let roleText = claims.role else { return .failure(.notInABank) }
+        guard let role = Role(rawValue: roleText) else {
+            return .failure(.refused(Self.unrecognisedRoleMessage))
+        }
+        return .success(Identity(uid: uid, bankId: bankId, role: role, displayName: claims.displayName, email: claims.email))
+    }
+
+    static let unrecognisedRoleMessage = "This account has a role this app does not recognise."
+
+    /// A role the app does not know is a fault of the app or the server, not something the person did.
+    private func noteIdentityFailure(_ err: BankError) {
+        if err == .refused(Self.unrecognisedRoleMessage) { failures.failed(FixedFault("unrecognised-role"), action: "identity") }
+    }
+
+    private static func bankError(_ error: Error) -> BankError {
+        if let e = error as? BankError { return e }
+        return .retryable(code: "unknown", message: "Something went wrong. Try again.")
+    }
+
+    /// Waits for `work`, or for the limit, whichever is first. A hung `work` is abandoned.
+    private func runLimited(_ work: @escaping () async -> Void) async {
+        let limit = cleanupLimit
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let once = Once(cont)
+            let timer = Task {
+                try? await Task.sleep(for: limit)
+                once.resume()
+            }
+            let job = Task { @MainActor in
+                await work()
+                timer.cancel()
+                once.resume()
+            }
+            Task {
+                await timer.value
+                job.cancel()
+            }
+        }
+    }
+}
+
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<Void, Never>?
+    init(_ c: CheckedContinuation<Void, Never>) { cont = c }
+    func resume() {
+        let c = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            defer { cont = nil }
+            return cont
+        }
+        c?.resume()
+    }
+}

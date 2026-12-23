@@ -1,0 +1,86 @@
+'use strict';
+
+const { isSafe, logFailure } = require('./errors');
+const { accountRef, accountsCol, ledgerCol, requestsCol } = require('./paths');
+
+// Compares each account with its ledger rows and its pending requests. Reads
+// only: it never corrects anything.
+
+class Malformed extends Error {}
+
+// One account, read in one read-only transaction so the account, its rows and
+// its pending requests come from the same moment.
+async function checkAccount(db, bankId, uid) {
+  return db.runTransaction(async (txn) => {
+    const acctSnap = await txn.get(accountRef(db, bankId, uid));
+    const rows = await txn.get(ledgerCol(db, bankId).where('user_id', '==', uid));
+    const pending = await txn.get(requestsCol(db, bankId).where('user_id', '==', uid).where('status', '==', 'pending'));
+    const { balance_cents: balance, held_cents: held } = acctSnap.data();
+    if (!isSafe(balance) || !isSafe(held)) throw new Malformed('stored balance or hold is not a whole number of cents');
+
+    let ledgerCents = 0;
+    for (const doc of rows.docs) {
+      const r = doc.data();
+      if (!isSafe(r.amount_cents) || r.amount_cents < 1 || (r.direction !== 'credit' && r.direction !== 'debit')) {
+        throw new Malformed(`ledger row ${doc.id} is malformed`);
+      }
+      ledgerCents += r.direction === 'credit' ? r.amount_cents : -r.amount_cents;
+    }
+    let pendingCents = 0;
+    for (const doc of pending.docs) {
+      const r = doc.data();
+      if (!isSafe(r.amount_cents) || r.amount_cents < 1) throw new Malformed(`request ${doc.id} is malformed`);
+      pendingCents += r.amount_cents;
+    }
+    if (!isSafe(ledgerCents) || !isSafe(pendingCents)) throw new Malformed('sums leave the safe range');
+    return { uid, balanceCents: balance, ledgerCents, heldCents: held, pendingCents };
+  }, { readOnly: true });
+}
+
+// One bank. A malformed account counts as failed and the rest are still checked.
+// A mismatch is a finding: it is returned, and the managers are told how many
+// accounts are affected (never amounts; those are in the job log). The message
+// is returned for forEachBank to send after every bank is done.
+async function runReconcile(ctx, bankId) {
+  const { db } = ctx;
+  const uids = (await accountsCol(db, bankId).select().get()).docs.map((d) => d.id);
+  const out = {
+    checked: 0, mismatches: [], failed: [], messages: [],
+  };
+  for (const uid of uids) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const found = await checkAccount(db, bankId, uid);
+      out.checked += 1;
+      if (found.balanceCents !== found.ledgerCents || found.heldCents !== found.pendingCents) out.mismatches.push(found);
+    } catch (err) {
+      out.failed.push({ uid, code: String(err.code || 'unknown') });
+      logFailure(`Reconcile: bank ${bankId} account ${uid}`, err);
+    }
+  }
+  const n = out.mismatches.length;
+  if (n > 0) {
+    out.messages.push({
+      to: 'managers',
+      msg: {
+        title: 'Reconcile mismatch',
+        body: `${n} ${n === 1 ? 'account does' : 'accounts do'} not match the ledger.`,
+        data: { type: 'reconcile_mismatch' },
+      },
+    });
+  }
+  const f = out.failed.length;
+  if (f > 0) {
+    out.messages.push({
+      to: 'managers',
+      msg: {
+        title: 'Balance check incomplete',
+        body: `${f} ${f === 1 ? 'account' : 'accounts'} could not be checked.`,
+        data: { type: 'reconcile_failed' },
+      },
+    });
+  }
+  return out;
+}
+
+module.exports = { runReconcile };

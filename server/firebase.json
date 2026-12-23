@@ -1,0 +1,13 @@
+{
+  "functions": [{
+    "codebase": "server",
+    "source": "functions",
+    "ignore": [".secret.local", "scripts/**", ".env.demo-mcduck", "test/**", "**/*.log", "node_modules", ".git"]
+  }],
+  "firestore": { "rules": "firestore.rules", "indexes": "firestore.indexes.json" },
+  "emulators": {
+    "auth": { "port": 9099 },
+    "firestore": { "port": 8181 },
+    "functions": { "port": 5001 }
+  }
+}

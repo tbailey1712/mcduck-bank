@@ -12,6 +12,8 @@ import CustomerList from '../components/CustomerList';
 import SystemConfiguration from '../components/SystemConfiguration';
 import AdminJobs from '../components/AdminJobs';
 import TransactionForm from '../components/TransactionForm';
+import TelegramTestPanel from '../components/TelegramTestPanel';
+import AdminDebugInfo from '../components/AdminDebugInfo';
 import withdrawalTaskService from '../services/withdrawalTaskService';
 import withdrawalDepositService from '../services/withdrawalDepositService';
 import serverNotificationService from '../services/serverNotificationService';
@@ -211,11 +213,9 @@ const AdminPanel = () => {
       
       setJobResults({
         type: 'setup',
-        message: results.message,
+        message: results.message + ' Please refresh your browser for changes to take effect.',
         success: true
       });
-
-      alert('Admin privileges set! Please refresh your browser for changes to take effect.');
       
     } catch (error) {
       setJobError(adminCloudFunctions.getErrorMessage(error));
@@ -548,6 +548,10 @@ const AdminPanel = () => {
         error={jobError}
         results={jobResults}
       />
+
+      <TelegramTestPanel />
+
+      <AdminDebugInfo />
     </Container>
   );
 };

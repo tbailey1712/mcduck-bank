@@ -188,6 +188,7 @@ const SimplifiedAccountOverview = () => {
     };
   }, [isAdmin, handleTransactionEdit, handleTransactionDelete]);
 
+  // Subscribe to user data by UID (accounts are keyed by UID)
   useEffect(() => {
     if (!user) {
       setError('Not authenticated');
@@ -199,42 +200,27 @@ const SimplifiedAccountOverview = () => {
       return;
     }
 
-    // Use targetUserId from URL params
-    const fetchUserData = async () => {
-      try {
-        setLoading(true);
-        const data = await getUserData(targetUserId, user);
-        setUserData(data);
-      } catch (err) {
-        setError('Failed to load user data');
-      } finally {
-        setLoading(false);
-      }
-    };
+    setLoading(true);
 
-    fetchUserData();
-  }, [user, targetUserId]);
-
-  useEffect(() => {
-    if (!user) {
-      setError('Not authenticated');
-      return;
-    }
-
-    // Use targetUserId from URL params  
-    if (!targetUserId) {
-      setError('Invalid user ID');
-      return;
-    }
-
-    // Subscribe to user data
     const unsubscribeUserData = subscribeToUserData(targetUserId, (updatedData) => {
       if (updatedData) {
         setUserData(updatedData);
+        setLoading(false);
+      } else {
+        setError('User account not found');
+        setLoading(false);
       }
     }, user);
 
-    // Subscribe to transactions
+    return () => {
+      unsubscribeUserData?.();
+    };
+  }, [user, targetUserId]);
+
+  // Subscribe to transactions using targetUserId (UID)
+  useEffect(() => {
+    if (!user || !targetUserId) return;
+
     const unsubscribeTransactions = subscribeToTransactions(targetUserId, (updatedTransactions) => {
       if (updatedTransactions) {
         setTransactions(updatedTransactions);
@@ -243,7 +229,6 @@ const SimplifiedAccountOverview = () => {
     }, user);
 
     return () => {
-      unsubscribeUserData?.();
       unsubscribeTransactions?.();
     };
   }, [user, targetUserId]);

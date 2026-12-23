@@ -8,35 +8,39 @@ service cloud.firestore {
     }
     
     function isAdmin() {
-      return isAuthenticated() && 
-             (request.auth.token.email == 'tony.bailey@gmail.com' ||
-              get(/databases/$(database)/documents/accounts/$(request.auth.token.email)).data.administrator == true);
+      return isAuthenticated() &&
+             request.auth.token.administrator == true;
     }
     
-    function isOwner(resource) {
-      return isAuthenticated() && 
+    // No parameter — references built-in `resource` directly so Firestore's
+    // query validator can trace where() constraints for list operations
+    function isOwner() {
+      return isAuthenticated() &&
              resource.data.user_id == request.auth.uid;
     }
     
-    function isAccountOwner(resource) {
-      return isAuthenticated() && 
-             (resource.data.email == request.auth.token.email ||
-              resource.data.user_id == request.auth.uid);
+    // Account docs are keyed by UID, so doc ID == auth UID for owners
+    function isAccountOwner(accountId) {
+      return isAuthenticated() && accountId == request.auth.uid;
     }
     
-    function isAccountOwnerByEmail(documentId) {
-      return isAuthenticated() && 
-             documentId == request.auth.token.email;
-    }
-    
-    // Account collection rules
+    // Account collection rules (docs keyed by UID)
     match /accounts/{accountId} {
-      // Users can read/update their own account, admins can read all accounts
-      allow read: if isAccountOwner(resource) || isAccountOwnerByEmail(accountId) || isAdmin();
-      allow update: if (isAccountOwner(resource) || isAccountOwnerByEmail(accountId) || isAdmin()) && 
-                       request.resource.data.keys().hasAny(['displayName', 'mobile', 'preferences', 'updatedAt', 'balance', 'lastUpdated', 'lastLogin', 'lastIp', 'lastSessionToken']);
-      // Only admins can create accounts
+      // Users can read their own account, admins can read all
+      allow read: if isAccountOwner(accountId) || isAdmin();
+
+      // Users can only update safe profile fields on their own account
+      allow update: if isAccountOwner(accountId) &&
+                       request.resource.data.diff(resource.data).affectedKeys()
+                       .hasOnly(['displayName', 'mobile', 'preferences', 'updatedAt',
+                                 'notification_preferences', 'notifications', 'photoURL']);
+
+      // Admin can update any field (Cloud Functions use Admin SDK and bypass rules)
+      allow update: if isAdmin();
+
+      // Account creation only via Cloud Function (Admin SDK) or admin
       allow create: if isAdmin();
+
       // Prevent account deletion
       allow delete: if false;
     }
@@ -44,15 +48,15 @@ service cloud.firestore {
     // Transaction collection rules
     match /transactions/{transactionId} {
       // Users can read their own transactions, admins can read all
-      allow read: if isOwner(resource) || isAdmin();
-      
-      // Users can create transactions for themselves, admins can create for any user
-      allow create: if isAuthenticated() && 
-                       (request.resource.data.user_id == request.auth.uid || isAdmin());
-      
+      allow read: if isOwner() || isAdmin();
+
+      // Only admins can create transactions
+      // Users submit withdrawal_tasks which admins approve; system creates transactions via Cloud Functions
+      allow create: if isAdmin();
+
       // Only admins can update transactions (for approval/rejection)
       allow update: if isAdmin();
-      
+
       // Only admins can delete transactions
       allow delete: if isAdmin();
     }
@@ -78,14 +82,31 @@ service cloud.firestore {
     // Withdrawal tasks collection
     match /withdrawal_tasks/{taskId} {
       // Users can read their own withdrawal requests, admins can read all
-      allow read: if isOwner(resource) || isAdmin();
+      allow read: if isOwner() || isAdmin();
       
       // Users can create withdrawal requests for themselves, admins can create for any user
-      allow create: if isAuthenticated() && 
-                       (request.resource.data.user_id == request.auth.uid || isAdmin());
+      allow create: if isAdmin() || (
+        isAuthenticated()
+        && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.created_by == request.auth.uid
+        && request.resource.data.keys().hasOnly(['user_id','user_email','user_name','amount',
+             'description','status','created_at','updated_at','created_by'])
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.amount <= 1000000
+        && request.resource.data.status == 'pending'
+        && exists(/databases/$(database)/documents/accounts/$(request.auth.uid))
+      );
       
       // Users can update their own pending requests (cancel), admins can update any
-      allow update: if (isOwner(resource) && resource.data.status == 'pending') || isAdmin();
+      allow update: if isAdmin() || (
+        isOwner()
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.cancelled_by == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status','cancelled_at','cancelled_by','updated_at'])
+      );
       
       // Only admins can delete withdrawal requests
       allow delete: if isAdmin();
@@ -98,9 +119,10 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
     
-    // System configuration (admin-only access)
+    // System configuration (authenticated users can read, admin-only write)
     match /system/{configId} {
-      allow read, write: if isAdmin();
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
     }
     
     // Withdrawal requests

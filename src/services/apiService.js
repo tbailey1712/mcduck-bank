@@ -43,18 +43,15 @@ const handleSuccess = (data, operation, context = {}) => {
 };
 
 // Permission check utility
-const hasPermission = (authUser, targetUserId, userData = null) => {
+const hasPermission = (authUser, targetUserId) => {
   if (!authUser) return false;
-  
-  // User can access their own data
+
+  // User can access their own data (account docs are keyed by UID)
   if (authUser.uid === targetUserId) return true;
-  
+
   // Admin can access any data
   if (authUser.administrator || authUser.isAdmin) return true;
-  
-  // Check if target user data indicates admin access
-  if (userData?.administrator) return true;
-  
+
   return false;
 };
 
@@ -133,7 +130,7 @@ export const getUserData = async (identifier, authUser = null) => {
     }
 
     // Check permissions
-    if (authUser && !hasPermission(authUser, docId, userData)) {
+    if (authUser && !hasPermission(authUser, docId)) {
       return handleError(
         new Error('Permission denied'), 
         'getUserData', 
@@ -160,7 +157,7 @@ export const subscribeToUserData = (identifier, onData, authUser = null) => {
           const userData = docSnap.data();
           
           // Check permissions
-          if (authUser && !hasPermission(authUser, identifier, userData)) {
+          if (authUser && !hasPermission(authUser, identifier)) {
             onData(handleError(
               new Error('Permission denied'),
               'subscribeToUserData',
@@ -478,6 +475,10 @@ export const getAllTransactions = async (authUser, options = {}) => {
  */
 
 export const processTransactionSummary = (transactions) => {
+  if (!transactions || transactions.length === 0) {
+    return { deposits: 0, withdrawals: 0, serviceCharges: 0, interests: 0, balance: 0, totalTransactions: 0 };
+  }
+
   const summary = {
     deposits: 0,
     withdrawals: 0,
@@ -486,10 +487,6 @@ export const processTransactionSummary = (transactions) => {
     balance: 0,
     totalTransactions: transactions.length
   };
-
-  if (!transactions || transactions.length === 0) {
-    return summary;
-  }
 
   // Sort transactions chronologically for balance calculation
   const sortedTransactions = [...transactions].sort((a, b) => {

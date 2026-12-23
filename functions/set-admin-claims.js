@@ -1,8 +1,9 @@
-const admin = require("firebase-admin");
+const { initializeApp, getApps } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
 
 // Initialize Firebase Admin if not already done
-if (!admin.apps.length) {
-  admin.initializeApp();
+if (!getApps().length) {
+  initializeApp();
 }
 
 async function setAdminClaim() {
@@ -10,11 +11,11 @@ async function setAdminClaim() {
   
   try {
     // Get user by email
-    const userRecord = await admin.auth().getUserByEmail(userEmail);
+    const userRecord = await getAuth().getUserByEmail(userEmail);
     console.log('Found user:', userRecord.uid, userRecord.email);
     
     // Set custom claims
-    await admin.auth().setCustomUserClaims(userRecord.uid, {
+    await getAuth().setCustomUserClaims(userRecord.uid, {
       administrator: true
     });
     
