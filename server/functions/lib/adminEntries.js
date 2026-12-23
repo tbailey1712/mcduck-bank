@@ -95,6 +95,78 @@ function readRow(doc, where) {
   return r;
 }
 
+// The whole reversal inside the caller's transaction: reads, refusals, the posting
+// and the request's reversed_by_transfer_id. `key` is the operation key and becomes the
+// reversal's transfer id; `where` names the operation for the server log. `notFound` is
+// thrown instead of the generic refusal when no row has `transferId`; `markRequest: false`
+// leaves the request document to the caller. The caller sends the pushes after its
+// operation commits.
+async function reverseTransferInTxn(txn, ctx, {
+  bankId, actorUid, key, transferId, reason, where, notFound = null, markRequest = true,
+}) {
+  const { db } = ctx;
+  const found = await txn.get(ledgerCol(db, bankId).where('transfer_id', '==', transferId));
+  if (found.empty) throw notFound || new HttpsError('not-found', 'Entry not found.');
+  const docs = found.docs.slice().sort((a, b) => (a.id < b.id ? -1 : 1));
+  const rows = docs.map((doc) => ({ id: doc.id, ...readRow(doc, where) }));
+  if (new Set(rows.map((r) => r.user_id)).size !== rows.length) {
+    throw new HttpsError('failed-precondition', 'This transfer has two entries on the same account and cannot be reversed here.');
+  }
+
+  // Reads first: the request the rows came from, the house, and the account names.
+  const requestId = rows.map((r) => r.request_id).find((id) => typeof id === 'string' && id !== '');
+  const reqRef = requestId ? requestsCol(db, bankId).doc(requestId) : null;
+  const acctRefs = rows.map((r) => accountRef(db, bankId, r.user_id));
+  const [settingsSnap, ...rest] = await txn.getAll(settingsRef(db, bankId), ...acctRefs, ...(reqRef ? [reqRef] : []));
+  const acctSnaps = rest.slice(0, rows.length);
+  const reqSnap = reqRef ? rest[rows.length] : null;
+  const houseUid = settingsSnap.exists ? settingsSnap.data().house_account_uid : undefined;
+  if (requestId && !reqSnap.exists) {
+    console.error(`Reversal: bank ${bankId} request ${requestId} named by transfer ${transferId} is missing; reversing anyway`);
+  }
+  // The house counter-leg goes last, so the audit entry's target is the member.
+  const ordered = rows.length > 1
+    ? [...rows.filter((r) => r.user_id !== houseUid), ...rows.filter((r) => r.user_id === houseUid)]
+    : rows;
+  const names = new Map(acctSnaps.map((s, i) => [rows[i].user_id, s.exists && typeof s.data().displayName === 'string' ? s.data().displayName : '']));
+
+  const posted = await postTransfer(txn, db, {
+    bankId,
+    transferId: key,
+    legs: ordered.map((r) => ({
+      uid: r.user_id,
+      type: 'reversal',
+      direction: r.direction === 'credit' ? 'debit' : 'credit',
+      amountCents: r.amount_cents,
+      description: reason,
+      reversesRowId: r.id,
+    })),
+    actorUid,
+    now: ctx.now(),
+    reverses: transferId,
+    requestId: requestId || null,
+    skipFundsCheck: true,
+    auditAction: 'transaction.reverse',
+  });
+  if (markRequest && reqSnap && reqSnap.exists) {
+    txn.update(reqRef, { reversed_by_transfer_id: posted.transferId, updated_at: Timestamp.fromDate(ctx.now()) });
+  }
+  return {
+    transferId: posted.transferId,
+    negativeUids: posted.negativeUids,
+    pushes: {
+      owners: posted.rows
+        .filter((r) => !(rows.length > 1 && r.uid === houseUid))
+        .map((r) => ({ uid: r.uid, amountCents: r.amountCents, balanceCents: r.balanceAfterCents })),
+      negatives: posted.negativeUids.map((uid) => ({
+        uid,
+        name: names.get(uid) || 'An account',
+        balanceCents: posted.rows.find((r) => r.uid === uid).balanceAfterCents,
+      })),
+    },
+  };
+}
+
 async function reverseTransaction(ctx, auth, data) {
   const caller = requireManager(auth);
   const key = requireKey(data);
@@ -108,63 +180,11 @@ async function reverseTransaction(ctx, auth, data) {
     input: { transfer_id: transferId, reason },
   }, async (txn) => {
     const where = `bank ${caller.bankId} reversal ${key} of ${transferId}`;
-    const found = await txn.get(ledgerCol(db, caller.bankId).where('transfer_id', '==', transferId));
-    if (found.empty) throw new HttpsError('not-found', 'Entry not found.');
-    const docs = found.docs.slice().sort((a, b) => (a.id < b.id ? -1 : 1));
-    const rows = docs.map((doc) => ({ id: doc.id, ...readRow(doc, where) }));
-    if (new Set(rows.map((r) => r.user_id)).size !== rows.length) {
-      throw new HttpsError('failed-precondition', 'This transfer has two entries on the same account and cannot be reversed here.');
-    }
-
-    // Reads first: the request the rows came from, the house, and the account names.
-    const requestId = rows.map((r) => r.request_id).find((id) => typeof id === 'string' && id !== '');
-    const reqRef = requestId ? requestsCol(db, caller.bankId).doc(requestId) : null;
-    const acctRefs = rows.map((r) => accountRef(db, caller.bankId, r.user_id));
-    const [settingsSnap, ...rest] = await txn.getAll(settingsRef(db, caller.bankId), ...acctRefs, ...(reqRef ? [reqRef] : []));
-    const acctSnaps = rest.slice(0, rows.length);
-    const reqSnap = reqRef ? rest[rows.length] : null;
-    const houseUid = settingsSnap.exists ? settingsSnap.data().house_account_uid : undefined;
-    if (requestId && !reqSnap.exists) {
-      console.error(`Reversal: bank ${caller.bankId} request ${requestId} named by transfer ${transferId} is missing; reversing anyway`);
-    }
-    // The house counter-leg goes last, so the audit entry's target is the member.
-    const ordered = rows.length > 1
-      ? [...rows.filter((r) => r.user_id !== houseUid), ...rows.filter((r) => r.user_id === houseUid)]
-      : rows;
-    const names = new Map(acctSnaps.map((s, i) => [rows[i].user_id, s.exists && typeof s.data().displayName === 'string' ? s.data().displayName : '']));
-
-    const posted = await postTransfer(txn, db, {
-      bankId: caller.bankId,
-      transferId: key,
-      legs: ordered.map((r) => ({
-        uid: r.user_id,
-        type: 'reversal',
-        direction: r.direction === 'credit' ? 'debit' : 'credit',
-        amountCents: r.amount_cents,
-        description: reason,
-        reversesRowId: r.id,
-      })),
-      actorUid: caller.uid,
-      now: ctx.now(),
-      reverses: transferId,
-      requestId: requestId || null,
-      skipFundsCheck: true,
-      auditAction: 'transaction.reverse',
+    const done = await reverseTransferInTxn(txn, ctx, {
+      bankId: caller.bankId, actorUid: caller.uid, key, transferId, reason, where,
     });
-    if (reqSnap && reqSnap.exists) {
-      txn.update(reqRef, { reversed_by_transfer_id: posted.transferId, updated_at: Timestamp.fromDate(ctx.now()) });
-    }
-    pushes = {
-      owners: posted.rows
-        .filter((r) => !(rows.length > 1 && r.uid === houseUid))
-        .map((r) => ({ uid: r.uid, amountCents: r.amountCents, balanceCents: r.balanceAfterCents })),
-      negatives: posted.negativeUids.map((uid) => ({
-        uid,
-        name: names.get(uid) || 'An account',
-        balanceCents: posted.rows.find((r) => r.uid === uid).balanceAfterCents,
-      })),
-    };
-    return { transferId: posted.transferId, negativeUids: posted.negativeUids };
+    ({ pushes } = done);
+    return { transferId: done.transferId, negativeUids: done.negativeUids };
   });
 
   if (!result.replayed && pushes) {
@@ -188,4 +208,4 @@ async function reverseTransaction(ctx, auth, data) {
   return strip(result);
 }
 
-module.exports = { adminCreateTransaction, reverseTransaction };
+module.exports = { adminCreateTransaction, reverseTransaction, reverseTransferInTxn };
