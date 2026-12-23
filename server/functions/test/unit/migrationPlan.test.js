@@ -516,16 +516,25 @@ test('created_by is used only for an old administrator', () => {
   assert.deepEqual(['t1', 't2', 't3', 't4'].map(by), ['manager-1', 'system:migration', 'system:migration', 'manager-1']);
 });
 
-test('comments dropped because they differ from the description are counted', () => {
+test('a comment that differs from the description is kept as legacy_comment', () => {
   const p = plan(source({
     transactions: [
-      row('t1', 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z', { description: 'a', comment: 'b' }),
-      row('t2', 'member-1', 'deposit', 1, '2026-03-02T07:00:00Z', { description: 'a', comment: 'a' }),
-      row('t3', 'member-1', 'deposit', 1, '2026-03-03T07:00:00Z', { description: undefined, comment: 'b' }),
+      row('t1', 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z', { description: 'Birthday', comment: ' from Sam ' }),
+      row('t2', 'member-1', 'deposit', 1, '2026-03-02T07:00:00Z', { description: 'Birthday', comment: 'Birthday' }),
+      row('t3', 'member-1', 'deposit', 1, '2026-03-03T07:00:00Z', { description: undefined, comment: 'From Pat' }),
+      row('t4', 'member-1', 'deposit', 1, '2026-03-04T07:00:00Z', { description: 'Chores', comment: undefined }),
     ],
   }));
-  assert.equal(p.report.counts.commentsDropped, 1);
-  assert.match(renderReport(p.report), /commentsDropped: 1/);
+  const t = (id) => doc(p, `banks/bank-1/transactions/${id}`).data;
+  assert.equal(t('t1').legacy_comment, ' from Sam ');
+  assert.equal(t('t1').description, 'Birthday');
+  assert.equal('legacy_comment' in t('t2'), false);
+  assert.equal(t('t3').description, 'From Pat');
+  assert.equal('legacy_comment' in t('t3'), false);
+  assert.equal(t('t4').description, 'Chores');
+  assert.equal('legacy_comment' in t('t4'), false);
+  assert.equal(p.report.counts.commentsKept, 1);
+  assert.match(renderReport(p.report), /commentsKept: 1/);
 });
 
 test('an account that ends below zero is reported', () => {

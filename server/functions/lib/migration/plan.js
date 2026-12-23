@@ -122,7 +122,7 @@ class Context {
     this.attention = [];
     this.skippedRequests = new Map(); // request id -> what the report lists
     this.dropped = {};
-    this.commentsDropped = 0;
+    this.commentsKept = 0;
   }
 
   block(message) { this.blockers.push(message); }
@@ -482,9 +482,10 @@ function planInterest(c, rows) {
 function rowData(c, r) {
   const d = r.data;
   c.profile('transactions', d);
-  if (isText(d.description) && isText(d.comment) && d.comment !== d.description) c.commentsDropped += 1;
+  const keepComment = isText(d.description) && isText(d.comment) && d.comment !== d.description;
+  if (keepComment) c.commentsKept += 1;
   const description = isText(d.description) ? d.description : (isText(d.comment) ? d.comment : '');
-  return {
+  const out = {
     user_id: r.uid,
     amount_cents: r.cents,
     direction: r.direction,
@@ -500,6 +501,8 @@ function rowData(c, r) {
     created_by: r.createdBy,
     legacy_amount: r.amount,
   };
+  if (keepComment) out.legacy_comment = d.comment;
+  return out;
 }
 
 function requestData(c, q) {
@@ -581,7 +584,7 @@ function buildReport(c, ctx) {
       signInsImported: signIns.length,
       documents: docs.length,
       roundedRows: roundedRows.length,
-      commentsDropped: c.commentsDropped,
+      commentsKept: c.commentsKept,
       needsReview: accountLines.filter((a) => a.needsReview).length,
       warnings: c.warnings.length,
       blockers: c.blockers.length,
