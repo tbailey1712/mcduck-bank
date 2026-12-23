@@ -61,12 +61,25 @@ async function revise(ctx, auth, data, mode) {
     let mustReverse = false;
     if (previous === 'approved') {
       const stored = request.reversed_by_transfer_id;
-      if (!(typeof stored === 'string' && stored !== '')) {
-        if (typeof request.transfer_id !== 'string' || request.transfer_id === '') throw missing;
+      const isSet = typeof stored === 'string' && stored !== '';
+      const hasTransfer = typeof request.transfer_id === 'string' && request.transfer_id !== '';
+      if (!hasTransfer) {
+        // No transfer to look at: only a recorded reversal lets the request go on without money moving.
+        if (!isSet) throw missing;
+      } else {
         const found = await txn.get(ledgerCol(db, bankId).where('transfer_id', '==', request.transfer_id));
-        if (found.empty) throw missing;
+        // The member's row must be this request's withdrawal: same owner, a debit of the stored amount,
+        // and, when the row names a request, this one. Migrated rows may name none.
+        const own = found.docs.map((d) => d.data()).find((r) => r.user_id === request.user_id);
+        if (!own || own.transaction_type !== 'withdrawal' || own.direction !== 'debit'
+          || own.amount_cents !== request.amount_cents
+          || (typeof own.request_id === 'string' && own.request_id !== '' && own.request_id !== requestId)) throw missing;
+        const reversedRows = found.docs.some((d) => d.data().reversed_by !== null && d.data().reversed_by !== undefined);
+        const ownReversed = own.reversed_by !== null && own.reversed_by !== undefined;
+        // A recorded reversal is believed only when the member's row is itself reversed.
+        if (isSet && !ownReversed) throw missing;
         // Rows already reversed while the request does not say so: no money moves again.
-        mustReverse = !found.docs.some((d) => d.data().reversed_by !== null && d.data().reversed_by !== undefined);
+        mustReverse = !isSet && !reversedRows;
       }
     }
 

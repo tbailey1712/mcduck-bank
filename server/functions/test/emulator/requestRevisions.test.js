@@ -99,6 +99,7 @@ test('reopen_approved_reversesAndHolds', async () => {
     reversed_transfer_id: transferId, reversal_transfer_id: res.reversalTransferId,
   });
   assert.equal((await audits('transaction.reverse')).length, 1);
+  assert.deepEqual((await runReconcile(ctx, BANK)).mismatches, []); // held equals the pending sum
 });
 
 test('reopen_thenApproveAgain_postsOneNewTransfer', async () => {
@@ -151,6 +152,7 @@ test('reopen_rejected', async () => {
   assert.equal(await rowCount(), rows);
   const r = await request(requestId);
   assert.deepEqual([r.status, r.reopened_count, 'decided_by' in r, 'reason' in r], ['pending', 1, false, false]);
+  assert.deepEqual((await runReconcile(ctx, BANK)).mismatches, []);
 });
 
 test('reopen_cancelled', async () => {
@@ -208,6 +210,47 @@ test('reopen_pending_refuses', async () => {
 test('an unknown request is not-found', async () => {
   await assert.rejects(reopen('nope'), code('not-found'));
   await assert.rejects(cancelDecided('nope'), code('not-found'));
+});
+
+// the transfer must match the request
+
+const setRequest = (id, fields) => requestsCol(db, BANK).doc(id).update(fields);
+const refusesMissing = (fn) => unchanged(() => assert.rejects(fn(), (e) => e.code === 'failed-precondition' && e.message === MISSING));
+
+test('reopen_transferAmountMismatch_refuses', async () => {
+  const { requestId } = await approved(2500);
+  await setRequest(requestId, { amount_cents: 2400 });
+  await refusesMissing(() => reopen(requestId));
+});
+
+test('cancel_transferAmountMismatch_refuses', async () => {
+  const { requestId } = await approved(2500);
+  await setRequest(requestId, { amount_cents: 2600 });
+  await refusesMissing(() => cancelDecided(requestId));
+});
+
+test('reopen_transferRequestIdMismatch_refuses', async () => {
+  const { requestId } = await approved(2500);
+  const other = await approvedId(); // 100 cents
+  const { transfer_id: otherTransfer } = await request(other);
+  await setRequest(requestId, { transfer_id: otherTransfer, amount_cents: 100 });
+  await refusesMissing(() => reopen(requestId));
+});
+
+test('reopen_rowWithoutRequestId_matchingAmount_reverses', async () => {
+  const { requestId, transferId } = await approved(2500);
+  for (const r of await rowsOf(transferId)) await ledgerCol(db, BANK).doc(r.id).update({ request_id: null });
+  const res = await reopen(requestId);
+  assert.ok(res.reversalTransferId);
+  assert.deepEqual(await balances(), [0, 10000, 2500]);
+  assert.equal((await request(requestId)).status, 'pending');
+});
+
+test('reopen_reversedFieldSetButRowsUnreversed_refuses', async () => {
+  const { requestId } = await approved(2500);
+  await setRequest(requestId, { reversed_by_transfer_id: 'made-up-reversal' });
+  await refusesMissing(() => reopen(requestId));
+  await refusesMissing(() => cancelDecided(requestId));
 });
 
 // cancel
