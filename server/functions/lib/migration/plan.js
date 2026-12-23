@@ -16,6 +16,19 @@ const SYSTEM_ACTOR = 'system:migration';
 const INTEREST_ACTOR = 'system:interest';
 const STATUSES = ['pending', 'approved', 'rejected', 'cancelled'];
 
+// Old fields kept verbatim, under their own names, in a `legacy_fields` map when present.
+// They are known, so they never appear in the report's dropped fields.
+const TRANSACTION_LEGACY_FIELDS = ['interest_rate', 'balance_at_calculation', 'migrationNote', 'migrationTimestamp', 'job_id', 'processed_by'];
+const ACCOUNT_LEGACY_FIELDS = ['emailFixNote'];
+const LEGACY_FIELDS = { accounts: ACCOUNT_LEGACY_FIELDS, transactions: TRANSACTION_LEGACY_FIELDS };
+
+// The named fields present (not undefined) on an old document, or null when there are none.
+function legacyFieldsOf(data, names) {
+  const out = {};
+  for (const name of names) if (data[name] !== undefined) out[name] = data[name];
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 // Per collection: fields carried over, fields known and deliberately dropped.
 // Any other field is dropped too, and its name is listed in the report.
 const FIELDS = {
@@ -123,6 +136,7 @@ class Context {
     this.skippedRequests = new Map(); // request id -> what the report lists
     this.dropped = {};
     this.commentsKept = 0;
+    this.legacyFieldsKept = 0;
   }
 
   block(message) { this.blockers.push(message); }
@@ -139,7 +153,7 @@ class Context {
     for (const key of Object.keys(data)) {
       if (spec.kept.includes(key)) {
         if (data[key] !== undefined) out[key] = data[key];
-      } else if (!spec.dropped.includes(key)) {
+      } else if (!spec.dropped.includes(key) && !(LEGACY_FIELDS[collection] || []).includes(key)) {
         const seen = this.dropped[collection] || (this.dropped[collection] = {});
         seen[key] = (seen[key] || 0) + 1;
       }
@@ -155,7 +169,9 @@ function planAccounts(c, accounts) {
     if (!isPlain(data)) { c.block(`account ${id} is not a document of fields`); continue; }
     const other = ['user_id', 'uid'].find((k) => data[k] !== undefined && data[k] !== id);
     if (other) { c.block(`account ${id} has a ${other} field that differs from its document ID`); continue; }
-    out.set(id, { id, profile: { ...c.profile('accounts', data), user_id: id }, administrator: data.administrator === true });
+    out.set(id, {
+      id, profile: { ...c.profile('accounts', data), user_id: id }, administrator: data.administrator === true, legacyFields: legacyFieldsOf(data, ACCOUNT_LEGACY_FIELDS),
+    });
   }
   return out;
 }
@@ -421,7 +437,9 @@ function planMigration(source, options) {
   docs.push({ path: `${base}/private/settings`, data: { house_account_uid: houseUid, manager_uids: managers } });
   for (const a of [...accounts.values()].sort((x, y) => (x.id < y.id ? -1 : 1))) {
     const t = perAccount.get(a.id);
-    docs.push({ path: `${base}/accounts/${a.id}`, data: { ...a.profile, balance_cents: t.balance, held_cents: t.held } });
+    const accountData = { ...a.profile, balance_cents: t.balance, held_cents: t.held };
+    if (a.legacyFields) { accountData.legacy_fields = a.legacyFields; c.legacyFieldsKept += 1; }
+    docs.push({ path: `${base}/accounts/${a.id}`, data: accountData });
     docs.push({ path: `users/${a.id}`, data: { bank_id: bankId, created_at: created } });
   }
   for (const q of [...requests.values()].sort(byTimeThenId)) docs.push({ path: `${base}/withdrawal_tasks/${q.id}`, data: requestData(c, q) });
@@ -502,6 +520,8 @@ function rowData(c, r) {
     legacy_amount: r.amount,
   };
   if (keepComment) out.legacy_comment = d.comment;
+  const legacy = legacyFieldsOf(d, TRANSACTION_LEGACY_FIELDS);
+  if (legacy) { out.legacy_fields = legacy; c.legacyFieldsKept += 1; }
   return out;
 }
 
@@ -585,6 +605,7 @@ function buildReport(c, ctx) {
       documents: docs.length,
       roundedRows: roundedRows.length,
       commentsKept: c.commentsKept,
+      legacyFieldsKept: c.legacyFieldsKept,
       needsReview: accountLines.filter((a) => a.needsReview).length,
       warnings: c.warnings.length,
       blockers: c.blockers.length,
@@ -592,4 +613,4 @@ function buildReport(c, ctx) {
   };
 }
 
-module.exports = { planMigration };
+module.exports = { planMigration, TRANSACTION_LEGACY_FIELDS, ACCOUNT_LEGACY_FIELDS };

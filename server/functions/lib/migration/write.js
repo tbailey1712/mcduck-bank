@@ -169,4 +169,4 @@ async function writeMigration(db, auth, plan) {
   }
 }
 
-module.exports = { writeMigration, verifyMigration, MigrationError };
+module.exports = { writeMigration, verifyMigration, MigrationError, canonical };

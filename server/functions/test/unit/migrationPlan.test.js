@@ -556,3 +556,60 @@ test('a planned document with an undefined value or too large to store is a bloc
   const big = plan(source({ auditLogs: [{ id: 'log-2', data: { text: 'x'.repeat(1000000) } }] }));
   assert.match(big.blockers.join('\n'), /log-2.*too large/);
 });
+
+const { TRANSACTION_LEGACY_FIELDS, ACCOUNT_LEGACY_FIELDS } = require('../../lib/migration/plan');
+const { canonical } = require('../../lib/migration/write');
+
+test('the legacy field names are exported once', () => {
+  assert.deepEqual(TRANSACTION_LEGACY_FIELDS, ['interest_rate', 'balance_at_calculation', 'migrationNote', 'migrationTimestamp', 'job_id', 'processed_by']);
+  assert.deepEqual(ACCOUNT_LEGACY_FIELDS, ['emailFixNote']);
+});
+
+test('named old transaction fields are carried verbatim as legacy_fields', () => {
+  const when = ts('2026-02-01T00:00:00Z');
+  const p = plan(source({
+    transactions: [
+      row('t1', 'member-1', 'interest', 1, '2026-03-01T07:00:00Z', {
+        interest_rate: 2.5, balance_at_calculation: 100.25, migrationNote: 'fixed by Robin', migrationTimestamp: when, job_id: 'job-1', processed_by: 'system', automated: true,
+      }),
+      row('t2', 'member-1', 'deposit', 1, '2026-03-02T07:00:00Z', { job_id: 'job-2', interest_rate: undefined }),
+      row('t3', 'member-1', 'deposit', 1, '2026-03-03T07:00:00Z'),
+    ],
+  }));
+  assert.deepEqual(p.blockers, []);
+  const t = (id) => doc(p, `banks/bank-1/transactions/${id}`).data;
+  assert.deepEqual(t('t1').legacy_fields, {
+    interest_rate: 2.5, balance_at_calculation: 100.25, migrationNote: 'fixed by Robin', migrationTimestamp: when, job_id: 'job-1', processed_by: 'system',
+  });
+  assert.deepEqual(t('t2').legacy_fields, { job_id: 'job-2' });
+  assert.equal('legacy_fields' in t('t3'), false);
+  assert.equal(p.report.counts.legacyFieldsKept, 2);
+  const text = renderReport(p.report);
+  assert.match(text, /legacyFieldsKept: 2/);
+  assert.doesNotMatch(text, /transactions\.(interest_rate|balance_at_calculation|migrationNote|migrationTimestamp|job_id|processed_by)/);
+});
+
+test('an old account\'s emailFixNote is carried as legacy_fields and not reported as dropped', () => {
+  const p = plan(source({
+    accounts: [account('manager-1', { administrator: true }), account('member-1', { emailFixNote: 'email corrected' }), account('member-2')],
+  }));
+  assert.deepEqual(p.blockers, []);
+  assert.deepEqual(doc(p, 'banks/bank-1/accounts/member-1').data.legacy_fields, { emailFixNote: 'email corrected' });
+  assert.equal('legacy_fields' in doc(p, 'banks/bank-1/accounts/member-2').data, false);
+  assert.equal(p.report.counts.legacyFieldsKept, 1);
+  assert.doesNotMatch(renderReport(p.report), /accounts\.emailFixNote/);
+});
+
+test('a legacy field holding a document reference blocks the plan', () => {
+  const p = plan(source({
+    transactions: [row('t1', 'member-1', 'deposit', 1, '2026-03-01T07:00:00Z', { job_id: db.doc('x/y') })],
+  }));
+  assert.match(p.blockers.join('\n'), /t1.*reference/);
+});
+
+test('canonical compares a map holding a timestamp by its value', () => {
+  const a = { x: { when: ts('2026-02-01T00:00:00Z'), n: 1 } };
+  const b = { x: { n: 1, when: ts('2026-02-01T00:00:00Z') } };
+  assert.equal(canonical(a), canonical(b));
+  assert.notEqual(canonical(a), canonical({ x: { when: ts('2026-02-01T00:00:01Z'), n: 1 } }));
+});

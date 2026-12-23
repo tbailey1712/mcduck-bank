@@ -46,6 +46,7 @@ async function seedOldBank(db) {
   });
   await tx('dep-1', 'member-1', 'deposit', 100, '2026-10-05T00:00:00Z');
   await tx('dep-2', 'member-2', 'deposit', 50.5, '2026-10-06T00:00:00Z');
+  await tx('dep-3', 'member-2', 'deposit', 1, '2026-10-07T00:00:00Z', { description: 'Birthday', comment: 'from Sam', job_id: 'job-1', migrationTimestamp: ts('2026-02-01T00:00:00Z') });
   await tx('wd-1', 'member-1', 'withdrawal', 20, '2026-11-10T16:00:00Z', { task_id: 'req-1', approved_by: 'manager-1' });
   await tx('hd-1', 'manager-1', 'deposit', 20, '2026-11-10T16:00:01Z', { linked_withdrawal_id: 'wd-1', created_by: 'withdrawal_deposit_service' });
   await tx('hw-1', 'manager-1', 'withdrawal', 5, '2026-11-11T16:00:00Z');
@@ -139,7 +140,7 @@ function readOnly(root) {
 test('readSource only reads, and finds everything', async () => {
   const before0 = await dump(src);
   const read = await readSource(readOnly(src), readOnly(auth));
-  assert.deepEqual([read.accounts.length, read.transactions.length, read.requests.length, read.auditLogs.length], [3, 9, 2, 1]);
+  assert.deepEqual([read.accounts.length, read.transactions.length, read.requests.length, read.auditLogs.length], [3, 10, 2, 1]);
   assert.equal(read.config.data.interest_rate, 2);
   assert.deepEqual(await dump(src), before0);
   // The wrapper really does refuse writes.
@@ -171,6 +172,10 @@ test('a write produces the planned documents, and reconcile finds no mismatch', 
   const res = await runReconcile({ db: dst }, BANK);
   assert.deepEqual([res.checked, res.mismatches, res.failed], [3, [], []]);
   assert.equal(await bal('member-1'), 8146); // 100 - 20 + 1.4583 rounded
+  const kept = (await dst.doc(`banks/${BANK}/transactions/dep-3`).get()).data();
+  assert.equal(kept.description, 'Birthday');
+  assert.equal(kept.legacy_comment, 'from Sam');
+  assert.deepEqual(kept.legacy_fields, { job_id: 'job-1', migrationTimestamp: ts('2026-02-01T00:00:00Z') });
   const settings = (await dst.doc(`banks/${BANK}/private/settings`).get()).data();
   assert.deepEqual(settings, { house_account_uid: 'manager-1', manager_uids: ['manager-1'] });
   assert.equal((await dst.doc(`banks/${BANK}/accounts/member-2`).get()).data().held_cents, 1000);
