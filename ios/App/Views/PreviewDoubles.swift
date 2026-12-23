@@ -88,10 +88,10 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
         case .empty: return LedgerPage(rows: [], next: nil)
         case .history:
             func entry(_ id: String, _ type: EntryType, _ cents: Int, _ dir: Direction, _ text: String, _ date: String, after: Int,
-                       reverses: String? = nil, reversedBy: String? = nil) -> LedgerRow {
+                       reverses: String? = nil, reversedBy: String? = nil, original: String? = nil) -> LedgerRow {
                 LedgerRow(id: id, userId: "member-1", amount: Cents(value: cents), direction: dir, type: type, rawType: type.rawValue,
                           description: text, timestamp: Date(), businessDate: date, transferId: "t-\(id)", balanceAfter: Cents(value: after),
-                          requestId: nil, reverses: reverses, reversedBy: reversedBy)
+                          requestId: nil, reverses: reverses, reversedBy: reversedBy, legacyComment: original)
             }
             if after != nil {
                 return LedgerPage(rows: [entry("e6", .deposit, 1_000, .credit, "Birthday money", "2026-10-02", after: 96_000),
@@ -99,7 +99,8 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
             }
             return LedgerPage(rows: [
                 entry("e1", .interest, 146, .credit, "Interest", "2026-12-01", after: 100_000),
-                entry("e2", .deposit, 2_500, .credit, "Weekly allowance", "2026-11-28", after: 99_854),
+                entry("e2", .deposit, 2_500, .credit, "Weekly allowance", "2026-11-28", after: 99_854,
+                      original: "Sam: allowance for the week, plus a little extra because Robin helped Jo with the garden and the dishes"),
                 entry("e3", .withdrawal, 1_500, .debit, "Books from the fair", "2026-11-20", after: 97_354),
                 entry("e4", .reversal, 1_200, .credit, "Paid in cash by Pat", "2026-11-19", after: 98_854, reverses: "e5"),
                 entry("e5", .withdrawal, 1_200, .debit, "Movie tickets", "2026-11-18", after: 97_654, reversedBy: "e4"),

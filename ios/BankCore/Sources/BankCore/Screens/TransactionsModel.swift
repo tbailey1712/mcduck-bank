@@ -23,6 +23,8 @@ public struct EntryDetail: Equatable, Sendable {
     /// "Nov 19, 2026"
     public let dateText: String
     public let descriptionText: String?
+    /// The old bank's original comment, verbatim; nil (row hidden) when there is none or it is only whitespace.
+    public let originalCommentText: String?
     /// A reversal's reason; for a reversed entry, the reason given when it was reversed (if that row is loaded).
     public let reasonText: String?
     /// "$988.54" or "-$12.50"; nil when the server gave none.
@@ -179,7 +181,9 @@ public final class TransactionsModel {
             amountText: Money.formatSigned(row.amount, direction: row.direction),
             isCredit: row.direction == .credit, isReversed: row.isReversed,
             dateText: DisplayText.longDate(businessDate: row.businessDate) ?? row.businessDate,
-            descriptionText: description, reasonText: reason,
+            descriptionText: description,
+            originalCommentText: row.legacyComment.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 },
+            reasonText: reason,
             balanceAfterText: row.balanceAfter.map { Money.format($0) })
     }
 

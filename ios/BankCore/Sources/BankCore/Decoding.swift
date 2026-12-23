@@ -53,7 +53,8 @@ public enum Decode {
             description: r.optString("description") ?? "", timestamp: try r.date("timestamp"),
             businessDate: r.optString("business_date") ?? "", transferId: try r.string("transfer_id"),
             balanceAfter: try r.optCents("balance_after_cents"), requestId: r.optString("request_id"),
-            reverses: r.optString("reverses"), reversedBy: r.optString("reversed_by"))
+            reverses: r.optString("reverses"), reversedBy: r.optString("reversed_by"),
+            legacyComment: r.optString("legacy_comment"))
     }
 
     public static func request(id: String, _ d: [String: Any]) throws -> WithdrawalRequest {

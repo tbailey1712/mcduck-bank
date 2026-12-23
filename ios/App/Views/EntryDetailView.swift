@@ -51,6 +51,7 @@ struct EntryDetailView: View {
                 VStack(spacing: 0) {
                     line("Date", detail.dateText)
                     if let text = detail.descriptionText { divider; line("Description", text) }
+                    if let original = detail.originalCommentText { divider; line("Original comment", original) }
                     if detail.isReversed { divider; line("Status", "Reversed") }
                     if let reason = detail.reasonText { divider; line("Reason", reason) }
                     if let after = detail.balanceAfterText { divider; line("Balance after", after) }

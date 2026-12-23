@@ -33,6 +33,25 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(row.description, "")
     }
 
+    func test_legacyComment_keptVerbatim_otherwiseNil_andNeverFailsTheRow() throws {
+        var d = nativeRow()
+        XCTAssertNil(try Decode.ledgerRow(id: "a", d).legacyComment, "absent")
+        d["legacy_comment"] = "  Robin said: thanks for the chores!  "
+        XCTAssertEqual(try Decode.ledgerRow(id: "a", d).legacyComment, "  Robin said: thanks for the chores!  ")
+        d["legacy_comment"] = NSNull()
+        XCTAssertNil(try Decode.ledgerRow(id: "a", d).legacyComment, "null")
+        d["legacy_comment"] = 42
+        XCTAssertNil(try Decode.ledgerRow(id: "a", d).legacyComment, "a number")
+    }
+
+    func test_legacyFieldsMap_isIgnored() throws {
+        var d = nativeRow()
+        d["legacy_fields"] = ["note": "Sam's old note", "count": 3, "when": date] as [String: Any]
+        let row = try Decode.ledgerRow(id: "a", d)
+        XCTAssertEqual(row.amount, Cents(value: 1250))
+        XCTAssertNil(row.legacyComment)
+    }
+
     func test_bankfeeAndUnknownType() throws {
         var d = nativeRow()
         d["transaction_type"] = "bankfee"

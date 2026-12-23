@@ -8,11 +8,11 @@ final class TransactionsModelTests: XCTestCase {
 
     private func row(_ id: String, _ type: EntryType? = .deposit, _ cents: Int = 100, _ direction: Direction = .credit,
                      date: String = "2026-12-01", text: String? = nil, rawType: String? = nil, balanceAfter: Int? = nil,
-                     reverses: String? = nil, reversedBy: String? = nil, at: TimeInterval = 0) -> LedgerRow {
+                     reverses: String? = nil, reversedBy: String? = nil, at: TimeInterval = 0, legacyComment: String? = nil) -> LedgerRow {
         LedgerRow(id: id, userId: "member-1", amount: Cents(value: cents), direction: direction, type: type,
                   rawType: rawType ?? type?.rawValue ?? "unknown", description: text ?? id,
                   timestamp: base.addingTimeInterval(at), businessDate: date, transferId: "t-\(id)",
-                  balanceAfter: balanceAfter.map { Cents(value: $0) }, requestId: nil, reverses: reverses, reversedBy: reversedBy)
+                  balanceAfter: balanceAfter.map { Cents(value: $0) }, requestId: nil, reverses: reverses, reversedBy: reversedBy, legacyComment: legacyComment)
     }
 
     private func make() -> (TransactionsModel, FakeBankReading) {
@@ -327,6 +327,15 @@ final class TransactionsModelTests: XCTestCase {
     func test_detail_blankDescriptionIsLeftOut() {
         let (m, _) = make()
         XCTAssertNil(m.detail(for: row("r", text: "  ")).descriptionText)
+    }
+
+    func test_detail_originalComment_shownOnlyWhenThereIsText() {
+        let (m, _) = make()
+        XCTAssertNil(m.detail(for: row("r")).originalCommentText, "nil")
+        XCTAssertNil(m.detail(for: row("r", legacyComment: "")).originalCommentText, "empty")
+        XCTAssertNil(m.detail(for: row("r", legacyComment: "  \n ")).originalCommentText, "blank")
+        XCTAssertEqual(m.detail(for: row("r", legacyComment: " Pat: for Jo's trip ")).originalCommentText,
+                       " Pat: for Jo's trip ", "verbatim")
     }
 
     func test_spokenSummary_saysTypeAmountDate_andReversed() {

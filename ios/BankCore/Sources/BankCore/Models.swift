@@ -39,15 +39,17 @@ public struct LedgerRow: Equatable, Sendable {
     public let requestId: String?
     public let reverses: String?
     public let reversedBy: String?
+    /// The old bank's original comment, word for word; only on migrated rows where it differed from `description`.
+    public let legacyComment: String?
     public init(id: String, userId: String, amount: Cents, direction: Direction, type: EntryType?,
                 rawType: String, description: String, timestamp: Date, businessDate: String,
                 transferId: String, balanceAfter: Cents?, requestId: String?, reverses: String?,
-                reversedBy: String?) {
+                reversedBy: String?, legacyComment: String? = nil) {
         self.id = id; self.userId = userId; self.amount = amount; self.direction = direction
         self.type = type; self.rawType = rawType; self.description = description
         self.timestamp = timestamp; self.businessDate = businessDate; self.transferId = transferId
         self.balanceAfter = balanceAfter; self.requestId = requestId; self.reverses = reverses
-        self.reversedBy = reversedBy
+        self.reversedBy = reversedBy; self.legacyComment = legacyComment
     }
 }
 
