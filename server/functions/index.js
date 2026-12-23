@@ -89,8 +89,8 @@ exports.reverseTransaction = callable('reverseTransaction', reverseTransaction);
 exports.approveRateChange = callable('approveRateChange', approveRateChange);
 exports.rejectRateChange = callable('rejectRateChange', rejectRateChange);
 exports.updateBankSettings = callable('updateBankSettings', updateBankSettings);
-// Takes nothing from the request data: the caller is the verified token.
-exports.createAccount = callable('createAccount', (ctx, auth) => createAccount(ctx, auth));
+// The caller is the verified token. The request data may carry only { signIn: true }, which asks for an audit entry.
+exports.createAccount = callable('createAccount', (ctx, auth, data) => createAccount(ctx, auth, data));
 exports.sendStatements = callable('sendStatements', sendStatements, { timeoutSeconds: 300, secrets: [SENDGRID_API_KEY] });
 exports.setupAdmin = callable('setupAdmin', setupAdmin);
 
