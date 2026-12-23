@@ -3,8 +3,9 @@ import Observation
 
 /// The manager's Requests tab: pending withdrawal requests and the pending rate change, with approve and reject.
 /// Three listeners feed it (pending requests, accounts for the owner's name and amounts, pending rate changes); the list is
-/// `.loaded` only when all three have delivered, and any one failing makes the whole list `.failed` (never a partial
-/// list that looks complete). Approving moves money, so every decision is one `BankOperation` per item that keeps its
+/// `.loaded` once requests and accounts have delivered, and either failing makes the whole list `.failed` (never a
+/// partial list that looks complete). The rate-change list is not fatal: while it loads or after it fails the withdrawal
+/// requests show, and a failure adds the notice `ratesNotice`. Approving moves money, so every decision is one `BankOperation` per item that keeps its
 /// key until the call finishes, an item only leaves the list when a listener says so, and Approve and Reject on one item
 /// can never both be sent.
 @MainActor
@@ -45,6 +46,15 @@ public final class RequestsModel {
     public static let reasonLimit = 500
     public static let reasonTooLongMessage = "Text must be at most 500 characters."
     public static let unknownOwnerName = "Unknown account"
+    public static let ratesNoticeText = "Rate proposals could not be loaded."
+
+    /// A small notice under the list when the pending-rate-change listener failed; nil otherwise (also while it loads).
+    public var ratesNotice: String? {
+        if case .failed = requests { return nil }
+        if case .failed = accounts { return nil }
+        if case .failed = rateChanges { return Self.ratesNoticeText }
+        return nil
+    }
 
     public private(set) var working: Set<String> = []
     public private(set) var errors: [String: BankError] = [:]
@@ -128,16 +138,18 @@ public final class RequestsModel {
     public var items: Loadable<[Item]> {
         if case .failed(let e) = requests { return .failed(e) }
         if case .failed(let e) = accounts { return .failed(e) }
-        if case .failed(let e) = rateChanges { return .failed(e) }
-        guard case .loaded = requests, case .loaded = accounts, case .loaded = rateChanges else { return .loading }
+        guard case .loaded = requests, case .loaded = accounts else { return .loading }
         var all = currentItems
         for item in retained.values where !all.contains(where: { $0.id == item.id }) { all.append(item) }
         return .loaded(Self.sorted(all))
     }
 
-    /// The items the listeners hold now (no retained ones); empty until all three are loaded.
+    /// The items the listeners hold now (no retained ones); empty until requests and accounts are loaded. Rate changes
+    /// are included only while their listener is loaded: a failed or still-loading one is not fatal (see `ratesNotice`).
     private var currentItems: [Item] {
-        guard case .loaded(let reqs) = requests, case .loaded(let accts) = accounts, case .loaded(let rates) = rateChanges else { return [] }
+        guard case .loaded(let reqs) = requests, case .loaded(let accts) = accounts else { return [] }
+        var rates: [RateChange] = []
+        if case .loaded(let r) = rateChanges { rates = r }
         let byId = Dictionary(accts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return rates.map { .rateChange($0) } + reqs.map { .withdrawal($0, owner: byId[$0.userId]) }
     }
@@ -161,7 +173,7 @@ public final class RequestsModel {
     /// Called after every listener delivery: remember items that left while their decision was in flight, and forget
     /// decisions whose item has left.
     private func listsChanged() {
-        guard case .loaded = requests, case .loaded = accounts, case .loaded = rateChanges else { return }
+        guard case .loaded = requests, case .loaded = accounts else { return }
         let now = currentItems
         let ids = Set(now.map(\.id))
         for id in working where !ids.contains(id) && retained[id] == nil {

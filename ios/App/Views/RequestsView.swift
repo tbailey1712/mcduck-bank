@@ -66,6 +66,12 @@ struct RequestsView: View {
                         ForEach(items, id: \.id) { item in card(item) }
                     }
                 }
+                if let notice = model.ratesNotice {
+                    Text(notice)
+                        .textStyle(Theme.Typography.labelSm)
+                        .foregroundStyle(Theme.onSurfaceVariant)
+                        .padding(.horizontal, Theme.Spacing.gutterXs)
+                }
             }
             .padding(.horizontal, Theme.Spacing.pageMargin)
             .padding(.vertical, Theme.Spacing.gutterLg)
