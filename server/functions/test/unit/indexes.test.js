@@ -9,11 +9,12 @@ const LIB = path.join(__dirname, '..', '..', 'lib');
 
 const summary = (i) => `${i.collectionGroup} ${i.fields.map((f) => `${f.fieldPath} ${f.order}`).join(', ')}`;
 
-test('firestore.indexes.json holds exactly these five indexes', () => {
+test('firestore.indexes.json holds exactly these six indexes', () => {
   const file = JSON.parse(fs.readFileSync(INDEXES, 'utf8'));
   assert.deepEqual(file.indexes.map(summary), [
     'transactions user_id ASCENDING, timestamp DESCENDING',
     'withdrawal_tasks status ASCENDING, created_at DESCENDING',
+    'withdrawal_tasks status ASCENDING, updated_at DESCENDING',
     'withdrawal_tasks user_id ASCENDING, created_at DESCENDING',
     'withdrawal_tasks user_id ASCENDING, status ASCENDING, created_at DESCENDING',
     'rate_changes status ASCENDING, created_at DESCENDING',

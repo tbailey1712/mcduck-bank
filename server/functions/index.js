@@ -1,6 +1,6 @@
 'use strict';
 
-// The functions the Swift app is built against: twelve callables and four scheduled jobs.
+// The functions the Swift app is built against: fourteen callables and four scheduled jobs.
 // Loading this file needs no credentials, no network and no parameter values.
 
 const { onCall } = require('firebase-functions/v2/https');
@@ -21,6 +21,7 @@ const {
   createWithdrawalRequest, cancelWithdrawalRequest, approveWithdrawalRequest, rejectWithdrawalRequest,
 } = require('./lib/requests');
 const { adminCreateTransaction, reverseTransaction } = require('./lib/adminEntries');
+const { reopenWithdrawalRequest, cancelDecidedWithdrawalRequest } = require('./lib/requestRevisions');
 const {
   runRateCheck, approveRateChange, rejectRateChange, updateBankSettings,
 } = require('./lib/rates');
@@ -84,6 +85,8 @@ exports.createWithdrawalRequest = callable('createWithdrawalRequest', createWith
 exports.cancelWithdrawalRequest = callable('cancelWithdrawalRequest', cancelWithdrawalRequest);
 exports.approveWithdrawalRequest = callable('approveWithdrawalRequest', approveWithdrawalRequest);
 exports.rejectWithdrawalRequest = callable('rejectWithdrawalRequest', rejectWithdrawalRequest);
+exports.reopenWithdrawalRequest = callable('reopenWithdrawalRequest', reopenWithdrawalRequest);
+exports.cancelDecidedWithdrawalRequest = callable('cancelDecidedWithdrawalRequest', cancelDecidedWithdrawalRequest);
 exports.adminCreateTransaction = callable('adminCreateTransaction', adminCreateTransaction);
 exports.reverseTransaction = callable('reverseTransaction', reverseTransaction);
 exports.approveRateChange = callable('approveRateChange', approveRateChange);
