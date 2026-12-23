@@ -30,7 +30,7 @@ public enum Decode {
         guard held.value >= 0 else { throw DecodeError(path: r.path, field: "held_cents") }
         return Account(id: id, displayName: r.optString("displayName") ?? "", email: r.optString("email") ?? "",
                        balance: try r.cents("balance_cents"), held: held,
-                       photoURL: httpsURL(r.optString("photoURL")))
+                       photoURL: httpsURL(r.optString("photoURL")), lastLoginAt: r.optDate("last_login_at"))
     }
 
     /// A profile picture address: only a well-formed https URL with a host; anything else is no picture.
@@ -143,6 +143,7 @@ public enum Decode {
         var out = AuditDetails()
         out.text = r.optString("description")
         out.reason = r.optString("reason")
+        out.email = r.optString("email")
         if d.keys.contains("superseded_by") { out.hasSuccessor = (d["superseded_by"] as? String).map { !$0.isEmpty } ?? false }
         if let c = try? r.cents("amount_cents"), c.value >= 1 { out.amount = c }
         out.rate = (try? r.optPercent("proposed_rate_percent")) ?? (try? r.optPercent("to_rate_percent")) ?? nil

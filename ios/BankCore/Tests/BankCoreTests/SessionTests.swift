@@ -15,7 +15,7 @@ final class SessionTests: XCTestCase {
         auth.refreshHook = { callsSeenAtRefresh = calls.calls }
         await s.signIn()
         XCTAssertEqual(auth.events, ["signIn", "refresh"])
-        XCTAssertEqual(callsSeenAtRefresh, [.createAccount])
+        XCTAssertEqual(callsSeenAtRefresh, [.createAccount(signIn: true)])
         guard case .signedIn(let id) = s.state else { return XCTFail("\(s.state)") }
         XCTAssertEqual(id, Identity(uid: "member-1", bankId: "bank-1", role: .member, displayName: "Robin", email: "robin@example.com"))
     }
@@ -63,7 +63,7 @@ final class SessionTests: XCTestCase {
     func test_start_withExistingUser_repairsAndSignsIn() async {
         let (s, auth, calls) = make(uid: "member-1")
         await s.start()
-        XCTAssertEqual(calls.calls, [.createAccount])
+        XCTAssertEqual(calls.calls, [.createAccount(signIn: false)], "relaunch with a saved session is not a fresh sign-in")
         XCTAssertEqual(auth.events, ["refresh"])
         guard case .signedIn = s.state else { return XCTFail("\(s.state)") }
     }
@@ -285,7 +285,7 @@ final class SessionTests: XCTestCase {
         await s.start()
         gate.release()
         await t.value
-        XCTAssertEqual(calls.calls.filter { $0 == .createAccount }.count, 1)
+        XCTAssertEqual(calls.calls.filter { $0 == .createAccount(signIn: false) }.count, 1)
     }
 
     // MARK: - Round 2

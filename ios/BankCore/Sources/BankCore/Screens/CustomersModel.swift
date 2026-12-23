@@ -18,17 +18,27 @@ public final class CustomersModel {
         public let pendingCount: Int
         public let isMine: Bool
         public let photoURL: URL?
+        public let lastLoginAt: Date?
+        /// False only for the house account's row (the bank's own money is not a customer balance).
+        public let showsBalance: Bool
+        let timeZone: TimeZone
 
         public var balanceText: String { Money.format(balance) }
         /// Only when it differs from the balance (something is held).
         public var availableText: String? { available == balance ? nil : "Available " + Money.format(available) }
+        /// "Last Login: 12/23/2026" in the device's zone, or "Last Login: never".
+        public var lastLoginText: String { DisplayText.lastLogin(lastLoginAt, in: timeZone) }
         public var markerText: String? { pendingCount > 0 ? "\(pendingCount) waiting" : nil }
         /// The manager's own account, labelled as theirs.
         public var ownerLabel: String? { isMine ? "Your account" : nil }
 
         public var spokenSummary: String {
-            var parts = [name, "balance " + DisplayText.spoken(balance)]
-            if availableText != nil { parts.append("available " + DisplayText.spoken(available)) }
+            var parts = [name]
+            if showsBalance {
+                parts.append("balance " + DisplayText.spoken(balance))
+                if availableText != nil { parts.append("available " + DisplayText.spoken(available)) }
+            }
+            parts.append(lastLoginText)
             if let markerText { parts.append(markerText) }
             if isMine { parts.append("your account") }
             return parts.joined(separator: ", ")
@@ -51,13 +61,16 @@ public final class CustomersModel {
     }
 
     public let identity: Identity
+    @ObservationIgnored private let timeZone: TimeZone
     @ObservationIgnored private let reads: BankReading
     @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private var listeners: [Listening] = []
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
 
-    public init(identity: Identity, reads: BankReading, reporter: ErrorReporting = NoOpReporter()) {
+    public init(identity: Identity, reads: BankReading, reporter: ErrorReporting = NoOpReporter(),
+                timeZone: TimeZone = .current) {
+        self.timeZone = timeZone
         self.failures = FailureReporter(screen: "customers", reporter: reporter)
         self.identity = identity
         self.reads = reads
@@ -79,7 +92,7 @@ public final class CustomersModel {
                 MainActor.assumeIsolated {
                     guard let self, self.live(gen) else { return }
                     self.failures.failed(value, action: "settings")
-                    if case .loaded(let s) = value { self.houseUid = s.houseAccountUid }
+                    if case .loaded(let s) = value { self.houseUid = s.houseAccountUid; self.rebuild() }
                 }
             },
         ]
@@ -121,9 +134,11 @@ public final class CustomersModel {
                 return a == b ? l.offset < r.offset : a < b
             }.map(\.element)
             accounts = ordered
+            let house = houseUid
             rows = .loaded(ordered.map {
                 Row(id: $0.id, name: name($0), balance: $0.balance, available: $0.available,
-                    pendingCount: waiting[$0.id] ?? 0, isMine: $0.id == identity.uid, photoURL: $0.photoURL)
+                    pendingCount: waiting[$0.id] ?? 0, isMine: $0.id == identity.uid, photoURL: $0.photoURL,
+                    lastLoginAt: $0.lastLoginAt, showsBalance: $0.id != house, timeZone: timeZone)
             })
         }
     }

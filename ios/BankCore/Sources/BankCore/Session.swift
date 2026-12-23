@@ -78,7 +78,7 @@ public final class Session {
         }
         guard auth.currentUid != nil else { return }
         epoch += 1
-        await establish(epoch)
+        await establish(epoch, freshSignIn: false)
     }
 
     public func signIn() async {
@@ -103,7 +103,7 @@ public final class Session {
             return
         }
         signOutPending = false
-        await establish(e)
+        await establish(e, freshSignIn: true)
     }
 
     /// On return to foreground: refresh the token and update the identity. Does nothing unless signed in.
@@ -149,11 +149,11 @@ public final class Session {
             : .failed(.retryable(code: "sign-out-failed", message: "Sign-out did not complete. Try again."))
     }
 
-    private func establish(_ e: Int) async {
+    private func establish(_ e: Int, freshSignIn: Bool) async {
         state = .working
         guard let uid = auth.currentUid else { state = .signedOut; return }
         do {
-            _ = try await calls.createAccount()
+            _ = try await calls.createAccount(signIn: freshSignIn)
         } catch let err as BankError where err == .registrationClosed {
             guard e == epoch else { return }
             finishSignOut(clean: performAuthSignOut())

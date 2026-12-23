@@ -234,7 +234,7 @@ enum FakeMethod: String {
 }
 
 enum FakeCall: Equatable {
-    case createAccount
+    case createAccount(signIn: Bool)
     case createWithdrawalRequest(key: OperationKey, amount: Cents, description: String)
     case cancelWithdrawalRequest(key: OperationKey, requestId: String)
     case approveWithdrawalRequest(key: OperationKey, requestId: String)
@@ -307,8 +307,8 @@ final class FakeBankCalling: BankCalling, @unchecked Sendable {
         }
     }
 
-    func createAccount() async throws -> (bankId: String, created: Bool) {
-        try await result(.createAccount, .createAccount, default: (bankId: "bank-1", created: false))
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) {
+        try await result(.createAccount(signIn: signIn), .createAccount, default: (bankId: "bank-1", created: false))
     }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
         try await result(.createWithdrawalRequest(key: key, amount: amount, description: description), .createWithdrawalRequest, default: key.value)
@@ -496,10 +496,10 @@ final class GatedBankCalling: BankCalling, @unchecked Sendable {
     func holdCreateAccount() -> Gate { let g = Gate(); lock.withLock { gate = g }; return g }
     var calls: [FakeCall] { inner.calls }
 
-    func createAccount() async throws -> (bankId: String, created: Bool) {
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) {
         let g = lock.withLock { () -> Gate? in defer { gate = nil }; return gate }
         await g?.wait()
-        return try await inner.createAccount()
+        return try await inner.createAccount(signIn: signIn)
     }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
         try await inner.createWithdrawalRequest(key: key, amount: amount, description: description)

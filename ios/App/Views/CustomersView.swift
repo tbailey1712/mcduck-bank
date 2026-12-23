@@ -118,17 +118,20 @@ private struct CustomerRow: View {
                             if let label = row.ownerLabel { chip(label, fill: Theme.surfaceContainerHigh, text: Theme.onSurfaceVariant) }
                         }
                     }
-                    if let available = row.availableText {
+                    Text(row.lastLoginText).textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.onSurfaceVariant)
+                    if row.showsBalance, let available = row.availableText {
                         Text(available).textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.onSurfaceVariant).monospacedDigit()
                     }
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: Theme.Spacing.gutterSm) }
-                Text(row.balanceText)
-                    .textStyle(Theme.Typography.titleMd)
-                    .foregroundStyle(Theme.gold)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
+                if row.showsBalance {
+                    Text(row.balanceText)
+                        .textStyle(Theme.Typography.titleMd)
+                        .foregroundStyle(Theme.gold)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                }
             }
             Image(systemName: "chevron.right")
                 .font(.system(size: 13, weight: .semibold))

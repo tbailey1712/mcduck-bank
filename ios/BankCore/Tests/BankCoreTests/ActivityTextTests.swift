@@ -11,6 +11,36 @@ final class ActivityTextTests: XCTestCase {
     private func said(_ entry: AuditEntry) -> String { ActivityText.sentence(for: entry, names: names) }
     private func cents(_ n: Int) -> Cents { Cents(value: n) }
 
+    func test_signInAndRefusalAndManagerReversalsHavePlainWording() {
+        XCTAssertEqual(said(e("auth.sign_in", actor: "member-1", target: "member-1")), "Signed in")
+        XCTAssertEqual(said(e("auth.sign_in_refused", actor: "member-1", target: nil,
+                              AuditDetails(email: "kim@example.com"))), "Sign-in refused: kim@example.com")
+        XCTAssertEqual(said(e("auth.sign_in_refused", actor: nil)), "Sign-in refused")
+        XCTAssertEqual(said(e("withdrawal_request.reopen", target: "member-1",
+                              AuditDetails(amount: cents(2000), reason: "Counted wrong"))), "Request reopened: $20.00: Counted wrong")
+        XCTAssertEqual(said(e("withdrawal_request.reopen", target: "member-1")), "Request reopened")
+        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-1",
+                              AuditDetails(amount: cents(2000), reason: "Not needed"))), "Request cancelled by banker: $20.00: Not needed")
+        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-1",
+                              AuditDetails(amount: cents(2000)))), "Request cancelled by banker: $20.00")
+        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-1",
+                              AuditDetails(reason: "Not needed"))), "Request cancelled by banker: Not needed")
+        XCTAssertFalse(said(e("withdrawal_request.reopen", target: "member-1")).contains("nil"))
+    }
+
+    func test_newAuditDetailsDecodeLeniently() throws {
+        func entry(_ action: String, _ details: [String: Any]) throws -> AuditEntry {
+            try Decode.audit(id: "a", ["created_at": Date(timeIntervalSince1970: 1_700_000_000), "action": action, "details": details])
+        }
+        XCTAssertEqual(try entry("auth.sign_in_refused", ["email": "kim@example.com", "code": "registration-closed"]).details.email, "kim@example.com")
+        XCTAssertNil(try entry("auth.sign_in_refused", ["email": NSNull(), "code": "no-email"]).details.email)
+        let r = try entry("withdrawal_request.cancel_by_manager", ["previous_status": "approved", "amount_cents": 2000, "reason": "Not needed",
+                                                                    "reversed_transfer_id": "t1", "reversal_transfer_id": NSNull()])
+        XCTAssertEqual(r.details.amount, cents(2000))
+        XCTAssertEqual(r.details.reason, "Not needed")
+        XCTAssertEqual(try entry("withdrawal_request.reopen", ["amount_cents": "x", "reason": 5]).details.amount, nil)
+    }
+
     /// Every action in contract 3.9, in every variant the data can take.
     func test_sentenceForEachKnownAction() {
         let table: [(String, AuditEntry, String)] = [

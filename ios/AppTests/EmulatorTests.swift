@@ -93,7 +93,7 @@ final class EmulatorTests: XCTestCase {
     private func signIn(_ uid: String) async throws -> (bankId: String?, role: String?, displayName: String, email: String) {
         try await auth.signInAsTestUser(uid)
         XCTAssertEqual(auth.currentUid, uid)
-        _ = try await calls.createAccount()
+        _ = try await calls.createAccount(signIn: true)
         return try await auth.refreshClaims()
     }
 
@@ -297,7 +297,7 @@ final class EmulatorTests: XCTestCase {
         let uid = try XCTUnwrap(auth.currentUid)
         XCTAssertFalse(["manager-1", "member-1", "member-2"].contains(uid))
         do {
-            _ = try await calls.createAccount()
+            _ = try await calls.createAccount(signIn: true)
             XCTFail("Registration is closed")
         } catch let error as BankError {
             XCTAssertEqual(error, .registrationClosed)

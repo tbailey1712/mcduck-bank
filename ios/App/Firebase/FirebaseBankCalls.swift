@@ -123,8 +123,9 @@ final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
 
     // MARK: BankCalling
 
-    func createAccount() async throws -> (bankId: String, created: Bool) {
-        let r = try await send("createAccount", nil)
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) {
+        // Only a fresh Google sign-in says so; every other call sends no data, exactly as before.
+        let r = try await send("createAccount", signIn ? ["signIn": true] : nil)
         guard let bankId = r["bankId"] as? String, let created = r["created"] as? Bool else { throw Self.badReply }
         return (bankId, created)
     }

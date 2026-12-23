@@ -137,7 +137,7 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
 
     // Every call succeeds, after a moment so progress states can be seen.
     private func ok() async throws { try await Task.sleep(nanoseconds: 600_000_000) }
-    func createAccount() async throws -> (bankId: String, created: Bool) { ("bank-1", false) }
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) { ("bank-1", false) }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String { try await ok(); return key.value }
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws { try await ok() }
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String { try await ok(); return "t-1" }
@@ -159,7 +159,7 @@ final class FirstCreateTimesOut: BankCalling, @unchecked Sendable {
     private let lock = NSLock()
     private var failed = false
     init(_ inner: BankCalling) { self.inner = inner }
-    func createAccount() async throws -> (bankId: String, created: Bool) { try await inner.createAccount() }
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) { try await inner.createAccount(signIn: signIn) }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
         let first = lock.withLock { () -> Bool in defer { failed = true }; return !failed }
         if first { throw BankError.retryable(code: "deadline-exceeded", message: "The request took too long. Send the same request again.") }
@@ -187,7 +187,7 @@ final class FirstCreateTimesOut: BankCalling, @unchecked Sendable {
 final class ApproveFailsInternally: BankCalling, @unchecked Sendable {
     private let inner: BankCalling
     init(_ inner: BankCalling) { self.inner = inner }
-    func createAccount() async throws -> (bankId: String, created: Bool) { try await inner.createAccount() }
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) { try await inner.createAccount(signIn: signIn) }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String { try await inner.createWithdrawalRequest(key: key, amount: amount, description: description) }
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws { try await inner.cancelWithdrawalRequest(key: key, requestId: requestId) }
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String {

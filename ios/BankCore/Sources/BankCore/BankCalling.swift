@@ -1,7 +1,8 @@
 import Foundation
 
 public protocol BankCalling: Sendable {
-    func createAccount() async throws -> (bankId: String, created: Bool)
+    /// `signIn` is true only right after the person completed the Google sign-in sheet in this run.
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool)
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws
     /// returns the transferId

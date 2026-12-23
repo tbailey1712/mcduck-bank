@@ -83,7 +83,7 @@ final class HoldingCalls: BankCalling, @unchecked Sendable {
     private let inner: BankCalling
     init(_ inner: BankCalling) { self.inner = inner }
     private func hold() async throws { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
-    func createAccount() async throws -> (bankId: String, created: Bool) { try await inner.createAccount() }
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) { try await inner.createAccount(signIn: signIn) }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String { try await hold(); return "" }
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws { try await inner.cancelWithdrawalRequest(key: key, requestId: requestId) }
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String { try await inner.approveWithdrawalRequest(key: key, requestId: requestId) }

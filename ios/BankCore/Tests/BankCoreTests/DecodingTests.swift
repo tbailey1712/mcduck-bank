@@ -121,6 +121,21 @@ final class DecodingTests: XCTestCase {
         XCTAssertNil(try photo("/relative/pat.jpg"), "no scheme")
     }
 
+    func test_accountLastLoginAt_lenient() throws {
+        struct Stamp: TimestampLike { var dateValue: Date }
+        func login(_ v: Any?) throws -> Date? {
+            var d: [String: Any] = ["balance_cents": 0, "held_cents": 0, "displayName": "Robin"]
+            if let v { d["last_login_at"] = v }
+            return try Decode.account(id: "member-1", d).lastLoginAt
+        }
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try login(Stamp(dateValue: when)), when)
+        XCTAssertNil(try login(nil), "absent")
+        XCTAssertNil(try login(NSNull()), "null")
+        XCTAssertNil(try login("yesterday"), "wrong type")
+        XCTAssertNil(try login(42), "number")
+    }
+
     func test_accountAvailableAndMigratedProfile() throws {
         let a = try Decode.account(id: "member-1", ["balance_cents": 10000, "held_cents": 2500])
         XCTAssertEqual(a.available, Cents(value: 7500))
