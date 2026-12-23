@@ -69,7 +69,9 @@ targets:
         UIUserInterfaceStyle: Dark
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
-        UILaunchScreen: {}
+        # iOS only (macOS has no launch screen). LaunchBackground is the sign-in screen's Theme.surface (0C0C0E), the same in light and dark because the app is dark-only.
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         # The iPad list must keep all four (App Store Connect requires it for iPad multitasking); iPhone is portrait-only until landscape is designed and tested.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
