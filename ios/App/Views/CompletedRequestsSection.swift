@@ -7,13 +7,23 @@ struct CompletedRequestsSection: View {
     let model: RequestsModel
     let onAction: (RequestsModel.CompletedItem, RequestActionSheetModel.Action) -> Void
 
+    @State private var retrying = false
+
+    /// Only the completed list is read again; the waiting section is not restarted.
+    private func retryCompleted() {
+        guard !retrying else { return }
+        retrying = true
+        let m = model
+        Task { await m.refreshCompleted(); retrying = false }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterMd) {
             Text("Completed")
                 .textStyle(Theme.Typography.titleMd)
                 .foregroundStyle(Theme.onSurface)
                 .accessibilityAddTraits(.isHeader)
-            if let refresh = model.completedRefreshError {
+            if let refresh = model.completedRefreshError, case .loaded = model.completed {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
                     Text("The list may be out of date. \(ErrorStateView.message(for: refresh))")
                         .textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.onSurfaceVariant)
@@ -25,8 +35,15 @@ struct CompletedRequestsSection: View {
                         .frame(minWidth: 44, minHeight: 44)
                 }
             }
+            if retrying {
+                HStack(spacing: Theme.Spacing.gutterSm) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading").textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.onSurfaceVariant)
+                }
+                .accessibilityElement(children: .combine)
+            }
             LoadableContent(state: model.completed, isEmpty: { $0.isEmpty }, errorTitle: "Couldn't load completed requests",
-                            retry: model.retry,
+                            retry: { retryCompleted() },
                             loading: { SkeletonRows(rows: 2) },
                             empty: {
                                 Text("No completed requests yet.")

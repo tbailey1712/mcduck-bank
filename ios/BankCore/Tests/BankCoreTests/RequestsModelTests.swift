@@ -82,7 +82,6 @@ final class RequestsModelTests: XCTestCase {
         XCTAssertNil(owner)
         XCTAssertEqual(RequestsModel.ownerName(owner), "Unknown account")
         XCTAssertNil(RequestsModel.ownerAmountsText(owner))
-        XCTAssertEqual(RequestsModel.approveQuestion(request(), owner: nil), "Approve $20.00 for Unknown account?")
         XCTAssertFalse(RequestsModel.exceedsBalance(request(), owner: nil))
         XCTAssertTrue(m.canApprove("req-1"))
         await m.approve(request())
@@ -454,9 +453,7 @@ final class RequestsModelTests: XCTestCase {
     }
 
     func test_confirmationAndLabelsNameThePersonAndAmount() {
-        XCTAssertEqual(RequestsModel.approveQuestion(request(), owner: account()), "Approve $20.00 for Robin?")
         XCTAssertEqual(RequestsModel.approveLabel(request(), owner: account()), "Approve 20 dollars for Robin")
-        XCTAssertEqual(RequestsModel.approveRateQuestion(rate()), "Approve a rate of 2.25% a year?")
         XCTAssertEqual(RequestsModel.rejectLabel(request(cents: 2_050), owner: account("member-2", "Sam")), "Reject 20 dollars and 50 cents for Sam")
     }
 

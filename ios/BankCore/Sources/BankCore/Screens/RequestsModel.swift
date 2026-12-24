@@ -283,14 +283,6 @@ public final class RequestsModel {
         "\(ownerName(owner))'s pending requests (\(Money.format(owner.held))) are more than the balance (\(Money.format(owner.balance))), so the bank will refuse to approve this."
     }
 
-    /// "Approve $20.00 for Robin?"
-    nonisolated public static func approveQuestion(_ request: WithdrawalRequest, owner: Account?) -> String {
-        "Approve \(Money.format(request.amount)) for \(ownerName(owner))?"
-    }
-    /// "Approve a rate of 2.25% a year?"
-    nonisolated public static func approveRateQuestion(_ change: RateChange) -> String {
-        "Approve a rate of \(Money.formatPercent(change.proposedPercent)) a year?"
-    }
     /// Spoken, for the buttons: "Approve $20.00 for Robin" (VoiceOver reads the money from the label).
     nonisolated public static func approveLabel(_ request: WithdrawalRequest, owner: Account?) -> String {
         "Approve \(DisplayText.spoken(request.amount)) for \(ownerName(owner))"

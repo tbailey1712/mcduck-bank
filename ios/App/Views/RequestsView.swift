@@ -48,6 +48,9 @@ struct RequestsView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Theme.surface)
+        #if os(iOS)
+        .refreshable { await model.refreshCompleted() }
+        #endif
         .alert("Decide differently?", isPresented: releasingBinding) {
             Button("Decide differently") { if let id = releasing { model.releaseDecision(id) } }
             Button("Cancel", role: .cancel) {}

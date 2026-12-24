@@ -21,6 +21,7 @@ struct RequestActionSheet: View {
                 entries
                 consequence
                 if model.showsReason { reasonField }
+                if let message = model.unavailableMessage { banner(message) }
                 if let error = model.error { banner(error.message) }
                 buttons
             }
@@ -150,6 +151,9 @@ struct RequestActionSheet: View {
             if let problem = model.reasonProblem, !model.reasonLocked {
                 Text(problem).textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.softRed)
                     .padding(.horizontal, Theme.Spacing.gutterXs)
+            } else if let note = model.reasonNote, !model.reasonLocked {
+                Text(note).textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.onSurfaceVariant)
+                    .padding(.horizontal, Theme.Spacing.gutterXs)
             } else if model.reasonLocked && !model.isSending {
                 Text("This is the reason from the earlier try. It stays the same so the bank cannot do it twice.")
                     .textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.onSurfaceVariant)
@@ -195,6 +199,7 @@ struct RequestActionSheet: View {
             Button("Cancel") { dismiss() }
                 .buttonStyle(SecondaryButtonStyle())
                 .keyboardShortcut(.cancelAction)
+                .accessibilityHint("Close without changing anything")
                 .disabled(!model.canDismiss)
         }
     }

@@ -63,17 +63,31 @@ final class RequestActionSheetModelTests: XCTestCase {
     }
 
     func test_approve_withoutTheAccount_saysGoesDownBy() async {
-        let (m, reads, _) = await make(pending: [waiting()])
-        let s = sheet(.approve, waiting(), m, reads, useOwner: false)
+        let r = WithdrawalRequest(id: "req-9", userId: "member-9", amount: Cents(value: 1_000), description: "Game pass", status: .pending,
+                                  createdAt: t0, reason: nil, transferId: nil, reversedByTransferId: nil)
+        let (m, reads, _) = await make(pending: [r])
+        let s = sheet(.approve, r, m, reads, useOwner: false)
         XCTAssertEqual(s.consequence, "Unknown account's balance goes down by $10.00.")
+    }
+
+    func test_approve_liveBalanceBelowTheAmount_saysTheBankWillRefuse() async {
+        let r = waiting()
+        let (m, reads, _) = await make(pending: [r])
+        reads.accountsListeners.push(.loaded([Account(id: "member-1", displayName: "Robin", email: "robin@example.com",
+                                                      balance: Cents(value: 500), held: Cents(value: 1_000))]))
+        let s = sheet(.approve, r, m, reads)     // opened with the old, larger balance
+        XCTAssertEqual(s.consequence, "Robin's pending requests ($10.00) are more than the balance ($5.00), so the bank will refuse to approve this.")
+        XCTAssertTrue(s.approvalWillBeRefused)
+        XCTAssertTrue(s.canConfirm, "the server decides")
     }
 
     func test_reject_lines_andConsequence() async {
         let (m, reads, _) = await make(pending: [waiting()])
         let s = sheet(.reject, waiting(), m, reads)
         XCTAssertEqual(s.title, "Reject request")
-        XCTAssertEqual(pairs(s).first, "Member: Robin")
+        XCTAssertEqual(pairs(s), ["Member: Robin", "Amount: $10.00", "Description: Game pass", "Asked on: Nov 14, 2023", "Status: Waiting"])
         XCTAssertEqual(s.consequence, "The request is rejected and $10.00 is released.")
+        XCTAssertEqual(s.reasonNote, "The note is saved with the request and sent to the person who asked.")
     }
 
     func test_undo_lines_withDecidedByAndWhen() async {
@@ -97,6 +111,7 @@ final class RequestActionSheetModelTests: XCTestCase {
         let p = pairs(sheet(.undo, d, m, reads))
         XCTAssertTrue(p.contains("Decision: Cancelled by Robin"))
         XCTAssertFalse(p.contains { $0.hasPrefix("Decided on") || $0.hasPrefix("Decided by") })
+        XCTAssertTrue(p.contains("Cancelled on: Nov 15, 2023"), "the row's date")
     }
 
     func test_cancel_lines_andTitle() async {
@@ -104,7 +119,8 @@ final class RequestActionSheetModelTests: XCTestCase {
         let (m, reads, _) = await make(completed: [d])
         let s = sheet(.cancel, d, m, reads)
         XCTAssertEqual(s.title, "Cancel request")
-        XCTAssertTrue(pairs(s).contains("Status: Approved"))
+        XCTAssertEqual(pairs(s), ["Member: Robin", "Amount: $10.00", "Description: Game pass", "Asked on: Nov 14, 2023",
+                                  "Status: Approved", "Decided by: Pat", "Decided on: Nov 15, 2023"])
     }
 
     func test_rate_lines() async {
@@ -289,5 +305,120 @@ final class RequestActionSheetModelTests: XCTestCase {
         XCTAssertTrue(s.reasonLocked)
         XCTAssertTrue(s.canConfirm)
         XCTAssertFalse(sheet(.undo, d, m, reads).canConfirm, "the other action waits while a kept attempt exists")
+    }
+
+    // MARK: fix round 1
+
+    private func lastCall(_ calls: FakeBankCalling) -> FakeCall? { calls.calls.last }
+
+    func test_confirm_eachActionSendsItsOwnCall() async {
+        let a = done("a"), b = done("b")
+        let (m, reads, calls) = await make(pending: [waiting("w1"), waiting("w2")], completed: [a, b], rates: [rate])
+        await sheet(.approve, waiting("w1"), m, reads).confirm()
+        if case .approveWithdrawalRequest(_, "w1")? = lastCall(calls) {} else { XCTFail("approve: \(String(describing: lastCall(calls)))") }
+        let rj = sheet(.reject, waiting("w2"), m, reads)
+        rj.reason = " Not now "
+        await rj.confirm()
+        if case .rejectWithdrawalRequest(_, "w2", "Not now")? = lastCall(calls) {} else { XCTFail("reject") }
+        let u = sheet(.undo, a, m, reads); u.reason = "Oops"
+        await u.confirm()
+        if case .reopenWithdrawalRequest(_, "a", "Oops")? = lastCall(calls) {} else { XCTFail("undo") }
+        let c = sheet(.cancel, b, m, reads); c.reason = "Dup"
+        await c.confirm()
+        if case .cancelDecidedWithdrawalRequest(_, "b", "Dup")? = lastCall(calls) {} else { XCTFail("cancel") }
+    }
+
+    func test_confirm_rateActionsSendTheRightCalls() async {
+        let (m, reads, calls) = await make(rates: [rate])
+        let rj = RequestActionSheetModel(action: .rejectRate, change: rate, requests: m, reads: reads)
+        await rj.confirm()
+        if case .rejectRateChange(_, "rc-1")? = lastCall(calls) {} else { XCTFail("reject rate: \(String(describing: lastCall(calls)))") }
+        XCTAssertTrue(rj.isDone)
+        let (m2, reads2, calls2) = await make(rates: [rate])
+        await RequestActionSheetModel(action: .approveRate, change: rate, requests: m2, reads: reads2).confirm()
+        if case .approveRateChange(_, "rc-1")? = lastCall(calls2) {} else { XCTFail("approve rate") }
+    }
+
+    func test_reject_withEmptyReason_sendsNone() async {
+        let (m, reads, calls) = await make(pending: [waiting()])
+        let s = sheet(.reject, waiting(), m, reads)
+        s.reason = "   "
+        await s.confirm()
+        if case .rejectWithdrawalRequest(_, "req-1", nil)? = lastCall(calls) {} else { XCTFail("\(String(describing: lastCall(calls)))") }
+    }
+
+    func test_reject_retryAfterUnknownOutcome_keepsTheReasonAndTheKey() async {
+        let (m, reads, calls) = await make(pending: [waiting()])
+        calls.enqueueError(.rejectWithdrawalRequest, BankError.offline)
+        let s = sheet(.reject, waiting(), m, reads)
+        s.reason = "Not now"
+        await s.confirm()
+        XCTAssertFalse(s.isDone)
+        XCTAssertTrue(s.reasonLocked)
+        s.reason = "Different"
+        XCTAssertEqual(s.reason, "Not now")
+        await s.confirm()
+        let keys = calls.calls.compactMap { $0.key }
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(keys[0], keys[1])
+        XCTAssertTrue(s.isDone)
+    }
+
+    func test_staleRefusal_keepsTheSheetOpenWithTheMessage() async {
+        let (m, reads, calls) = await make(pending: [waiting()])
+        let held = calls.enqueuePending(.approveWithdrawalRequest)
+        let s = sheet(.approve, waiting(), m, reads)
+        let t = Task { @MainActor in await s.confirm() }
+        for _ in 0..<200 where !s.isSending { await Task.yield() }
+        reads.pendingRequestsListeners.push(.loaded([]))          // the listener removes it while the call is out
+        held.fail(BankError.refused("Robin has only $5.00 available."))
+        await t.value
+        XCTAssertFalse(s.isDone)
+        XCTAssertEqual(s.error, .refused("Robin has only $5.00 available."))
+    }
+
+    func test_itemRemovedWhileOpen_disablesConfirm_andSendsNothing() async {
+        let (m, reads, calls) = await make(pending: [waiting()], rates: [rate])
+        let s = sheet(.approve, waiting(), m, reads)
+        let r = RequestActionSheetModel(action: .approveRate, change: rate, requests: m, reads: reads)
+        XCTAssertTrue(s.canConfirm)
+        XCTAssertNil(s.unavailableMessage)
+        reads.pendingRequestsListeners.push(.loaded([]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        XCTAssertFalse(s.canConfirm)
+        XCTAssertEqual(s.unavailableMessage, "This request is no longer waiting.")
+        XCTAssertEqual(r.unavailableMessage, "This rate change is no longer waiting.")
+        await s.confirm()
+        await r.confirm()
+        XCTAssertTrue(calls.calls.isEmpty)
+        XCTAssertFalse(s.isDone)
+        XCTAssertFalse(r.isDone)
+    }
+
+    func test_itemsNotLoaded_confirmIsDisabled() async {
+        let reads = FakeBankReading()
+        let calls = FakeBankCalling()
+        let m = RequestsModel(identity: pat, reads: reads, calls: calls)
+        m.start()
+        let s = sheet(.approve, waiting(), m, reads)
+        XCTAssertFalse(s.canConfirm)
+        XCTAssertNil(s.unavailableMessage)
+        await s.confirm()
+        XCTAssertTrue(calls.calls.isEmpty)
+        XCTAssertFalse(s.isDone)
+    }
+
+    func test_reversedEntryOnTheOwnersRow_usesTheNoMoneySentence() async {
+        let d = done()
+        let (m, reads, _) = await make(completed: [d])
+        let reversedRow = LedgerRow(id: "t-1_0", userId: "member-1", amount: Cents(value: 1_000), direction: .debit, type: .withdrawal, rawType: "withdrawal",
+                                    description: "Game pass", timestamp: t0, businessDate: "2023-11-14", transferId: "t-1", balanceAfter: nil,
+                                    requestId: "done-1", reverses: nil, reversedBy: "t-2_0")
+        reads.rowsResult = .success([reversedRow])
+        let u = sheet(.undo, d, m, reads), c = sheet(.cancel, d, m, reads)
+        XCTAssertEqual(u.consequence, "$10.00 goes back to Robin and the request waits for a decision again.", "before the entries load")
+        await u.loadEntries(); await c.loadEntries()
+        XCTAssertEqual(u.consequence, "The request waits for a decision again and $10.00 is held.")
+        XCTAssertEqual(c.consequence, "The request is marked cancelled.")
     }
 }

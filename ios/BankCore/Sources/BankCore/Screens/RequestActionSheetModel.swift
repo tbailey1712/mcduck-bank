@@ -59,13 +59,29 @@ public final class RequestActionSheetModel {
         }
     }
 
-    private var name: String { RequestsModel.ownerName(owner) }
+    /// The owner as the lists hold them now (the balance changes while a sheet is open); the one given at the start until then.
+    private var liveOwner: Account? {
+        if case .loaded(let all) = requests.items {
+            for item in all { if case .withdrawal(let r, let o) = item, r.id == subjectId, let o { return o } }
+        }
+        if case .loaded(let done) = requests.completed, let o = done.first(where: { $0.id == subjectId })?.owner { return o }
+        return owner
+    }
+    private var name: String { RequestsModel.ownerName(liveOwner) }
     private var amountText: String { request.map { Money.format($0.amount) } ?? "" }
 
     /// True when undoing or cancelling this request moves money back: an approved request whose entry is not reversed.
     public var movesMoney: Bool {
         guard let request else { return false }
+        // The entries, once read, are fresher than the list: an entry reversed since (from Customers) moves nothing.
+        if case .loaded(let rows) = entries, rows.contains(where: { $0.reversedBy != nil }) { return false }
         return request.status == .approved && request.reversedByTransferId == nil
+    }
+
+    /// The bank will refuse this approval (the balance does not cover it); the sheet says so instead of promising a balance.
+    public var approvalWillBeRefused: Bool {
+        guard action == .approve, let request, let o = liveOwner else { return false }
+        return RequestsModel.exceedsBalance(request, owner: o)
     }
 
     /// One plain sentence saying what Confirm will do.
@@ -73,7 +89,8 @@ public final class RequestActionSheetModel {
         switch action {
         case .approve:
             guard let request else { return "" }
-            if let owner {
+            if let owner = liveOwner {
+                if RequestsModel.exceedsBalance(request, owner: owner) { return RequestsModel.exceedsBalanceText(owner: owner) }
                 let after = Cents(value: owner.balance.value - request.amount.value)
                 return "\(name)'s balance goes from \(Money.format(owner.balance)) to \(Money.format(after))."
             }
@@ -115,6 +132,7 @@ public final class RequestActionSheetModel {
             out.append(("Decision", "Cancelled by \(name)"))
         }
         if let at = request.decidedAt { out.append(("Decided on", Self.dateText(at))) }
+        else if request.status == .cancelled { out.append(("Cancelled on", Self.dateText(request.updatedAt))) }
         if let reason = request.reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
             out.append(("Note", reason))
         }
@@ -151,6 +169,9 @@ public final class RequestActionSheetModel {
         set { guard !reasonLocked else { return }; text = newValue }
     }
 
+    /// Said under the field: the person who asked sees the reason.
+    public var reasonNote: String? { showsReason ? "The note is saved with the request and sent to the person who asked." : nil }
+
     private var trimmedReason: String { reason.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// The model's own wording for a too-long reason; shown once the person has typed something.
@@ -168,8 +189,24 @@ public final class RequestActionSheetModel {
         }
     }
 
+    /// Approve, reject and the rate actions only make sense while the item is in the waiting list.
+    private var isWaitingKind: Bool { action == .approve || action == .reject || action == .approveRate || action == .rejectRate }
+
+    /// Nil while the lists have not loaded (nothing can be said yet).
+    private var stillWaiting: Bool? {
+        guard case .loaded(let all) = requests.items else { return nil }
+        return all.contains { $0.id == subjectId }
+    }
+
+    /// Shown instead of letting Confirm do nothing: the item left the list (decided elsewhere, cancelled by its owner, replaced).
+    public var unavailableMessage: String? {
+        guard isWaitingKind, !isSending, !isDone, stillWaiting == false else { return nil }
+        return change != nil ? "This rate change is no longer waiting." : "This request is no longer waiting."
+    }
+
     public var canConfirm: Bool {
         guard !isSending, !isDone, modelAllows else { return false }
+        if isWaitingKind && stillWaiting != true { return false }
         if reasonProblem != nil { return false }
         if needsReason && trimmedReason.isEmpty { return false }
         return true
@@ -201,20 +238,15 @@ public final class RequestActionSheetModel {
         case .rejectRate: if let change { await requests.rejectRate(change) }
         }
         if let kept = keptReason { text = kept }     // keep what the kept attempt sent
-        let failed = error != nil || requests.isStale(subjectId)
+        // Confirm was enabled, so the item was waiting and the model's guards held: no error and no stale card means it was sent
+        // and accepted. (Only that counts; a call that did not happen never closes the sheet.)
         isSending = false
+        let failed = error != nil || requests.isStale(subjectId)
         guard !failed else { return }
         switch action {
-        case .undo, .cancel:
-            isDone = requests.keptCompletedAction(for: subjectId) == nil
-        default:
-            isDone = requests.decision(for: subjectId) != nil || !stillWaiting
+        case .undo, .cancel: isDone = requests.keptCompletedAction(for: subjectId) == nil
+        default: isDone = true
         }
-    }
-
-    private var stillWaiting: Bool {
-        if case .loaded(let all) = requests.items { return all.contains { $0.id == subjectId } }
-        return true
     }
 
     // MARK: entries
