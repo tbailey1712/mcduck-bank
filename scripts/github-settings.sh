@@ -123,6 +123,7 @@ verify_ruleset() {
   checks=$(read_api "/repos/$REPO/rulesets/$id" \
     --jq '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | sort | join(",")')
   bypass=$(read_api "/repos/$REPO/rulesets/$id" --jq '.bypass_actors | length')
+  want_checks=$(printf '%s' "$want_checks" | tr ',' '\n' | sort | paste -sd, -)
   if [ "$enforcement" = "active" ] && [ "$checks" = "$want_checks" ] && [ "$bypass" = "$want_bypass" ]; then
     echo "OK        ruleset $name: enforcement $enforcement, required checks [$checks], bypass actors $bypass"
   else

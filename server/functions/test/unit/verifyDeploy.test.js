@@ -374,3 +374,72 @@ test('precheck-removed: a failing list call is a failure, never a pass', async (
   const r = await cli(['--project', 'proj', '--precheck-removed'], { run });
   assert.notEqual(r.code, 0);
 });
+
+// Fail closed: when the codebase label cannot be relied on, the precheck refuses rather than passes silently.
+const text = (r) => [...r.out, ...r.err].join('\n');
+
+test('precheck-removed: an empty list passes (first deploy)', async () => {
+  const run = fakeRunner({ funcs: [], jobs: [], afterPause: [] });
+  assert.equal((await cli(['--project', 'proj', '--precheck-removed'], { run })).code, 0);
+});
+
+test('precheck-removed: no listed function carries the label but names match exports -> cannot tell, exit 1', async () => {
+  const run = fakeRunner({ funcs: [fn('alpha'), fn('beta'), fn('oldone')], jobs: [], afterPause: [] });
+  const r = await cli(['--project', 'proj', '--precheck-removed'], { run });
+  assert.equal(r.code, 1);
+  assert.match(text(r), /cannot tell which codebase these functions belong to/);
+  assert.match(text(r), /alpha/);
+  assert.equal(run.log.length, 1);
+});
+
+test('precheck-removed: a function matching an export but lacking the label -> cannot tell, exit 1, names listed', async () => {
+  const run = fakeRunner({ funcs: [labelled('alpha'), fn('beta')], jobs: [], afterPause: [] });
+  const r = await cli(['--project', 'proj', '--precheck-removed'], { run });
+  assert.equal(r.code, 1);
+  assert.match(text(r), /cannot tell which codebase these functions belong to/);
+  assert.match(text(r), /beta/);
+});
+
+test('precheck-removed: a name matching an export is this codebase even under another label (not a removal)', async () => {
+  const run = fakeRunner({ funcs: [labelled('alpha'), labelled('beta', 'other')], jobs: [], afterPause: [] });
+  assert.equal((await cli(['--project', 'proj', '--precheck-removed'], { run })).code, 0);
+});
+
+test('precheck-removed: unlabelled functions that match no export are ignored when nothing is ambiguous', async () => {
+  const run = fakeRunner({ funcs: [fn('somethingelse')], jobs: [], afterPause: [] });
+  assert.equal((await cli(['--project', 'proj', '--precheck-removed'], { run })).code, 0);
+});
+
+test('precheck-removed: removed and ambiguous together report both, exit 1', async () => {
+  const run = fakeRunner({ funcs: [labelled('alpha'), labelled('gone'), fn('beta')], jobs: [], afterPause: [] });
+  const r = await cli(['--project', 'proj', '--precheck-removed'], { run });
+  assert.equal(r.code, 1);
+  assert.match(text(r), /firebase functions:delete gone --region us-central1 --project proj/);
+  assert.match(text(r), /cannot tell/);
+});
+
+// --index <path>: which index.js the exports are read from (default: the one next to the script).
+test('--index reads the exports from the named file, for the precheck', async () => {
+  const files = [];
+  const readFile = (p) => { files.push(p); return 'exports.zeta = callable(\'zeta\', h);\n'; };
+  const run = fakeRunner({ funcs: [labelled('zeta')], jobs: [], afterPause: [] });
+  const out = []; const err = [];
+  const code = await main(['--project', 'proj', '--precheck-removed', '--index', 'some/index.js'], {
+    run, fetch: unauth, indexSource: SOURCE, readFile, stdout: (l) => out.push(l), stderr: (l) => err.push(l),
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(files, ['some/index.js']);
+  // With the injected SOURCE alone, labelled zeta would be a removed function:
+  const code2 = await main(['--project', 'proj', '--precheck-removed'], {
+    run, fetch: unauth, indexSource: SOURCE, readFile, stdout: () => {}, stderr: () => {},
+  });
+  assert.equal(code2, 1);
+});
+
+test('--index with an unreadable file fails closed', async () => {
+  const readFile = () => { throw new Error('ENOENT: no such file'); };
+  const code = await main(['--project', 'proj', '--precheck-removed', '--index', 'nope.js'], {
+    run: fakeRunner({ funcs: [], jobs: [], afterPause: [] }), fetch: unauth, indexSource: SOURCE, readFile, stdout: () => {}, stderr: () => {},
+  });
+  assert.notEqual(code, 0);
+});

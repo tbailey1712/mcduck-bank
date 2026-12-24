@@ -6,6 +6,8 @@
 //   node scripts/verify-deploy.js --project <id> --schedules <paused|enabled>
 //        [--allow-pause] [--last-deployed <sha> --this <sha>]
 //   node scripts/verify-deploy.js --project <id> --precheck-removed
+// Both forms accept --index <path>: the index.js whose exports are the wanted functions (default: the one beside this
+// script). The script needs nothing but Node built-ins, so it can be run from a copy kept elsewhere.
 //
 // --precheck-removed (run BEFORE a deploy that is made without --force): makes only the functions list call and fails
 // if a deployed function of codebase "server" is no longer exported by index.js. Without --force the Firebase CLI
@@ -109,14 +111,24 @@ async function probeCallable(project, name, fetchFn) {
 const CODEBASE = 'server'; // server/firebase.json; the CLI labels each function with firebase-functions-codebase
 const CODEBASE_LABEL = 'firebase-functions-codebase';
 
-// Deployed functions of this codebase (by the CLI's own label; an unlabelled function belongs to the CLI's
-// "default" codebase, which this deploy never deletes from) that index.js does not export. [{ name, region }]
-function removedFunctions(expected, listed) {
+// Classifies the deployed functions for the pre-deploy check. A listed function whose name matches an index.js export
+// is this codebase's whatever its label says. A function labelled with this codebase that index.js does not export is
+// removed. If the label cannot be relied on (a matching function lacks it, or no function carries it although some
+// names match), `ambiguous` lists the matching names and the caller must fail: it cannot tell which codebase they
+// belong to, so it cannot tell what a deploy would delete. Unlabelled functions that match nothing are not ours (the
+// CLI files them under its "default" codebase). { removed: [{name, region}], ambiguous: [name] }
+function classifyDeployed(expected, listed) {
   const known = new Set([...expected.callables, ...expected.schedules].map((n) => n.toLowerCase()));
-  return listed
-    .filter((f) => f.labels && f.labels[CODEBASE_LABEL] === CODEBASE)
-    .filter((f) => !known.has(shortName(f).toLowerCase()))
+  const labelOf = (f) => (f.labels ? f.labels[CODEBASE_LABEL] : undefined);
+  const matching = listed.filter((f) => known.has(shortName(f).toLowerCase()));
+  const anyLabelled = listed.some((f) => labelOf(f) === CODEBASE);
+  const removed = listed
+    .filter((f) => labelOf(f) === CODEBASE && !known.has(shortName(f).toLowerCase()))
     .map((f) => ({ name: shortName(f), region: (String(f.name).match(/\/locations\/([^/]+)\//) || [])[1] || REGION }));
+  let ambiguous = [];
+  if (matching.length && !anyLabelled) ambiguous = matching.map(shortName);
+  else ambiguous = matching.filter((f) => labelOf(f) === undefined).map(shortName);
+  return { removed, ambiguous };
 }
 
 const gcloudJson = (run, args) => JSON.parse(run(['gcloud', ...args]) || '[]');
@@ -161,19 +173,31 @@ function parseArgs(argv) {
   return out;
 }
 
-const USAGE = 'usage: verify-deploy.js --project <id> --precheck-removed | --project <id> --schedules <paused|enabled> [--allow-pause] [--last-deployed <40-hex sha> --this <40-hex sha>] (the ancestor check needs full git history)';
+const USAGE = 'usage (either form also takes --index <path>): verify-deploy.js --project <id> --precheck-removed | --project <id> --schedules <paused|enabled> [--allow-pause] [--last-deployed <40-hex sha> --this <40-hex sha>] (the ancestor check needs full git history)';
 
-// io: { run, fetch, indexSource, stdout, stderr }, all injectable. Returns the exit code.
+// io: { run, fetch, indexSource, readFile (optional), stdout, stderr }, all injectable. Returns the exit code.
 async function main(argv, io) {
   const { run, fetch: fetchFn, indexSource, stdout, stderr } = io;
   const args = parseArgs(argv);
+  let source = indexSource;
+  if (args.index !== undefined) {
+    try { source = (io.readFile || ((f) => fs.readFileSync(f, 'utf8')))(args.index); } catch (e) {
+      stderr(`cannot read --index ${args.index}: ${String(e.message).split('\n')[0]}`);
+      return 1;
+    }
+  }
   if (args['precheck-removed'] === true) {
     if (!args.project) { stderr(USAGE); return 2; }
     try {
-      const removed = removedFunctions(expectedFunctions(indexSource), gcloudJson(run, ['functions', 'list', '--v2', '--project', args.project, '--format=json']));
-      if (!removed.length) { stdout('precheck: no deployed function of this codebase is missing from index.js'); return 0; }
-      stderr(`refused: ${removed.length} deployed function(s) are no longer in index.js. A deploy without --force would stop part-way, after the rules and indexes were released. Delete them first (see "A function removed from source" in server/DEPLOY.md), then re-run the job:`);
-      for (const r of removed) stderr(`  firebase functions:delete ${r.name} --region ${r.region} --project ${args.project}`);
+      const { removed, ambiguous } = classifyDeployed(expectedFunctions(source), gcloudJson(run, ['functions', 'list', '--v2', '--project', args.project, '--format=json']));
+      if (!removed.length && !ambiguous.length) { stdout('precheck: no deployed function of this codebase is missing from index.js'); return 0; }
+      if (removed.length) {
+        stderr(`refused: ${removed.length} deployed function(s) are no longer in index.js. A deploy without --force would stop part-way, after the rules and indexes were released. Delete them first (see "A function removed from source" in server/DEPLOY.md), then re-run the job:`);
+        for (const r of removed) stderr(`  firebase functions:delete ${r.name} --region ${r.region} --project ${args.project}`);
+      }
+      if (ambiguous.length) {
+        stderr(`refused: cannot tell which codebase these functions belong to (the firebase-functions-codebase label is missing), so cannot tell what a deploy would delete: ${ambiguous.join(', ')}. Nothing was deployed. See "The precheck cannot tell the codebase" in server/DEPLOY.md.`);
+      }
       return 1;
     } catch (e) {
       stderr(`precheck failed: ${String(e.message).split('\n')[0]}`);
@@ -195,7 +219,7 @@ async function main(argv, io) {
   let result;
   try {
     result = await verify({
-      project: args.project, schedules: args.schedules, allowPause: args['allow-pause'] === true, indexSource, run, fetch: fetchFn, log: stdout,
+      project: args.project, schedules: args.schedules, allowPause: args['allow-pause'] === true, indexSource: source, run, fetch: fetchFn, log: stdout,
     });
   } catch (e) {
     stderr(String(e.message).split('\n')[0]);
@@ -207,7 +231,7 @@ async function main(argv, io) {
   return fatal.length ? 1 : 0;
 }
 
-module.exports = { expectedFunctions, checkFunctions, checkSchedules, removedFunctions, isAncestor, probeCallable, verify, jobName, main };
+module.exports = { expectedFunctions, checkFunctions, checkSchedules, classifyDeployed, isAncestor, probeCallable, verify, jobName, main };
 
 if (require.main === module) {
   const run = (cmd) => execFileSync(cmd[0], cmd.slice(1), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
