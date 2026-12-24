@@ -90,7 +90,9 @@ resource "google_project_iam_member" "deployer_read" {
 # grant is kept because nothing in firebase-tools 15.40.0 sets a build account (grep: no buildConfig.serviceAccount),
 # so function builds run as Google's default build account, which is this one on these projects; whether the deployer
 # must act as it for a build is not shown by the source, and removing it could only be learned by a failed deploy.
-# Revisit after the first staging deploy shows it unneeded.
+# It also covers a rollback THROUGH THE PIPELINE: the align step then sets each scheduler job's token back to the default
+# account, which needs act-as on it (gh-deployer's cloudscheduler.admin does the update). Revisit after the first staging
+# deploy shows builds do not need it, but keep it while rollbacks may put tokens back.
 resource "google_service_account_iam_member" "deployer_acts_as_runtime" {
   service_account_id = "projects/${var.project_id}/serviceAccounts/${var.runtime_service_account_email}"
   role               = "roles/iam.serviceAccountUser"

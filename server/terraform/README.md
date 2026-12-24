@@ -144,6 +144,7 @@ Save the plan to the git-ignored file (`-out=<env>.plan`) and apply that exact f
 Point-in-time recovery for both projects and delete protection for staging. Per project, with `<env>`:
 
 1. In `<env>.tfvars` set `database_pitr_enabled = true`; in `staging.tfvars` also set `database_delete_protection = true` (production already is).
+   Commit the edited `.tfvars` files to the same pull request before it is merged: they are tracked, so otherwise the repository would not describe what is applied, and the next plan would propose undoing it.
 2. Initialise for that project, and run the guards from section 3 (ownership check, then the project id match). If a guard prints STOP, do not continue.
 
 ```sh
@@ -197,7 +198,7 @@ All are additive `google_project_iam_member` grants. No owner, editor, `resource
 | `roles/serviceusage.serviceUsageConsumer` | Let the CLI use project APIs. |
 | custom `ghDeployerRead` | Only `firebase.projects.get` and `datastore.databases.get`. If a staging deploy reports a missing permission, add that single permission here; never add a predefined viewer role. |
 | `roles/iam.serviceAccountUser` (on `functions-runtime`) | Deploy functions that run as it. |
-| `roles/iam.serviceAccountUser` (on the default compute account) | Kept until a staging deploy shows builds do not need it (the CLI sets no build account). |
+| `roles/iam.serviceAccountUser` (on the default compute account) | Kept: builds may need it (the CLI sets no build account), and the pipeline's align step needs it to put a job token back on the default account after a rollback. |
 
 ## Alerts
 

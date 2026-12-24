@@ -82,6 +82,20 @@ runs:
         GCP_PROJECT_ID: ${{ inputs.project-id }}
         DEPLOY_FORCE: ${{ inputs.force }}
       run: bash .github/scripts/deploy-server.sh
+    # Runs only when the deploy step succeeded (a failed step stops the job before this one). The CLI sets each scheduled
+    # function's invoker on every deploy but never changes the token account of an existing Cloud Scheduler job, so this
+    # makes each job follow its function's deployed account (functions-runtime, or the default account after a rollback).
+    # gh-deployer can do it: roles/cloudscheduler.admin (list, update, pause jobs), roles/cloudfunctions.admin (list), and
+    # roles/iam.serviceAccountUser on functions-runtime AND on the default compute account (the latter grant is kept in
+    # identity.tf, which also covers a rollback through the pipeline that puts the token back on the default account).
+    - name: Align the scheduled jobs with their functions
+      shell: bash
+      working-directory: server/functions
+      env:
+        GCP_PROJECT_ID: ${{ inputs.project-id }}
+      run: |
+        set -euo pipefail
+        node scripts/align-schedules.js --project "$GCP_PROJECT_ID" 2>&1 | sed -E -u 's/[0-9]{10,}/<digits>/g'
     - name: Verify the deploy
       shell: bash
       working-directory: server/functions
