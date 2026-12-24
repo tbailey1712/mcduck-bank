@@ -36,7 +36,11 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .task { await launch() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await session.refreshRole(); await push.retryRegistration() } }
+            if phase == .active {
+                // Independent: a slow token refresh or check-in must not hold up push registration.
+                Task { await session.refreshRole() }
+                Task { await push.retryRegistration() }
+            }
         }
         .onChange(of: session.state) { _, state in sessionChanged(state) }
         .sheet(isPresented: Binding(get: { push.showsPrePrompt }, set: { if !$0 { push.notNow() } })) {
@@ -281,6 +285,7 @@ struct SignedInView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 summary?.sceneBecameActive()   // "This month" moves on at the Chicago month boundary
+                requests?.refreshCompletedIfStale()   // decisions made on another device
                 Task { await profile.refreshNotifications() }
             }
         }

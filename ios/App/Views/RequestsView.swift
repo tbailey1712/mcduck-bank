@@ -48,6 +48,7 @@ struct RequestsView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Theme.surface)
+        .onAppear { model.refreshCompletedIfStale() }
         #if os(iOS)
         .refreshable { await model.refreshCompleted() }
         #endif

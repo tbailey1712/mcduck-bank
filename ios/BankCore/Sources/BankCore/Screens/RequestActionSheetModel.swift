@@ -128,11 +128,10 @@ public final class RequestActionSheetModel {
         out.append(("Status", RequestsModel.statusText(request)))
         if let by = request.decidedBy {
             out.append(("Decided by", requests.accountName(for: by) ?? "The banker"))
-        } else if request.status == .cancelled {
-            out.append(("Decision", "Cancelled by \(name)"))
         }
+        // A cancelled request with no recorded decider says only that it was cancelled, and when: nobody is named.
         if let at = request.decidedAt { out.append(("Decided on", Self.dateText(at))) }
-        else if request.status == .cancelled { out.append(("Cancelled on", Self.dateText(request.updatedAt))) }
+        else if request.status == .cancelled { out.append(("Cancelled", Self.dateText(request.updatedAt))) }
         if let reason = request.reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
             out.append(("Note", reason))
         }
@@ -170,7 +169,13 @@ public final class RequestActionSheetModel {
     }
 
     /// Said under the field: the person who asked sees the reason.
-    public var reasonNote: String? { showsReason ? "The note is saved with the request and sent to the person who asked." : nil }
+    public var reasonNote: String? {
+        switch action {
+        case .reject: return "The note is saved with the request and sent to the person who asked."
+        case .undo, .cancel: return "Recorded and sent to the person who asked."
+        default: return nil
+        }
+    }
 
     private var trimmedReason: String { reason.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -224,29 +229,24 @@ public final class RequestActionSheetModel {
         }
     }
 
-    /// Sends the action. The sheet closes (`isDone`) only when the server accepted it.
+    /// Sends the action. The sheet closes (`isDone`) only when `RequestsModel` reports that the server accepted it.
     public func confirm() async {
         guard canConfirm else { return }
         isSending = true
         let note = trimmedReason
+        // The model reports whether the server accepted the action; that, and nothing inferred, closes the sheet.
+        let accepted: Bool
         switch action {
-        case .approve: if let request { await requests.approve(request) }
-        case .reject: if let request { await requests.reject(request, reason: note) }
-        case .undo: await requests.undo(subjectId, reason: note)
-        case .cancel: await requests.cancelDecided(subjectId, reason: note)
-        case .approveRate: if let change { await requests.approveRate(change) }
-        case .rejectRate: if let change { await requests.rejectRate(change) }
+        case .approve: accepted = if let request { await requests.approve(request) } else { false }
+        case .reject: accepted = if let request { await requests.reject(request, reason: note) } else { false }
+        case .undo: accepted = await requests.undo(subjectId, reason: note)
+        case .cancel: accepted = await requests.cancelDecided(subjectId, reason: note)
+        case .approveRate: accepted = if let change { await requests.approveRate(change) } else { false }
+        case .rejectRate: accepted = if let change { await requests.rejectRate(change) } else { false }
         }
         if let kept = keptReason { text = kept }     // keep what the kept attempt sent
-        // Confirm was enabled, so the item was waiting and the model's guards held: no error and no stale card means it was sent
-        // and accepted. (Only that counts; a call that did not happen never closes the sheet.)
         isSending = false
-        let failed = error != nil || requests.isStale(subjectId)
-        guard !failed else { return }
-        switch action {
-        case .undo, .cancel: isDone = requests.keptCompletedAction(for: subjectId) == nil
-        default: isDone = true
-        }
+        if accepted { isDone = true }
     }
 
     // MARK: entries

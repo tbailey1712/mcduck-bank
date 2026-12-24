@@ -19,10 +19,21 @@ struct CompletedRequestsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterMd) {
-            Text("Completed")
-                .textStyle(Theme.Typography.titleMd)
-                .foregroundStyle(Theme.onSurface)
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Completed")
+                    .textStyle(Theme.Typography.titleMd)
+                    .foregroundStyle(Theme.onSurface)
+                    .accessibilityAddTraits(.isHeader)
+                #if os(macOS)
+                // The Mac has no pull-to-refresh: a small button reads the first page again.
+                Spacer()
+                if model.isRefreshingCompleted { ProgressView().controlSize(.small) }
+                Button("Refresh") { model.refreshCompletedIfStale() }
+                    .buttonStyle(.plain)
+                    .textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.gold)
+                    .disabled(model.isRefreshingCompleted)
+                #endif
+            }
             if let refresh = model.completedRefreshError, case .loaded = model.completed {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
                     Text("The list may be out of date. \(ErrorStateView.message(for: refresh))")
@@ -110,9 +121,15 @@ struct CompletedRow: View {
                     .textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.onSurfaceVariant)
             }
             .accessibilityElement(children: .combine)
-            HStack(spacing: Theme.Spacing.gutterMd) {
-                if item.canUndo || kept == .undo { button(.undo) }
-                if item.canCancel || kept == .cancel { button(.cancel) }
+            if let why = item.unavailableReason, kept == nil {
+                Text(why)
+                    .textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.onSurfaceVariant)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(spacing: Theme.Spacing.gutterMd) {
+                    if item.canUndo || kept == .undo { button(.undo) }
+                    if item.canCancel || kept == .cancel { button(.cancel) }
+                }
             }
             if let error = model.completedErrors[id] {
                 Text(error.message)

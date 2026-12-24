@@ -10,8 +10,10 @@ import Observation
 ///
 /// Managers also get the completed (decided) requests: a paged one-shot read from the server, never a listener and
 /// never part of `items`, so a failure of either list leaves the other alone. It is read again from the first page after
-/// every approve, reject, undo and cancel that the server ACCEPTED, on `retry()` and whenever the model is started again
-/// (a refusal or an unknown outcome reloads nothing: the row, its error and its kept key stay). Undo (back to waiting) and
+/// every approve, reject, undo and cancel that the server ACCEPTED (started, never awaited by the action), on `retry()`,
+/// whenever the model is started again, when the Requests screen appears or the app comes back (`refreshCompletedIfStale()`),
+/// and when a waiting request leaves the list without a decision made here (decided on another device). A refusal or an
+/// unknown outcome reloads nothing: the row, its error and its kept key stay. Undo (back to waiting) and
 /// Cancel (reverses the entry) each need a reason and follow the kept-key rules of approve and reject. A kept undo or
 /// cancel ends when its own action succeeds or is definitely refused, when a loaded list shows it landed, when the request
 /// shows up in the waiting listener, or on `stop()`.
@@ -66,7 +68,11 @@ public final class RequestsModel {
         public let canUndo: Bool
         /// Cancel is for an approved request.
         public let canCancel: Bool
+        /// Why an approved request has no buttons: its entry cannot be found. Nil for every other row.
+        public let unavailableReason: String?
     }
+
+    public static let entryNotFoundText = "This request's entry cannot be found. Correct it with an ordinary entry."
 
     public static let completedPageSize = 20
     public static let skippedNotice = "Some entries could not be shown."
@@ -98,6 +104,8 @@ public final class RequestsModel {
     /// The latest read of the first page failed while a list was already loaded: the list stays, this says why it may be
     /// out of date. Cleared by the next successful read.
     public private(set) var completedRefreshError: BankError?
+    /// A read of the first page of completed requests is running (the first load or a refresh); the list stays meanwhile.
+    public private(set) var isRefreshingCompleted = false
     /// What the server (or the model) said about the latest undo or cancel of a request: shown on its row.
     public private(set) var completedErrors: [String: BankError] = [:]
     private var completedWorking: Set<String> = []
@@ -148,6 +156,7 @@ public final class RequestsModel {
         requests = .loading
         accounts = .loading
         rateChanges = .loading
+        lastShown = [:]
         reloadCompleted(showLoading: true)
         let gen = generation
         listeners = [
@@ -170,6 +179,7 @@ public final class RequestsModel {
         completedGeneration += 1
         completedTask?.cancel()
         isLoadingMoreCompleted = false
+        isRefreshingCompleted = false
         // Leaving the screen ends every kept undo or cancel; a call still in flight is told apart by `generation`.
         completedAttempts = [:]
         completedErrors = [:]
@@ -234,6 +244,12 @@ public final class RequestsModel {
         for id in working where !ids.contains(id) && retained[id] == nil {
             if let item = lastShown[id] { retained[id] = item }
         }
+        // A waiting request that left while no decision of ours was in flight or just accepted was decided or cancelled
+        // elsewhere: the completed list is stale. (Ours reloads once, when the call returns.)
+        let leftElsewhere = lastShown.contains { id, item in
+            if case .withdrawal = item { return !ids.contains(id) && !working.contains(id) && decided[id] == nil }
+            return false
+        }
         for id in decided.keys where !ids.contains(id) { decided[id] = nil }
         for id in retained.keys where ids.contains(id) { retained[id] = nil }   // it came back
         // Nothing to keep for an item that is gone (and not being decided, not shown as stale).
@@ -243,6 +259,7 @@ public final class RequestsModel {
         }
         endKeptAttemptsShownWaiting()
         lastShown = Dictionary(now.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if leftElsewhere { reloadCompleted(showLoading: false) }
     }
     @ObservationIgnored private var lastShown: [String: Item] = [:]
 
@@ -357,39 +374,47 @@ public final class RequestsModel {
         errors[id] = nil
     }
 
-    public func approve(_ request: WithdrawalRequest) async {
+    /// The six actions the detail sheet calls return true only when the server call was sent and answered with success
+    /// (a retry that the server answers with its stored success counts); after that the completed reload is started, not awaited.
+    @discardableResult
+    public func approve(_ request: WithdrawalRequest) async -> Bool {
         let id = request.id
         let succeeded = await decide(id: id, decision: .approved, reason: nil) { calls, key in
             _ = try await calls.approveWithdrawalRequest(key: key, requestId: id)
         }
-        if succeeded { await reloadCompletedAndWait() }
+        if succeeded { reloadCompleted(showLoading: false) }
+        return succeeded
     }
 
     /// `reason` is optional: trimmed, and blank sends no reason at all.
-    public func reject(_ request: WithdrawalRequest, reason: String?) async {
+    @discardableResult
+    public func reject(_ request: WithdrawalRequest, reason: String?) async -> Bool {
         let id = request.id
         let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         let note = (trimmed?.isEmpty ?? true) ? nil : trimmed
         if let note, let problem = Self.reasonProblem(note), canReject(id), itemExists(id) {
             errors[id] = .refused(problem)
-            return
+            return false
         }
         let succeeded = await decide(id: id, decision: .rejected, reason: note) { calls, key in
             try await calls.rejectWithdrawalRequest(key: key, requestId: id, reason: note)
         }
-        if succeeded { await reloadCompletedAndWait() }
+        if succeeded { reloadCompleted(showLoading: false) }
+        return succeeded
     }
 
-    public func approveRate(_ change: RateChange) async {
+    @discardableResult
+    public func approveRate(_ change: RateChange) async -> Bool {
         let id = change.id
-        await decide(id: id, decision: .approved, reason: nil) { calls, key in
+        return await decide(id: id, decision: .approved, reason: nil) { calls, key in
             try await calls.approveRateChange(key: key, rateChangeId: id)
         }
     }
 
-    public func rejectRate(_ change: RateChange) async {
+    @discardableResult
+    public func rejectRate(_ change: RateChange) async -> Bool {
         let id = change.id
-        await decide(id: id, decision: .rejected, reason: nil) { calls, key in
+        return await decide(id: id, decision: .rejected, reason: nil) { calls, key in
             try await calls.rejectRateChange(key: key, rateChangeId: id)
         }
     }
@@ -461,7 +486,8 @@ public final class RequestsModel {
                 let hasEntry = r.status == .approved && (r.transferId != nil || r.reversedByTransferId != nil)
                 return CompletedItem(request: r, owner: byId[r.userId], statusText: Self.statusText(r),
                                      dateText: Self.completedDateText(r, now: today), canUndo: r.status != .pending && (r.status != .approved || hasEntry),
-                                     canCancel: hasEntry)
+                                     canCancel: hasEntry,
+                                     unavailableReason: r.status == .approved && !hasEntry ? Self.entryNotFoundText : nil)
             })
         }
     }
@@ -516,15 +542,20 @@ public final class RequestsModel {
     }
 
     /// Pull to refresh: the first page again (the list stays until it arrives).
-    public func refreshCompleted() async { await reloadCompletedAndWait(showLoading: false) }
+    public func refreshCompleted() async {
+        reloadCompleted(showLoading: false)
+        await waitForCompleted()
+    }
+
+    /// The Requests screen appeared or the app came back: read the first page again unless a read is already running (the
+    /// first load included). No loading skeleton; the list stays on failure. Nothing for a member or a stopped model.
+    public func refreshCompletedIfStale() {
+        guard identity.role == .manager, started, !isRefreshingCompleted else { return }
+        reloadCompleted(showLoading: false)
+    }
 
     nonisolated private static func bankError(_ error: Error) -> BankError {
         (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
-    }
-
-    private func reloadCompletedAndWait(showLoading: Bool = false) async {
-        reloadCompleted(showLoading: showLoading)
-        await waitForCompleted()
     }
 
     /// Waits for the completed read that is running, if any.
@@ -536,13 +567,15 @@ public final class RequestsModel {
         completedTask?.cancel()
         isLoadingMoreCompleted = false
         completedLoadMoreError = nil
-        guard identity.role == .manager, started else { return }
+        guard identity.role == .manager, started else { isRefreshingCompleted = false; return }
+        isRefreshingCompleted = true
         if showLoading { completedRefreshError = nil; completedRequests = .loading; completedNext = nil; hasSkippedEntries = false }
         let gen = completedGeneration
         completedTask = Task { [weak self] in await self?.readFirstCompletedPage(gen) }
     }
 
     private func readFirstCompletedPage(_ gen: Int) async {
+        defer { if gen == completedGeneration { isRefreshingCompleted = false } }
         do {
             let page = try await reads.decidedRequestsPage(after: nil, limit: Self.completedPageSize)
             guard gen == completedGeneration else { return }
@@ -566,9 +599,6 @@ public final class RequestsModel {
         }
     }
 
-    /// After a list was read: plain refusal messages are dropped (they describe a list that is gone); a kept key (unknown outcome) is dropped
-    /// only when the list shows its action landed (a cancel: the request reads cancelled; an undo: the whole list is read and
-    /// the request is not in it). Otherwise it stays until its own action succeeds or is definitely refused.
     /// A request the live listener shows as waiting is proof that a kept undo landed: the kept key has nothing left to do.
     /// Runs on every listener delivery and again when a call's outcome has been recorded (the listener may have answered
     /// while the call was still in flight).
@@ -580,6 +610,10 @@ public final class RequestsModel {
         }
     }
 
+    /// After a list was read: a kept key (unknown outcome) is dropped only when the list shows its action landed (a cancel: the
+    /// request reads cancelled; an undo: the whole list is read and the request is not in it); otherwise it stays until its own
+    /// action succeeds or is definitely refused. Plain refusal messages are dropped after a first page (they describe a list
+    /// that is gone), never after load-more.
     private func settleAttempts(list: [WithdrawalRequest], complete: Bool, dropRefusals: Bool) {
         let byId = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (id, attempt) in completedAttempts where !completedWorking.contains(id) {
@@ -617,27 +651,29 @@ public final class RequestsModel {
     public func canCancelDecided(_ id: String) -> Bool { canStartCompleted(id, .cancel) }
 
     /// Puts a decided request back to waiting. The reason is trimmed and required: a blank one sends nothing.
-    public func undo(_ id: String, reason: String) async {
+    @discardableResult
+    public func undo(_ id: String, reason: String) async -> Bool {
         await completedAction(id, .undo, reason) { calls, key, note in
             try await calls.reopenWithdrawalRequest(key: key, requestId: id, reason: note)
         }
     }
 
     /// Cancels a decided request (the entry of an approved one is reversed). The reason is trimmed and required.
-    public func cancelDecided(_ id: String, reason: String) async {
+    @discardableResult
+    public func cancelDecided(_ id: String, reason: String) async -> Bool {
         await completedAction(id, .cancel, reason) { calls, key, note in
             try await calls.cancelDecidedWithdrawalRequest(key: key, requestId: id, reason: note)
         }
     }
 
     private func completedAction(_ id: String, _ action: CompletedAction, _ reason: String,
-                                 run: @escaping @Sendable (BankCalling, OperationKey, String) async throws -> Void) async {
-        guard canStartCompleted(id, action) else { return }
+                                 run: @escaping @Sendable (BankCalling, OperationKey, String) async throws -> Void) async -> Bool {
+        guard canStartCompleted(id, action) else { return false }
         let note = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !note.isEmpty else { return }
+        guard !note.isEmpty else { return false }
         if let problem = Self.reasonProblem(note) {
             if completedAttempts[id] == nil { completedErrors[id] = .refused(problem) }   // never hide a kept attempt's error
-            return
+            return false
         }
         // The same action with the same reason retries with the same key; anything else is a new action.
         let attempt: CompletedAttempt
@@ -672,9 +708,10 @@ public final class RequestsModel {
         }
         completedWorking.remove(id)
         // The screen was left (or restarted) meanwhile: stop() ended this attempt, so its late answer writes nothing.
-        guard session == generation else { completedAttempts[id] = nil; completedErrors[id] = nil; return }
+        guard session == generation else { completedAttempts[id] = nil; completedErrors[id] = nil; return succeeded }
         endKeptAttemptsShownWaiting()
         // Only a success changes the list; after a refusal or an unknown outcome the row and its error stay as they are.
-        if succeeded { await reloadCompletedAndWait() }
+        if succeeded { reloadCompleted(showLoading: false) }
+        return succeeded
     }
 }

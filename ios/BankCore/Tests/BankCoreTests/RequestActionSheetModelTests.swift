@@ -105,13 +105,42 @@ final class RequestActionSheetModelTests: XCTestCase {
         XCTAssertTrue(pairs(sheet(.undo, d, m, reads)).contains("Decided by: The banker"))
     }
 
-    func test_cancelledByOwner_saysCancelledByOwnersName_andOmitsTheDate() async {
+    func test_cancelledWithNoRecordedDecider_saysCancelledWithTheDate_andNamesNoOne() async {
         let d = done("c-1", .cancelled, transfer: nil, decidedBy: nil, decidedAt: nil)
         let (m, reads, _) = await make(completed: [d])
         let p = pairs(sheet(.undo, d, m, reads))
-        XCTAssertTrue(p.contains("Decision: Cancelled by Robin"))
+        XCTAssertTrue(p.contains("Cancelled: Nov 15, 2023"), "the row's date")
+        XCTAssertFalse(p.contains { $0.contains("Cancelled by") || $0.hasPrefix("Decision") || $0.hasPrefix("Cancelled on") })
         XCTAssertFalse(p.contains { $0.hasPrefix("Decided on") || $0.hasPrefix("Decided by") })
-        XCTAssertTrue(p.contains("Cancelled on: Nov 15, 2023"), "the row's date")
+    }
+
+    func test_reasonNote_undoAndCancelSayRecordedAndSent_rejectKeepsItsWording() async {
+        let d = done()
+        let (m, reads, _) = await make(pending: [waiting()], completed: [d])
+        XCTAssertEqual(sheet(.undo, d, m, reads).reasonNote, "Recorded and sent to the person who asked.")
+        XCTAssertEqual(sheet(.cancel, d, m, reads).reasonNote, "Recorded and sent to the person who asked.")
+        XCTAssertEqual(sheet(.reject, waiting(), m, reads).reasonNote, "The note is saved with the request and sent to the person who asked.")
+        XCTAssertNil(sheet(.approve, waiting(), m, reads).reasonNote)
+    }
+
+    func test_definiteRefusal_onUndoAndCancel_keepsTheSheetOpen_andTheNextConfirmUsesANewKey() async {
+        for action in [RequestActionSheetModel.Action.undo, .cancel] {
+            let d = done()
+            let (m, reads, calls) = await make(completed: [d])
+            let method: FakeMethod = action == .undo ? .reopenWithdrawalRequest : .cancelDecidedWithdrawalRequest
+            calls.enqueueError(method, BankError.refused("This request is still waiting."))
+            let s = sheet(action, d, m, reads)
+            s.reason = "Wrong"
+            await s.confirm()
+            XCTAssertFalse(s.isDone, "\(action)")
+            XCTAssertEqual(s.error, .refused("This request is still waiting."))
+            XCTAssertTrue(s.canConfirm)
+            await s.confirm()
+            let keys = calls.calls.compactMap { $0.key }
+            XCTAssertEqual(keys.count, 2)
+            XCTAssertNotEqual(keys[0], keys[1], "a definite refusal ends the attempt: a new key")
+            XCTAssertTrue(s.isDone)
+        }
     }
 
     func test_cancel_lines_andTitle() async {
@@ -273,6 +302,7 @@ final class RequestActionSheetModelTests: XCTestCase {
         s.reason = "  Wrong child  "
         await s.confirm()
         XCTAssertTrue(calls.calls.contains { if case .reopenWithdrawalRequest(_, "done-1", "Wrong child") = $0 { return true } else { return false } })
+        XCTAssertTrue(s.isDone)
     }
 
     func test_unknownOutcome_keepsTheReasonLocked_andRetryReusesTheKey() async {
@@ -326,6 +356,8 @@ final class RequestActionSheetModelTests: XCTestCase {
         let c = sheet(.cancel, b, m, reads); c.reason = "Dup"
         await c.confirm()
         if case .cancelDecidedWithdrawalRequest(_, "b", "Dup")? = lastCall(calls) {} else { XCTFail("cancel") }
+        XCTAssertTrue(u.isDone)
+        XCTAssertTrue(c.isDone)
     }
 
     func test_confirm_rateActionsSendTheRightCalls() async {
@@ -335,8 +367,10 @@ final class RequestActionSheetModelTests: XCTestCase {
         if case .rejectRateChange(_, "rc-1")? = lastCall(calls) {} else { XCTFail("reject rate: \(String(describing: lastCall(calls)))") }
         XCTAssertTrue(rj.isDone)
         let (m2, reads2, calls2) = await make(rates: [rate])
-        await RequestActionSheetModel(action: .approveRate, change: rate, requests: m2, reads: reads2).confirm()
+        let ap = RequestActionSheetModel(action: .approveRate, change: rate, requests: m2, reads: reads2)
+        await ap.confirm()
         if case .approveRateChange(_, "rc-1")? = lastCall(calls2) {} else { XCTFail("approve rate") }
+        XCTAssertTrue(ap.isDone)
     }
 
     func test_reject_withEmptyReason_sendsNone() async {
