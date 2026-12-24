@@ -16,7 +16,7 @@ Usage: scripts/archive.sh <stage|production> <command>
 Environment:
   MCDUCK_DRY_RUN=yes      Print (redacted) the xcodebuild command(s) the step would run, and exit 0 without running them.
   MCDUCK_CI_SIGNING=manual  CI mode (GitHub Actions): manual signing with a distribution certificate and an App Store profile
-                          already installed, instead of Xcode automatic signing. Needs MCDUCK_TEAM_ID and MCDUCK_PROFILE_NAME;
+                          already installed, instead of Xcode automatic signing. Needs MCDUCK_PROFILE_NAME (upload also MCDUCK_TEAM_ID, for the export options);
                           upload also needs MCDUCK_ASC_KEY_PATH, MCDUCK_ASC_KEY_ID and MCDUCK_ASC_ISSUER_ID (App Store Connect API key).
                           The export command is not available in CI mode.
 USAGE
@@ -45,7 +45,11 @@ case "${MCDUCK_CI_SIGNING:-}" in
   *) echo "MCDUCK_CI_SIGNING must be 'manual' or unset." >&2; exit 1 ;;
 esac
 DRY_RUN=0
-[ "${MCDUCK_DRY_RUN:-}" != "yes" ] || DRY_RUN=1
+case "${MCDUCK_DRY_RUN:-}" in
+  "") ;;
+  yes) DRY_RUN=1 ;;
+  *) echo "MCDUCK_DRY_RUN must be 'yes' or unset." >&2; exit 1 ;;
+esac
 
 # In CI mode the values that identify the signing setup are also redacted literally, wherever they appear in output.
 sed_literal() { printf '%s' "$1" | sed -e 's/[][\.*^$#+?(){}|/&]/\\&/g'; }
@@ -56,6 +60,8 @@ add_redaction() { # <value> <placeholder>
 if [ "$CI_MODE" = 1 ]; then
   add_redaction "${MCDUCK_ASC_KEY_PATH:-}" "<asc-key-path>"
   add_redaction "${MCDUCK_PROFILE_NAME:-}" "<profile-name>"
+  _xml_name="${MCDUCK_PROFILE_NAME:-}"; _xml_name="${_xml_name//&/&amp;}"; _xml_name="${_xml_name//</&lt;}"; _xml_name="${_xml_name//>/&gt;}"
+  [ "$_xml_name" = "${MCDUCK_PROFILE_NAME:-}" ] || add_redaction "$_xml_name" "<profile-name>"
   add_redaction "${MCDUCK_ASC_KEY_ID:-}" "<asc-key-id>"
   add_redaction "${MCDUCK_ASC_ISSUER_ID:-}" "<asc-issuer-id>"
   add_redaction "${MCDUCK_TEAM_ID:-}" "<team-id>"
@@ -69,6 +75,7 @@ redact() {
     -e 's/(team-identifier"? *= *)"?[A-Za-z0-9]+"?/\1<redacted>/g' \
     -e 's/com\.googleusercontent\.apps\.[^ "\\]+/<redacted-google-scheme>/g' \
     -e 's/([Tt]eam ?(ID|Id|id)?[ :=]*)"[^"]*"/\1"<redacted>"/g' \
+    -e 's/(Apple (Development|Distribution): )[^(]*\(/\1<redacted> (/g' \
     -e 's/(Apple (Development|Distribution)[^()]*)\([A-Z0-9]{10}\)/\1(<redacted>)/g' \
     -e 's/(teamID[ =:]+)[A-Za-z0-9]+/\1<redacted>/g' \
     -e 's#https://[^ ]*@[^ ]*sentry[^ ]*#<redacted-dsn>#g'
@@ -121,13 +128,15 @@ generate_ci_export_options() {
   content="${content//__TEAM_ID__/$MCDUCK_TEAM_ID}"
   content="${content//__BUNDLE_ID__/$EXPECTED_BUNDLE_ID}"
   content="${content//__PROFILE_NAME__/$name}"
-  mkdir -p "$ARCHIVE_DIR"
-  ( umask 077; printf '%s\n' "$content" > "$out" )
-  plutil -lint "$out" >/dev/null || { echo "The generated export options are not a valid plist." >&2; exit 1; }
+  printf '%s\n' "$content" | plutil -lint - >/dev/null || { echo "The generated export options are not a valid plist." >&2; exit 1; }
   CI_EXPORT_OPTIONS="$out"
   if [ "$DRY_RUN" = 1 ]; then
-    echo "Generated export options (ios/$out):"
-    redact < "$out"
+    # A dry run writes nothing: it shows the file it would write.
+    echo "Export options that would be written to ios/$out:"
+    printf '%s\n' "$content" | redact
+  else
+    mkdir -p "$ARCHIVE_DIR"
+    ( umask 077; printf '%s\n' "$content" > "$out" )
   fi
 }
 
@@ -173,10 +182,12 @@ case "${1:-}" in
     SIGN_ARGS=(-allowProvisioningUpdates)
     SIGN_SETTINGS=()
     if [ "$CI_MODE" = 1 ]; then
-      require_ci_env MCDUCK_TEAM_ID MCDUCK_PROFILE_NAME
+      require_ci_env MCDUCK_PROFILE_NAME
       SIGN_ARGS=()
-      SIGN_SETTINGS=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution"
-        PROVISIONING_PROFILE_SPECIFIER="$MCDUCK_PROFILE_NAME" DEVELOPMENT_TEAM="$MCDUCK_TEAM_ID")
+      # Indirection: project.yml reads these MCDUCK_* names in the app target's Stage and Release configs only, so Swift
+      # package targets (which reject a provisioning profile) never see a signing setting. The team comes from Secrets.xcconfig.
+      SIGN_SETTINGS=(MCDUCK_CODE_SIGN_STYLE=Manual MCDUCK_CODE_SIGN_IDENTITY="Apple Distribution"
+        MCDUCK_PROFILE_SPECIFIER="$MCDUCK_PROFILE_NAME")
     fi
     if [ "$DRY_RUN" = 0 ]; then
       mkdir -p "$ARCHIVE_DIR"
@@ -184,12 +195,12 @@ case "${1:-}" in
       rm -rf "$ARCHIVE"
     fi
     echo "Archiving $SCHEME, build $BUILD_NUMBER (log: ios/$LOG)"
-    [ "$CI_MODE" = 0 ] || echo "Signing: manual (CI mode), Apple Distribution, profile and team from the environment"
+    [ "$CI_MODE" = 0 ] || echo "Signing: manual (CI mode), Apple Distribution, profile from the environment, team from Secrets.xcconfig"
     run_logged "$LOG" -project McDuckBank.xcodeproj -scheme "$SCHEME" -configuration "$CONFIGURATION" \
       -destination "generic/platform=iOS" -derivedDataPath build -archivePath "$ARCHIVE" \
       -disableAutomaticPackageResolution ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"} CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
       ${SIGN_SETTINGS[@]+"${SIGN_SETTINGS[@]}"} archive
-    [ "$DRY_RUN" = 0 ] || exit 0
+    [ "$DRY_RUN" = 0 ] || { echo "DRY RUN: nothing was run"; exit 0; }
     grep -E "ARCHIVE SUCCEEDED" "$LOG" | tail -n 1
     echo "Bundle id:      $(archived_value CFBundleIdentifier)"
     echo "Version:        $(archived_value CFBundleShortVersionString)"
@@ -200,10 +211,13 @@ case "${1:-}" in
     if [ "$CI_MODE" = 1 ]; then
       echo "export is not available in CI mode (it uses automatic signing); use upload." >&2; exit 1
     fi
-    require_archive
-    verify_archive >/dev/null
+    if [ "$DRY_RUN" = 0 ]; then
+      require_archive
+      verify_archive >/dev/null
+    fi
     run_logged "$ARCHIVE_DIR/export-$TARGET.log" -exportArchive -archivePath "$ARCHIVE" \
       -exportOptionsPlist Config/ExportOptions-TestFlight.plist -exportPath "$EXPORT_DIR" -allowProvisioningUpdates
+    [ "$DRY_RUN" = 0 ] || { echo "DRY RUN: nothing was run"; exit 0; }
     echo "EXPORT SUCCEEDED: $EXPORT_DIR"
     ;;
   upload)
@@ -238,7 +252,7 @@ case "${1:-}" in
     fi
     run_logged "$ARCHIVE_DIR/upload-$TARGET.log" -exportArchive -archivePath "$ARCHIVE" \
       -exportOptionsPlist "$UPLOAD_OPTIONS" -exportPath "$EXPORT_DIR" "${UPLOAD_ARGS[@]}"
-    [ "$DRY_RUN" = 0 ] || exit 0
+    [ "$DRY_RUN" = 0 ] || { echo "DRY RUN: nothing was run"; exit 0; }
     echo "UPLOAD SUCCEEDED"
     ;;
   *)

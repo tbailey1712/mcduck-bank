@@ -20,7 +20,6 @@ jobs:
       XCODE_VERSION: "27.2"
       XCODEGEN_VERSION: "2.49.1"
       XCODEGEN_COMMIT: "9a5e725b6f576216344d5d8f90e3ecab26672501"
-      BUNDLE_ID: com.mcducklabs.mcduckbank.stage
       CI_DIR: ${{ runner.temp }}/mcduck-ci
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -30,12 +29,16 @@ jobs:
       - name: Check the tag
         run: |
           set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "The tag moved since this run started (the checkout is not the commit that triggered the run). Delete this run and push the tag again." >&2
+            exit 1
+          fi
           version="$(awk '/^ *MARKETING_VERSION:/ { gsub(/[" ]/, "", $2); print $2; exit }' ios/project.yml)"
           if [ -z "$version" ] || [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "The tag must be exactly v plus MARKETING_VERSION in ios/project.yml; this tag does not match." >&2
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+          if ! git merge-base --is-ancestor HEAD origin/main; then
             echo "The tagged commit is not on main. Tag a commit that has been merged to main." >&2
             exit 1
           fi
@@ -65,61 +68,25 @@ jobs:
           PROFILE_BASE64: ${{ secrets.PROFILE_BASE64 }}
           PROFILE_NAME: ${{ secrets.PROFILE_NAME }}
           TEAM_ID: ${{ secrets.TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
           GOOGLE_PLIST_BASE64: ${{ secrets.GOOGLE_PLIST_BASE64 }}
           SECRETS_XCCONFIG_BASE64: ${{ secrets.SECRETS_XCCONFIG_BASE64 }}
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir -p "$CI_DIR"
-          KEYCHAIN="$CI_DIR/signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
-
-          # Temporary keychain, first in the search list (the original list is saved for the cleanup step).
-          security list-keychains -d user | tr -d '"' | sed 's/^ *//' > "$CI_DIR/keychains.txt"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" $(cat "$CI_DIR/keychains.txt")
-
-          # The certificate. Output of security is discarded: it names the certificate's owner.
-          printf '%s' "$DIST_CERT_P12_BASE64" | base64 -D > "$CI_DIR/dist.p12"
-          if ! security import "$CI_DIR/dist.p12" -k "$KEYCHAIN" -P "$DIST_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security >/dev/null 2>&1; then
-            echo "Importing the distribution certificate failed (wrong DIST_CERT_P12_BASE64 or DIST_CERT_PASSWORD?)." >&2
-            exit 1
-          fi
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null 2>&1
-          identities="$(security find-identity -v -p codesigning "$KEYCHAIN" | grep -c 'Apple Distribution' || true)"
-          echo "Apple Distribution identities in the temporary keychain: $identities"
-          [ "$identities" -ge 1 ] || { echo "The .p12 holds no valid Apple Distribution identity." >&2; exit 1; }
-
-          # The provisioning profile, installed under its UUID. Checked, never printed.
-          printf '%s' "$PROFILE_BASE64" | base64 -D > "$CI_DIR/profile.mobileprovision"
-          security cms -D -i "$CI_DIR/profile.mobileprovision" > "$CI_DIR/profile.plist"
-          PLISTBUDDY=/usr/libexec/PlistBuddy
-          uuid="$("$PLISTBUDDY" -c 'Print :UUID' "$CI_DIR/profile.plist")"
-          [ "$("$PLISTBUDDY" -c 'Print :Name' "$CI_DIR/profile.plist")" = "$PROFILE_NAME" ] \
-            || { echo "PROFILE_NAME does not match the name inside the profile." >&2; exit 1; }
-          [ "$("$PLISTBUDDY" -c 'Print :Entitlements:application-identifier' "$CI_DIR/profile.plist")" = "$TEAM_ID.$BUNDLE_ID" ] \
-            || { echo "The profile is not for TEAM_ID and $BUNDLE_ID." >&2; exit 1; }
-          profile_dir="$HOME/Library/MobileDevice/Provisioning Profiles"
-          mkdir -p "$profile_dir"
-          cp "$CI_DIR/profile.mobileprovision" "$profile_dir/$uuid.mobileprovision"
-          printf '%s' "$profile_dir/$uuid.mobileprovision" > "$CI_DIR/profile-path.txt"
-          echo "Profile for $BUNDLE_ID installed."
-
-          # App Store Connect API key, Firebase plist and Secrets.xcconfig.
-          printf '%s' "$ASC_KEY_P8_BASE64" | base64 -D > "$CI_DIR/AuthKey.p8"
-          printf '%s' "$GOOGLE_PLIST_BASE64" | base64 -D > "ios/App/GoogleService-Info-Stage.plist"
-          printf '%s' "$SECRETS_XCCONFIG_BASE64" | base64 -D > ios/Config/Secrets.xcconfig
-          echo "Signing and configuration ready."
+        run: ios/scripts/ci-signing.sh setup stage
       - name: Archive
         working-directory: ios
         env:
           MCDUCK_CI_SIGNING: manual
-          MCDUCK_TEAM_ID: ${{ secrets.TEAM_ID }}
           MCDUCK_PROFILE_NAME: ${{ secrets.PROFILE_NAME }}
-        run: scripts/archive.sh stage archive
+        run: |
+          set -euo pipefail
+          scripts/archive.sh stage archive | tee "$RUNNER_TEMP/archive-summary.txt"
+          archived="$(awk '/^Version:/ { print $2; exit }' "$RUNNER_TEMP/archive-summary.txt")"
+          if [ "$archived" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "The archive's version does not equal the tag without its v." >&2
+            exit 1
+          fi
       - name: Upload to TestFlight
         working-directory: ios
         env:
@@ -133,19 +100,7 @@ jobs:
         run: scripts/archive.sh stage upload
       - name: Clean up signing material
         if: always()
-        run: |
-          set -u
-          # Every command here may find nothing to do (an earlier step failed): keep going.
-          if [ -f "$CI_DIR/keychains.txt" ]; then
-            security list-keychains -d user -s $(cat "$CI_DIR/keychains.txt") || true
-          fi
-          security delete-keychain "$CI_DIR/signing.keychain-db" 2>/dev/null || true
-          if [ -f "$CI_DIR/profile-path.txt" ]; then
-            rm -f "$(cat "$CI_DIR/profile-path.txt")"
-          fi
-          rm -rf "$CI_DIR"
-          rm -f "ios/App/GoogleService-Info-Stage.plist" ios/Config/Secrets.xcconfig
-          echo "Signing material removed."
+        run: ios/scripts/ci-signing.sh cleanup
 
   production:
     needs: stage
@@ -157,7 +112,6 @@ jobs:
       XCODE_VERSION: "27.2"
       XCODEGEN_VERSION: "2.49.1"
       XCODEGEN_COMMIT: "9a5e725b6f576216344d5d8f90e3ecab26672501"
-      BUNDLE_ID: com.mcducklabs.mcduckbank
       CI_DIR: ${{ runner.temp }}/mcduck-ci
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -167,12 +121,16 @@ jobs:
       - name: Check the tag
         run: |
           set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "The tag moved since this run started (the checkout is not the commit that triggered the run). Delete this run and push the tag again." >&2
+            exit 1
+          fi
           version="$(awk '/^ *MARKETING_VERSION:/ { gsub(/[" ]/, "", $2); print $2; exit }' ios/project.yml)"
           if [ -z "$version" ] || [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "The tag must be exactly v plus MARKETING_VERSION in ios/project.yml; this tag does not match." >&2
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+          if ! git merge-base --is-ancestor HEAD origin/main; then
             echo "The tagged commit is not on main. Tag a commit that has been merged to main." >&2
             exit 1
           fi
@@ -202,61 +160,25 @@ jobs:
           PROFILE_BASE64: ${{ secrets.PROFILE_BASE64 }}
           PROFILE_NAME: ${{ secrets.PROFILE_NAME }}
           TEAM_ID: ${{ secrets.TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
           GOOGLE_PLIST_BASE64: ${{ secrets.GOOGLE_PLIST_BASE64 }}
           SECRETS_XCCONFIG_BASE64: ${{ secrets.SECRETS_XCCONFIG_BASE64 }}
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir -p "$CI_DIR"
-          KEYCHAIN="$CI_DIR/signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
-
-          # Temporary keychain, first in the search list (the original list is saved for the cleanup step).
-          security list-keychains -d user | tr -d '"' | sed 's/^ *//' > "$CI_DIR/keychains.txt"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" $(cat "$CI_DIR/keychains.txt")
-
-          # The certificate. Output of security is discarded: it names the certificate's owner.
-          printf '%s' "$DIST_CERT_P12_BASE64" | base64 -D > "$CI_DIR/dist.p12"
-          if ! security import "$CI_DIR/dist.p12" -k "$KEYCHAIN" -P "$DIST_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security >/dev/null 2>&1; then
-            echo "Importing the distribution certificate failed (wrong DIST_CERT_P12_BASE64 or DIST_CERT_PASSWORD?)." >&2
-            exit 1
-          fi
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null 2>&1
-          identities="$(security find-identity -v -p codesigning "$KEYCHAIN" | grep -c 'Apple Distribution' || true)"
-          echo "Apple Distribution identities in the temporary keychain: $identities"
-          [ "$identities" -ge 1 ] || { echo "The .p12 holds no valid Apple Distribution identity." >&2; exit 1; }
-
-          # The provisioning profile, installed under its UUID. Checked, never printed.
-          printf '%s' "$PROFILE_BASE64" | base64 -D > "$CI_DIR/profile.mobileprovision"
-          security cms -D -i "$CI_DIR/profile.mobileprovision" > "$CI_DIR/profile.plist"
-          PLISTBUDDY=/usr/libexec/PlistBuddy
-          uuid="$("$PLISTBUDDY" -c 'Print :UUID' "$CI_DIR/profile.plist")"
-          [ "$("$PLISTBUDDY" -c 'Print :Name' "$CI_DIR/profile.plist")" = "$PROFILE_NAME" ] \
-            || { echo "PROFILE_NAME does not match the name inside the profile." >&2; exit 1; }
-          [ "$("$PLISTBUDDY" -c 'Print :Entitlements:application-identifier' "$CI_DIR/profile.plist")" = "$TEAM_ID.$BUNDLE_ID" ] \
-            || { echo "The profile is not for TEAM_ID and $BUNDLE_ID." >&2; exit 1; }
-          profile_dir="$HOME/Library/MobileDevice/Provisioning Profiles"
-          mkdir -p "$profile_dir"
-          cp "$CI_DIR/profile.mobileprovision" "$profile_dir/$uuid.mobileprovision"
-          printf '%s' "$profile_dir/$uuid.mobileprovision" > "$CI_DIR/profile-path.txt"
-          echo "Profile for $BUNDLE_ID installed."
-
-          # App Store Connect API key, Firebase plist and Secrets.xcconfig.
-          printf '%s' "$ASC_KEY_P8_BASE64" | base64 -D > "$CI_DIR/AuthKey.p8"
-          printf '%s' "$GOOGLE_PLIST_BASE64" | base64 -D > "ios/App/GoogleService-Info.plist"
-          printf '%s' "$SECRETS_XCCONFIG_BASE64" | base64 -D > ios/Config/Secrets.xcconfig
-          echo "Signing and configuration ready."
+        run: ios/scripts/ci-signing.sh setup production
       - name: Archive
         working-directory: ios
         env:
           MCDUCK_CI_SIGNING: manual
-          MCDUCK_TEAM_ID: ${{ secrets.TEAM_ID }}
           MCDUCK_PROFILE_NAME: ${{ secrets.PROFILE_NAME }}
-        run: scripts/archive.sh production archive
+        run: |
+          set -euo pipefail
+          scripts/archive.sh production archive | tee "$RUNNER_TEMP/archive-summary.txt"
+          archived="$(awk '/^Version:/ { print $2; exit }' "$RUNNER_TEMP/archive-summary.txt")"
+          if [ "$archived" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "The archive's version does not equal the tag without its v." >&2
+            exit 1
+          fi
       - name: Upload to TestFlight
         working-directory: ios
         env:
@@ -271,16 +193,4 @@ jobs:
         run: scripts/archive.sh production upload
       - name: Clean up signing material
         if: always()
-        run: |
-          set -u
-          # Every command here may find nothing to do (an earlier step failed): keep going.
-          if [ -f "$CI_DIR/keychains.txt" ]; then
-            security list-keychains -d user -s $(cat "$CI_DIR/keychains.txt") || true
-          fi
-          security delete-keychain "$CI_DIR/signing.keychain-db" 2>/dev/null || true
-          if [ -f "$CI_DIR/profile-path.txt" ]; then
-            rm -f "$(cat "$CI_DIR/profile-path.txt")"
-          fi
-          rm -rf "$CI_DIR"
-          rm -f "ios/App/GoogleService-Info.plist" ios/Config/Secrets.xcconfig
-          echo "Signing material removed."
+        run: ios/scripts/ci-signing.sh cleanup

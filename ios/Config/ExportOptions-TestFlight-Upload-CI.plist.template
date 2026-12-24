@@ -8,6 +8,8 @@
 	<string>manual</string>
 	<key>destination</key>
 	<string>upload</string>
+	<key>signingCertificate</key>
+	<string>Apple Distribution</string>
 	<key>teamID</key>
 	<string>__TEAM_ID__</string>
 	<key>provisioningProfiles</key>

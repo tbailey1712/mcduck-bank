@@ -19,6 +19,11 @@ Pushing a version tag builds the app on GitHub and uploads it to TestFlight (`.g
 4. When you are happy, open the workflow run on GitHub and approve the `production` job. It can wait days.
 5. The build number is the UTC time of the archive, so every upload has a higher number than the last.
 
+## Who can release
+The Stage and Production jobs use the same certificate and App Store Connect API key. The Production approval is a process gate, not a security boundary. The real boundary is who can push a `v*` tag (repository admins, by the tag ruleset) and who can approve (your GitHub login, and any tool acting with it). Guard those.
+
+The first real tag is the first proof of the CI signing path: it has never run on a hosted runner. Expect to fix something on the first try.
+
 ## One-time setup
 
 You need the paid Apple Developer account. Do all of this in a private place; none of these files may be committed or pasted anywhere. Delete the files from your Mac when the secrets are set (keep the `.p12` and its password in your password manager).
@@ -28,7 +33,15 @@ You need the paid Apple Developer account. Do all of this in a private place; no
 2. developer.apple.com, Certificates, Identifiers & Profiles, Certificates, plus, choose "Apple Distribution", upload the request, download the `.cer`, double-click it to add it to your login keychain.
 3. Keychain Access, My Certificates: select "Apple Distribution: ..." (with its private key under it), File, Export Items, format `.p12`, choose a password. Save as `dist.p12`.
 
-(If you already have an Apple Distribution certificate on this Mac, just export it the same way. A certificate lasts one year.)
+(If you already have an Apple Distribution certificate on this Mac, just export it the same way. A certificate lasts one year. If today's uploads use an Xcode-managed (cloud) distribution certificate, there is nothing to export: create a new Apple Distribution certificate as described above.)
+
+### Optional rehearsal on the Mac (no tag, no upload)
+With the distribution certificate and the Stage profile installed on this Mac (double-click the `.mobileprovision`), prove the CI signing path locally from `ios/`:
+```
+MCDUCK_CI_SIGNING=manual MCDUCK_PROFILE_NAME="<the Stage profile name>" scripts/archive.sh stage archive
+codesign -d --entitlements - build/archives/McDuckBank-Stage.xcarchive/Products/Applications/McDuckBank.app
+```
+The second command should list `aps-environment` (the push entitlement). Do not run `upload`.
 
 ### 2. Two App Store provisioning profiles
 Identifiers (Certificates, Identifiers & Profiles) must exist for `com.mcducklabs.mcduckbank.stage` and `com.mcducklabs.mcduckbank`. Each App ID needs the capability **Push Notifications** (the entitlements files `ios/App/Entitlements/Stage-iOS.entitlements` and `Release-iOS.entitlements` carry `aps-environment`). Nothing else: the `keychain-access-groups` entry uses the app's own identifier prefix and needs no capability.
@@ -86,11 +99,25 @@ The certificate and the profiles each last a year (Apple emails a warning). Then
 
 ## When the Stage job fails
 Open the failed run and read the last step that failed. The messages are deliberately short and redacted; the raw build log is never printed.
-- "Check the tag": the tag is not `v` plus `MARKETING_VERSION`, or the commit is not on `main`. Delete the tag (`git push origin :refs/tags/v0.5.0`, `git tag -d v0.5.0`), fix, tag again.
+- "Check the tag": the tag is not `v` plus `MARKETING_VERSION`, or the commit is not on `main`. Fix it and tag again (see the code-change steps below).
 - "Set up signing": certificate password wrong, `PROFILE_NAME` not equal to the profile's real name, or the profile is for another team or bundle id. Check the secrets of that environment.
 - "Archive" with a signing error: the profile does not include the certificate you exported, or the App ID lacks Push Notifications.
 - "Upload to TestFlight": the API key role is not App Manager, key id or issuer wrong, or that build number or version was already uploaded.
-Re-run the failed job from the run page once fixed (the same tag is reused; a new upload needs the run to produce a new timestamp, which it does).
+
+If the cause is a secret or a setting on GitHub or Apple, fix it and re-run the failed job from the run page (the build number is a fresh timestamp each time).
+
+If the fix needs a code change, a re-run cannot help: it builds the old tagged commit.
+1. Merge the fix to `main`.
+2. Cancel the superseded run (or reject its pending Production approval) so that approval cannot be used.
+3. Delete the tag locally and on the remote, then tag the new `main` commit and push:
+   ```
+   git tag -d v0.5.0
+   git push origin :refs/tags/v0.5.0
+   git checkout main && git pull
+   git tag v0.5.0
+   git push origin v0.5.0
+   ```
+   Re-using the version is safe on TestFlight because the build number is a timestamp. Once a version has been released to the App Store, bump the version instead.
 
 ## Fallback: build from the Mac
 Nothing about the Mac path changed. `ios/scripts/archive.sh stage archive`, then `MCDUCK_CONFIRM_UPLOAD=yes ios/scripts/archive.sh stage upload` (production also needs `MCDUCK_CONFIRM_PRODUCTION=yes`) use Xcode automatic signing and your signed-in account. See `ios/README.md`.

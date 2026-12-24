@@ -91,7 +91,6 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: "-"
         ENABLE_APP_SANDBOX: YES
         ENABLE_OUTGOING_NETWORK_CONNECTIONS: YES
@@ -105,6 +104,7 @@ targets:
           SENTRY_DSN: ""
           # Debug is never team-signed, even when Secrets.xcconfig sets DEVELOPMENT_TEAM.
           DEVELOPMENT_TEAM: ""
+          CODE_SIGN_STYLE: Automatic
           CODE_SIGN_ENTITLEMENTS: App/McDuckBank.entitlements
           # Inert placeholder scheme (the emulator build has no Google sign-in redirect).
           GOOGLE_URL_SCHEME: com.mcducklabs.mcduckbank.unused
@@ -117,7 +117,11 @@ targets:
           GOOGLE_PLIST: GoogleService-Info-Stage.plist
           SENTRY_DSN: $(SENTRY_DSN_STAGE)
           # Signed with the team from Secrets.xcconfig (DEVELOPMENT_TEAM) by Xcode automatic signing.
-          CODE_SIGN_IDENTITY: Apple Development
+          # CI manual signing (scripts/archive.sh, MCDUCK_CI_SIGNING=manual) sets the MCDUCK_* values on the command line; they
+          # reach only this target, never the Swift package targets. Unset, these resolve to automatic signing as always.
+          CODE_SIGN_STYLE: $(MCDUCK_CODE_SIGN_STYLE:default=Automatic)
+          CODE_SIGN_IDENTITY: $(MCDUCK_CODE_SIGN_IDENTITY:default=Apple Development)
+          PROVISIONING_PROFILE_SPECIFIER: $(MCDUCK_PROFILE_SPECIFIER)
           CODE_SIGN_ENTITLEMENTS: App/Entitlements/Stage-iOS.entitlements
           CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: App/Entitlements/Stage-macOS.entitlements
           # The Google reversed client id (from the plist), kept in Secrets.xcconfig, never committed.
@@ -127,7 +131,11 @@ targets:
           APP_DISPLAY_NAME: McDuck Bank
           GOOGLE_PLIST: GoogleService-Info.plist
           SENTRY_DSN: $(SENTRY_DSN_PRODUCTION)
-          CODE_SIGN_IDENTITY: Apple Development
+          # CI manual signing (scripts/archive.sh, MCDUCK_CI_SIGNING=manual) sets the MCDUCK_* values on the command line; they
+          # reach only this target, never the Swift package targets. Unset, these resolve to automatic signing as always.
+          CODE_SIGN_STYLE: $(MCDUCK_CODE_SIGN_STYLE:default=Automatic)
+          CODE_SIGN_IDENTITY: $(MCDUCK_CODE_SIGN_IDENTITY:default=Apple Development)
+          PROVISIONING_PROFILE_SPECIFIER: $(MCDUCK_PROFILE_SPECIFIER)
           CODE_SIGN_ENTITLEMENTS: App/Entitlements/Release-iOS.entitlements
           CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: App/Entitlements/Release-macOS.entitlements
           GOOGLE_URL_SCHEME: $(GOOGLE_REVERSED_CLIENT_ID_PRODUCTION:default=com.mcducklabs.mcduckbank.unused)
