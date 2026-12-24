@@ -45,9 +45,6 @@ async function setClaims(auth, uid, bankId, role, listedAsManager) {
   }
 }
 
-// The caller's own account in the app's bank, created while registration is open.
-// The caller is the verified token's uid and nothing in `data`. Closed registration
-// blocks only new accounts: an existing member always gets their claims repaired.
 const ONE_HOUR_MS = 3600000;
 
 // Records the sign-in after the main transaction. Never throws: it must not change
@@ -89,6 +86,9 @@ async function recordRefusal(ctx, bankId, uid, email, refusalCode, where) {
   }
 }
 
+// The caller's own account in the app's bank, created while registration is open.
+// The caller is the verified token's uid and nothing in `data`. Closed registration
+// blocks only new accounts: an existing member always gets their claims repaired.
 async function createAccount(ctx, auth, data) {
   if (!auth || typeof auth.uid !== 'string' || auth.uid === '') throw new HttpsError('unauthenticated', 'Sign in first.');
   const { uid } = auth;
