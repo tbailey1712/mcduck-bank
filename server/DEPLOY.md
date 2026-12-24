@@ -22,7 +22,7 @@ Confirm on the first runs: how a production run that is waiting for approval int
 
 ### The guard
 
-Before anything is deployed, `.github/scripts/last-deployed.js` reads GitHub's deployment record of that environment. Every earlier deployment whose latest status is `success`, `failure` or `error` counts as "may be live" (a failed run can still have changed the project). The commit being deployed must descend from every one of them, or the job stops. Runs still waiting or in progress are not counted. If the record cannot be read in full (an API error, or more than 500 deployments), the job fails: it never deploys blind. On the first deploy there is no record and the log says so.
+Before anything is deployed, `.github/scripts/last-deployed.js` reads GitHub's deployment record of that environment, newest first, and stops at the newest deployment whose latest status is `success`: that one was itself guarded, so it already descends from everything before it. Every `failure` or `error` record newer than it also counts as "may be live" (a failed run can still have changed the project). The commit being deployed must descend from that success and from each of those failures, or the job stops. Records still waiting or in progress, or marked `inactive`, are not counted. If the newest 500 records contain no success and the list does not end there (a long run of stale non-success records), or the API fails, the job fails: it never deploys blind. In that case see "Recovery when the guard cannot see the window". On the first deploy there is no record and the log says so.
 
 ### What the verify step checks
 
@@ -51,13 +51,31 @@ What the Firebase CLI (15.40.0, read from its source) does non-interactively:
 | A Firestore index exists in the project but not in `firestore.indexes.json` | Deleted without asking. | Left in place, with a notice in the log. The rest of the deploy continues. |
 | No artifact cleanup policy is set | Set automatically (the default retention). | The functions deploy, then the CLI exits non-zero saying it could not set the policy. |
 | A function changes its event type unsafely | Updated. | That function's update is skipped with a warning; the deploy still exits 0. Read the log. |
-| Opting in or out of declarative security (managed service account) | Accepted. | The deploy aborts. |
+| Opting in or out of declarative security (managed service account) | Accepted. | The deploy aborts, in the functions release phase. |
+| An event-triggered function with a retry policy | Accepted. | The deploy aborts in the preparation phase, before anything is released. |
+| A `minInstances` increase | Accepted. | The deploy aborts in the preparation phase, before anything is released. |
 
-`--force` also skips a cost warning about raising `minInstances`; what production does without it for that case is not verified here, and no function in `index.js` sets `minInstances` today.
+### Why production checks first: the half-updated project
+
+Without `--force`, the CLI aborts on a removed function (and on a declarative-security change) only in the **functions release phase**, which is after the Firestore indexes were deployed and the rules released. Left alone, production would run the new rules with the old functions. So the production job runs a pre-deploy check first, after authenticating and before the deploy command:
+
+```sh
+node scripts/verify-deploy.js --project mcduck-bank-2027 --precheck-removed
+```
+
+It makes one `gcloud functions list` call and fails the job, deploying nothing, if a deployed function of the codebase `server` (the CLI's own `firebase-functions-codebase` label) is no longer exported by `index.js`. A function that is exported but not yet deployed is not a failure; it is about to be created. For each leftover function it prints the exact command, for example:
+
+```sh
+firebase functions:delete <function> --region us-central1 --project mcduck-bank-2027
+```
+
+That is the hand step: run those commands (staging has already deleted the function, because it deploys with `--force`), then re-run the failed job.
+
+The retry-policy and `minInstances` aborts happen before anything is released, so they cannot half-update. A declarative-security change is the one other prompt the CLI refuses without `--force` in the release phase, so it can leave the same half-update. It is not checked beforehand (no function here uses it). First action if production shows it: run the verify script as in "The deploy step passed but the check failed", compare the live functions with `index.js`, and fix forward by a new pull request or the emergency rollback. The pre-deploy check does not look for these; only the removed-function case is covered.
 
 So on production:
 
-- **A function removed from source:** the production deploy fails twice with the delete commands in the log. Run them by hand (they are already applied on staging), with the project named: `firebase functions:delete <function> --region <region> --project mcduck-bank-2027`, then re-run the failed job.
+- **A function removed from source:** the production job fails at the pre-deploy check, before anything is deployed, and prints the delete commands (see "Why production checks first"). Run them by hand with the project named: `firebase functions:delete <function> --region <region> --project mcduck-bank-2027`, then re-run the failed job. Nothing was changed by the failed run.
 - **An index removed from the file:** it stays in production. Delete it by hand when you are sure it is unused (Firebase console, Firestore, Indexes).
 - **The cleanup policy:** set it once before the first production deploy (first-run checklist). After that the exit is clean.
 
@@ -111,12 +129,31 @@ Normal path: revert the bad commit and merge the revert like any change: pull re
 
 ### Emergency rollback (fast path, by hand)
 
-When production is broken now and the pipeline is too slow:
+When production is broken now and the pipeline is too slow. The danger after a hand rollback is approving **any** production run whose commit still contains the bad change, including commits merged before the revert lands. **Approve nothing until the revert is merged and its run is the one waiting.**
 
-1. Find the last good commit on `main` (the one before the bad merge).
-2. Deploy it by hand to production from a clean checkout, exactly as in "Deploy by hand" with `mcduck-bank-2027` and `--schedules enabled`. Stop any waiting production approval first: open each waiting "Deploy server" run and reject its production deployment, because approving one that contains the bad commit would put it back.
-3. Merge the corresponding revert of the bad commit through a pull request. The pipeline's record only knows about pipeline deploys; until the revert has gone through staging and production, the record says the bad commit is the newest that may be live, and the guard correctly refuses anything older than it. The revert descends from the bad commit, so it passes, and it deploys the same code you already put live by hand (a no-op that brings the record up to date).
-4. Until step 3 is finished, approve nothing older than the hand-deployed commit.
+1. **Decide which commit to roll back to.** Look at `main`'s history (`git log --oneline origin/main`). If the bad change was the newest merge, the last good commit is the one before it. If other commits were merged after the bad one, they are in production too: rolling back to the commit before the bad one removes them as well. Either pick the newest commit that does not contain the bad change and is known good (a commit before the bad one is always safe), accepting that the later merges are removed for now; or, if the later merges must stay, do not roll back by hand: revert only the bad commit through the normal pipeline instead.
+2. **Stop approvals.** Open each waiting "Deploy server" run and reject its production deployment. Any waiting run that contains the bad change would put it back.
+3. **Deploy it by hand to production** from a clean checkout of that commit (it must be on `main`). Every command names the project:
+
+```sh
+git fetch origin main
+git switch --detach <last-good-commit>
+git status --short            # must print nothing
+git merge-base --is-ancestor HEAD origin/main && echo "on main: OK"
+npm ci --prefix server/functions
+(cd server/functions && node scripts/verify-deploy.js --project mcduck-bank-2027 --precheck-removed)
+cd server
+firebase deploy --only firestore:indexes --project mcduck-bank-2027
+firebase deploy --only functions --project mcduck-bank-2027
+firebase deploy --only firestore:rules --project mcduck-bank-2027
+cd functions
+node scripts/verify-deploy.js --project mcduck-bank-2027 --schedules enabled
+```
+
+   (`server/functions/.env.mcduck-bank-2027` must exist, as in "Deploy by hand". If the precheck prints delete commands, a function that exists in production but not in the older commit (added by the bad change) is live: run the printed command, with `--project mcduck-bank-2027`, then continue. It is a stop, not a warning: without `--force` the CLI would otherwise abort half way.)
+
+4. **Merge the revert** of the bad commit through a pull request, then approve only that run's production deployment. The pipeline's record only knows about pipeline deploys; until the revert has gone through, the record says the bad commit is the newest that may be live, and the guard correctly refuses anything older than it. The revert descends from the bad commit, so it passes. **The revert-based deploy is a no-op only if the bad commit was the newest merge.** If later commits were merged after it, the hand rollback removed them too, and the revert-based deploy brings them back; that is intended, because they do not contain the bad change, but check that before approving.
+5. **Never cancel a deploy job while it is running.** A cancelled deploy can leave the project half-updated. If one was cancelled, treat the project as possibly on that commit: run the verify script by hand (`node scripts/verify-deploy.js --project <project-id> --schedules <paused|enabled>` from `server/functions/`) and compare the live functions with `index.js` before approving anything.
 
 ## The deploy step passed but the check failed
 
@@ -133,7 +170,7 @@ Production failing after staging passed does not mean production is untouched. D
 The job retries once by itself. If the deploy step fails twice:
 
 1. Read the filtered log of the failing step. A permission error means the deployer identity lacks a role (see the roles table in `server/terraform/README.md`); do not widen it with an owner or editor role.
-2. A production failure that tells you functions were removed from source: run the printed `firebase functions:delete` commands with `--project mcduck-bank-2027`, then re-run the failed job.
+2. A production failure at "Refuse while a removed function is still deployed": run the printed `firebase functions:delete` commands with `--project mcduck-bank-2027`, then re-run the failed job. Nothing had been deployed.
 3. A failure that says only that the cleanup policy could not be set means the code is live (the functions deployed first); run `firebase functions:artifacts:setpolicy --project <project-id>` and re-run the failed job.
 4. Check what is actually live: `gcloud functions list --v2 --project <project-id>`. A failed deploy can leave some functions updated and others not.
 5. A transient failure: re-run the failed jobs from the run page (same commit; allowed, because it is not older than anything recorded). A production re-run asks for approval again.
@@ -153,6 +190,23 @@ gh api -X POST "repos/tbailey1712/mcduck-bank/deployments/<deployment-id>/status
 
 3. Re-run the failed job.
 
+## Recovery when the guard cannot see the window
+
+The guard fails with "no successful deployment ... within the newest 500 records". That means 500 or more non-success records pile up newer than any success (for example many cancelled or failed runs). First confirm that none of their commits is live: check `gcloud functions list --v2 --project <project-id>` and the failed runs' logs. Then retire the stale records so the guard ignores them. Mark each inactive (it stays in history, but is not counted):
+
+```sh
+gh api "repos/tbailey1712/mcduck-bank/deployments?environment=<environment>&per_page=100" --jq '.[].id'
+gh api -X POST "repos/tbailey1712/mcduck-bank/deployments/<deployment-id>/statuses" -f state=inactive
+```
+
+or delete a deployment outright (GitHub requires it to be inactive first, so post the inactive status, then):
+
+```sh
+gh api -X DELETE "repos/tbailey1712/mcduck-bank/deployments/<deployment-id>"
+```
+
+Never retire the record of a commit that may be live. Then re-run the failed job.
+
 ## One-time setup
 
 Run as the repository owner, logged in with `gh auth login`.
@@ -162,8 +216,10 @@ Run as the repository owner, logged in with `gh auth login`.
 ```sh
 scripts/github-settings.sh           # dry run: prints what it would change
 scripts/github-settings.sh --apply
-scripts/github-settings.sh --verify  # reads everything back; changes nothing
+scripts/github-settings.sh --verify  # reads everything back and checks it; changes nothing
 ```
+
+The read-back (printed at the end of `--apply`, and by `--verify`) shows, for each environment, the custom-branch-policy flag, the policy names and the reviewer count; the default workflow token permission and whether Actions may approve pull requests; the fork pull request approval setting; and, for each of the two rulesets, its enforcement, its required status check names and its bypass actor count. Any line starting `MISMATCH` is a problem.
 
 It protects the environments first (`staging` and `production` deploy from `main` only; `app-release` and `app-release-production` from `v*` tags only; `production` and `app-release-production` require you as reviewer), then sets the default workflow token to read-only, stops Actions from approving pull requests and requires approval for fork pull request workflows, and last creates two rulesets: a pull request (no required approvals, since the owner cannot approve their own) with the checks `server` and `terraform` on `main`, and `v*` tags restricted to admins. It leaves the existing `ProtectBranch` ruleset alone, sets no secrets or variables, and is safe to re-run. The environment step replaces each environment's reviewer list by design.
 
@@ -199,8 +255,8 @@ Complete the "First pipeline run" checklist for each project, then merge a small
 
 ## Making the app check required
 
-`app` runs on pull requests but is not a required check until it has passed on a hosted runner. When it has, add one line to the `required_status_checks` list in `scripts/github-settings.sh`, next to `server` and `terraform`, and re-run `--apply`:
+`app` runs on pull requests but is not a required check until it has passed on a hosted runner. When it has, change one line in `scripts/github-settings.sh`, the list near the top that both `--apply` and `--verify` read, and re-run `--apply`:
 
 ```
-        {"context": "app"},
+REQUIRED_CHECKS="app,server,terraform"
 ```
