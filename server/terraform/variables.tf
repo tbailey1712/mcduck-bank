@@ -41,7 +41,7 @@ variable "github_environment" {
 
 variable "runtime_service_account_email" {
   type        = string
-  description = "Email of the service account the Cloud Functions run as. No default: differs per project."
+  description = "Email of the project's DEFAULT compute service account (the functions no longer run as it; builds still may). No default: differs per project."
 }
 
 variable "alert_email" {

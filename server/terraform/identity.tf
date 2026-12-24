@@ -86,10 +86,79 @@ resource "google_project_iam_member" "deployer_read" {
   member  = "serviceAccount:${google_service_account.deployer.email}"
 }
 
-# Deploying functions requires acting as their runtime service account, and
-# only that one.
+# The DEFAULT compute account (variable runtime_service_account_email), no longer the functions' runtime account. The
+# grant is kept because nothing in firebase-tools 15.40.0 sets a build account (grep: no buildConfig.serviceAccount),
+# so function builds run as Google's default build account, which is this one on these projects; whether the deployer
+# must act as it for a build is not shown by the source, and removing it could only be learned by a failed deploy.
+# Revisit after the first staging deploy shows it unneeded.
 resource "google_service_account_iam_member" "deployer_acts_as_runtime" {
   service_account_id = "projects/${var.project_id}/serviceAccounts/${var.runtime_service_account_email}"
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.deployer.email}"
+}
+
+# ---- The functions' own runtime account (least privilege) ----
+#
+# The 18 functions run as this account instead of the project's default compute account (which holds Editor). It must
+# exist before any deploy that names it: the functions' options name functions-runtime. Every grant below is additive.
+resource "google_service_account" "runtime" {
+  project      = var.project_id
+  account_id   = "functions-runtime"
+  display_name = "Cloud Functions runtime"
+  description  = "Runs the server functions with only the access the code uses"
+
+  depends_on = [google_project_service.added]
+}
+
+locals {
+  runtime_roles = [
+    "roles/datastore.user",    # Firestore reads and writes (all ledger work)
+    "roles/logging.logWriter", # function logs
+  ]
+}
+
+resource "google_project_iam_member" "runtime" {
+  for_each = toset(local.runtime_roles)
+
+  project = var.project_id
+  role    = each.value
+  member  = "serviceAccount:${google_service_account.runtime.email}"
+}
+
+# Only what the Admin SDK calls check: Auth getUser (accounts:lookup) and setCustomUserClaims (accounts:update), and the
+# Cloud Messaging send. If a function reports a missing permission, add that single permission here.
+resource "google_project_iam_custom_role" "functions_runtime" {
+  project     = var.project_id
+  role_id     = "functionsRuntime"
+  title       = "Functions runtime"
+  description = "Auth user read/update and push send, for the server functions"
+  permissions = [
+    "firebaseauth.users.get",
+    "firebaseauth.users.update",
+    "cloudmessaging.messages.create",
+  ]
+}
+
+resource "google_project_iam_member" "runtime_custom" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.functions_runtime.id
+  member  = "serviceAccount:${google_service_account.runtime.email}"
+}
+
+# On each of the two secrets only, never project-wide. Granted here so the deploy finds the access already in place: the
+# deploy CLI then makes no policy change, and gh-deployer (secretmanager.viewer only) needs no power over secret policies.
+resource "google_secret_manager_secret_iam_member" "runtime_secret" {
+  for_each = toset(local.secret_names)
+
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.managed[each.value].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.runtime.email}"
+}
+
+# Deploying functions that run as the runtime account requires acting as it.
+resource "google_service_account_iam_member" "deployer_acts_as_functions_runtime" {
+  service_account_id = google_service_account.runtime.name
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.deployer.email}"
 }

@@ -6,7 +6,9 @@ Values that must not be committed are written as `<placeholders>`. They never go
 
 ## What this identity can do (read this first)
 
-The Cloud Functions run as the project's default compute service account, which (verified on staging) holds `roles/editor`. An identity that can deploy function code can act with that account's rights. So today the deployer's effective ceiling is Editor, whatever its own roles say. The roles below limit what the deployer does directly, not what deployed code can do. A dedicated least-privilege runtime service account is a separate, pending change.
+The 18 functions run as their own account, `functions-runtime`, created here: Firestore (`roles/datastore.user`), logs, a custom role `functionsRuntime` holding only `firebaseauth.users.get`, `firebaseauth.users.update` and `cloudmessaging.messages.create`, and `roles/secretmanager.secretAccessor` on the two secrets only. The project's default compute account still holds Editor but no longer runs any function; it is used only by builds. The deployer can act as both accounts (`iam.serviceAccountUser`), so an identity that can deploy function code can still make functions run as either one; the Editor ceiling is therefore narrowed for what the functions do, not removed for the deployer. Narrowing the default account itself is parked.
+
+**The account must exist before any deploy that names it**, whether run by hand or by the pipeline: the functions' options in `server/functions/index.js` name `functions-runtime`. Apply this configuration to a project before the first deploy from a commit that names it, or the deploy fails ("service account does not exist").
 
 That default account's email contains the project number. It must only ever be supplied from the untracked `<env>.local.tfvars`, never typed into a tracked file, a command line, an issue or a commit.
 
@@ -48,7 +50,7 @@ gcloud iam workload-identity-pools list --location=global --project=<project-id>
 ```
 
 - Replication: `automatic: {}` means `secret_replication = { automatic = true, locations = [] }`; `userManaged` means `automatic = false` with the listed locations. Both secrets must show the same replication; if they differ, STOP and report. Labels (such as `firebase-managed`) are expected and ignored by the configuration.
-- Runtime service account: every function shows the same single account. More than one distinct account is a STOP: report it to the owner and do not continue.
+- Default service account: before the first deploy of this change every function shows the same single account (the default compute account). More than one distinct account is a STOP: report it to the owner and do not continue.
 - Deleted pool: if the last command lists a pool named `github` in state `DELETED`, the id is reserved for about 30 days and creating it will fail. STOP; either undelete it (`gcloud iam workload-identity-pools undelete github --location=global --project=<project-id>`, then import it, which needs a change to this configuration) or choose a new pool id in `identity.tf`.
 
 Create one private file per project, `staging.local.tfvars` and `production.local.tfvars` (git-ignored; check with `git status` that they do not appear). Never reuse one for the other project: the runtime service account differs.
@@ -119,14 +121,14 @@ Import blocks adopt 11 objects: 8 already-enabled APIs, the `(default)` database
 
 | Project | Expected summary |
 | --- | --- |
-| staging | `11 to import, 23 to add, up to 9 to change, 0 to destroy` |
-| production | `11 to import, 26 to add, up to 9 to change, 0 to destroy` |
+| staging | `11 to import, 31 to add, up to 9 to change, 0 to destroy` |
+| production | `11 to import, 34 to add, up to 9 to change, 0 to destroy` |
 
-The 23 additions: 7 added APIs, the identity pool, the provider, `gh-deployer`, its workloadIdentityUser binding, 8 predefined role grants, the custom role `ghDeployerRead` and its grant, the act-as grant on the runtime account, and the backup schedule. Production adds the notification channel and 2 alert policies (26).
+The 31 additions: 7 added APIs, the identity pool, the provider, `gh-deployer`, its workloadIdentityUser binding, 8 predefined role grants, the custom role `ghDeployerRead` and its grant, the act-as grant on the default compute account, and the backup schedule (23); plus the `functions-runtime` account, its 2 predefined role grants, the custom role `functionsRuntime` and its grant, the 2 secret accessor grants and the deployer's act-as grant on it (8). Production adds the notification channel and 2 alert policies (34).
 
 Importing an already-enabled API most likely records `disable_on_destroy = true` in state, so each adopted API may show an in-place update. The exact rule:
 
-- Imports and adds are exactly as counted above (11 import; 23 add on staging, 26 on production). 0 to destroy. No "must be replaced" anywhere.
+- Imports and adds are exactly as counted above (11 import; 31 add on staging, 34 on production). 0 to destroy. No "must be replaced" anywhere.
 - At most 8 changes on `google_project_service.adopted[...]`, each touching ONLY `disable_on_destroy`.
 - At most 1 change on `google_firestore_database.default`, touching ONLY `deletion_policy`.
 - Anything else: STOP and report.
@@ -194,7 +196,8 @@ All are additive `google_project_iam_member` grants. No owner, editor, `resource
 | `roles/secretmanager.viewer` | See secret metadata so functions can bind secrets (not values). |
 | `roles/serviceusage.serviceUsageConsumer` | Let the CLI use project APIs. |
 | custom `ghDeployerRead` | Only `firebase.projects.get` and `datastore.databases.get`. If a staging deploy reports a missing permission, add that single permission here; never add a predefined viewer role. |
-| `roles/iam.serviceAccountUser` (on the runtime service account only) | Deploy functions that run as it. |
+| `roles/iam.serviceAccountUser` (on `functions-runtime`) | Deploy functions that run as it. |
+| `roles/iam.serviceAccountUser` (on the default compute account) | Kept until a staging deploy shows builds do not need it (the CLI sets no build account). |
 
 ## Alerts
 
