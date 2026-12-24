@@ -241,11 +241,7 @@ public final class RequestsModel {
             errors[id] = nil
             attempts[id] = nil
         }
-        // A request the live listener shows as waiting is proof that a kept undo landed: the kept key has nothing left to do.
-        for id in completedAttempts.keys where ids.contains(id) && !completedWorking.contains(id) {
-            completedAttempts[id] = nil
-            completedErrors[id] = nil
-        }
+        endKeptAttemptsShownWaiting()
         lastShown = Dictionary(now.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
     @ObservationIgnored private var lastShown: [String: Item] = [:]
@@ -510,7 +506,7 @@ public final class RequestsModel {
             completedNext = page.next
             if page.skipped > 0 { hasSkippedEntries = true }
             failures.skipped(count: page.skipped, details: page.skippedFailures, action: "skipped", fallbackCollection: "withdrawal_tasks")
-            if page.next == nil { settleAttempts(list: all, complete: true) }
+            if page.next == nil { settleAttempts(list: all, complete: true, dropRefusals: false) }
         } catch {
             guard gen == completedGeneration else { return }
             failures.failed(error, action: "completed")
@@ -557,7 +553,7 @@ public final class RequestsModel {
             completedRefreshError = nil
             hasSkippedEntries = page.skipped > 0
             failures.skipped(count: page.skipped, details: page.skippedFailures, action: "skipped", fallbackCollection: "withdrawal_tasks")
-            settleAttempts(list: list, complete: page.next == nil)
+            settleAttempts(list: list, complete: page.next == nil, dropRefusals: true)
         } catch {
             guard gen == completedGeneration else { return }
             failures.failed(error, action: "completed")
@@ -573,7 +569,18 @@ public final class RequestsModel {
     /// After a list was read: plain refusal messages are dropped (they describe a list that is gone); a kept key (unknown outcome) is dropped
     /// only when the list shows its action landed (a cancel: the request reads cancelled; an undo: the whole list is read and
     /// the request is not in it). Otherwise it stays until its own action succeeds or is definitely refused.
-    private func settleAttempts(list: [WithdrawalRequest], complete: Bool) {
+    /// A request the live listener shows as waiting is proof that a kept undo landed: the kept key has nothing left to do.
+    /// Runs on every listener delivery and again when a call's outcome has been recorded (the listener may have answered
+    /// while the call was still in flight).
+    private func endKeptAttemptsShownWaiting() {
+        let waiting = Set(currentItems.map(\.id))
+        for id in completedAttempts.keys where waiting.contains(id) && !completedWorking.contains(id) {
+            completedAttempts[id] = nil
+            completedErrors[id] = nil
+        }
+    }
+
+    private func settleAttempts(list: [WithdrawalRequest], complete: Bool, dropRefusals: Bool) {
         let byId = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (id, attempt) in completedAttempts where !completedWorking.contains(id) {
             let landed: Bool
@@ -583,7 +590,8 @@ public final class RequestsModel {
             }
             if landed { completedAttempts[id] = nil; completedErrors[id] = nil }
         }
-        // A fresh list makes an old refusal message stale, listed row or not.
+        // A fresh first page makes an old refusal message stale, listed row or not.
+        guard dropRefusals else { return }
         for id in completedErrors.keys where completedAttempts[id] == nil && !completedWorking.contains(id) {
             completedErrors[id] = nil
         }
@@ -665,6 +673,7 @@ public final class RequestsModel {
         completedWorking.remove(id)
         // The screen was left (or restarted) meanwhile: stop() ended this attempt, so its late answer writes nothing.
         guard session == generation else { completedAttempts[id] = nil; completedErrors[id] = nil; return }
+        endKeptAttemptsShownWaiting()
         // Only a success changes the list; after a refusal or an unknown outcome the row and its error stay as they are.
         if succeeded { await reloadCompletedAndWait() }
     }

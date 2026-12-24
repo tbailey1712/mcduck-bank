@@ -873,6 +873,7 @@ final class RequestsModelTests: XCTestCase {
         calls.enqueueError(.reopenWithdrawalRequest, BankError.offline)
         await m.undo("req-1", reason: "Wrong")
         XCTAssertFalse(m.canApprove("req-1"), "the undo may have landed, and the request is not listed as waiting")
+        XCTAssertFalse(m.canReject("req-1"))
         reads.pendingRequestsListeners.push(.loaded([request()]))     // the listener shows it waiting: the undo landed
         XCTAssertTrue(m.canApprove("req-1"))
         XCTAssertTrue(m.canReject("req-1"))
@@ -1182,5 +1183,46 @@ final class RequestsModelTests: XCTestCase {
         await m.approve(request())
         await m.reject(request("req-2", at: 1), reason: nil)
         XCTAssertEqual(reads.decidedPageCalls.count, 1)
+    }
+
+    // MARK: fix round 3
+
+    func test_undoLandedAndListedWaitingWhileInFlight_endsAsUnknownOutcome() async {
+        let (m, reads, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        let held = calls.enqueuePending(.reopenWithdrawalRequest)
+        let t = Task { @MainActor in await m.undo("req-1", reason: "Wrong") }
+        await held.waitUntilEntered()
+        reads.pendingRequestsListeners.push(.loaded([request()]))     // the listener already shows it waiting
+        held.fail(BankError.offline)                                  // the answer was lost
+        await t.value
+        XCTAssertNil(m.keptCompletedAction(for: "req-1"))
+        XCTAssertNil(m.completedErrors["req-1"])
+        XCTAssertTrue(m.canDecide("req-1"))
+    }
+
+    func test_loadMoreEnd_doesNotDropRefusalsOfRowsItDidNotRead() async {
+        let (m, reads, calls) = await withCompleted([done("a", .approved, transfer: "t-1")], next: 7)
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.refused("This request is still waiting."))
+        await m.undo("a", reason: "Wrong")
+        reads.enqueueDecidedPage(page([done("b", .rejected, transfer: nil)]))
+        await m.loadMoreCompleted()
+        XCTAssertNotNil(m.completedErrors["a"])
+    }
+
+    func test_lateAnswerAfterStopStart_writesNothingAndReloadsNothing() async {
+        let (m, reads, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        let held = calls.enqueuePending(.reopenWithdrawalRequest)
+        let t = Task { @MainActor in await m.undo("req-1", reason: "Wrong") }
+        await held.waitUntilEntered()
+        m.stop()
+        m.start()
+        await m.waitForCompleted()
+        let reads0 = reads.decidedPageCalls.count
+        held.succeed()
+        await t.value
+        XCTAssertNil(m.keptCompletedAction(for: "req-1"))
+        XCTAssertNil(m.completedErrors["req-1"])
+        XCTAssertEqual(reads.decidedPageCalls.count, reads0, "no reload from a stale answer")
+        XCTAssertFalse(m.isWorking("req-1"))
     }
 }
