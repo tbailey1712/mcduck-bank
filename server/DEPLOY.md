@@ -180,53 +180,26 @@ Normal path: revert the bad commit and merge the revert like any change: pull re
 
 When production is broken now and the pipeline is too slow. The danger after a hand rollback is approving **any** production run whose commit still contains the bad change, including commits merged before the revert lands. **Approve nothing until the revert is merged and its run is the one waiting.**
 
-1. **Decide which commit to roll back to.** Look at `main`'s history (`git log --oneline origin/main`). If the bad change was the newest merge, the last good commit is the one before it. If other commits were merged after the bad one, they are in production too: rolling back to the commit before the bad one removes them as well. Either pick the newest commit that does not contain the bad change and is known good (a commit before the bad one is always safe), accepting that the later merges are removed for now; or, if the later merges must stay, do not roll back by hand: revert only the bad commit through the normal pipeline instead.
-2. **Stop approvals.** Open each waiting "Deploy server" run and reject its production deployment. Any waiting run that contains the bad change would put it back.
-3. **Deploy it by hand to production** from a fresh copy of the repository at that exact commit, in a temporary directory, never in your own checkout (so your working changes cannot end up in production and nothing of yours is switched or cleaned). It must be on `main`. Do it in three blocks, in one terminal, started from the repository root. Block 1 only builds the copy and checks it. Block 2 deploys. Block 3 removes the copy.
-
-   **Block 1, the copy and the checks.** Replace `<last-good-commit>` with the commit's full 40 characters (copy it from `git log --format=%H origin/main`). Each line prints OK or STOP. After the first STOP the later checks are skipped, and the last line says whether block 2 may be pasted. The only thing copied in from your checkout is the production env file (`server/functions/.env.mcduck-bank-2027`, git-ignored; it is not printed).
+1. **Stop approvals.** Open each waiting "Deploy server" run and reject its production deployment. Any waiting run that contains the bad change would put it back.
+2. **Choose the commit.** Look at `main`'s history (`git log --oneline origin/main`; the full 40 characters come from `git log --format=%H origin/main`). If the bad change was the newest merge, the last good commit is the one before it. If other commits were merged after the bad one, they are in production too: rolling back to the commit before the bad one removes them as well. Either pick the newest commit that does not contain the bad change and is known good (a commit before the bad one is always safe), accepting that the later merges are removed for now; or, if the later merges must stay, do not roll back by hand: revert only the bad commit through the normal pipeline instead.
+3. **Run the script from `origin/main`'s copy**, from your own checkout (it builds its own copy of the commit in a temporary directory, so your working changes cannot reach production):
 
 ```sh
-R=<last-good-commit>; ROOT="$(pwd)"; ALLOK=1
-git fetch origin main && echo "FETCH: OK" || { echo "STOP: fetch failed"; ALLOK=0; }
-WT="$(mktemp -d)/rollback"
-[ "$ALLOK" = 1 ] && { git worktree add --detach "$WT" "$R" >/dev/null 2>&1 && echo "WORKTREE: OK" || { echo "STOP: could not create the copy at that commit"; ALLOK=0; }; }
-[ "$ALLOK" = 1 ] && { [ "$(cd "$WT" && git rev-parse HEAD)" = "$R" ] && echo "COMMIT: OK" || { echo "STOP: the copy is not at the commit you gave (use all 40 characters)"; ALLOK=0; }; }
-[ "$ALLOK" = 1 ] && { git merge-base --is-ancestor "$R" origin/main && echo "ON MAIN: OK" || { echo "STOP: that commit is not on main"; ALLOK=0; }; }
-[ "$ALLOK" = 1 ] && { cp "$ROOT/server/functions/.env.mcduck-bank-2027" "$WT/server/functions/.env.mcduck-bank-2027" 2>/dev/null && echo "ENV FILE: OK" || { echo "STOP: server/functions/.env.mcduck-bank-2027 is missing in your checkout"; ALLOK=0; }; }
-[ "$ALLOK" = 1 ] && { (cd "$WT" && npm ci --prefix server/functions >/dev/null) && echo "DEPENDENCIES: OK" || { echo "STOP: dependencies did not install"; ALLOK=0; }; }
-SCRIPTS="$(mktemp -d)"; CHECK="$SCRIPTS/verify-deploy.js"; ALIGN="$SCRIPTS/align-schedules.js"
-[ "$ALLOK" = 1 ] && { git show origin/main:server/functions/scripts/verify-deploy.js > "$CHECK" && [ -s "$CHECK" ] && echo "VERIFY SCRIPT COPY: OK" || { echo "STOP: could not read verify-deploy.js from origin/main"; ALLOK=0; }; }
-[ "$ALLOK" = 1 ] && { git show origin/main:server/functions/scripts/align-schedules.js > "$ALIGN" && [ -s "$ALIGN" ] && echo "ALIGN SCRIPT COPY: OK" || { echo "STOP: could not read align-schedules.js from origin/main"; ALLOK=0; }; }
-[ "$ALLOK" = 1 ] && { (cd "$WT" && node "$CHECK" --project mcduck-bank-2027 --precheck-removed --index server/functions/index.js) && echo "PRECHECK: OK" || { echo "STOP: do not deploy"; ALLOK=0; }; }
-[ "$ALLOK" = 1 ] && cd "$WT" && echo "ALL CHECKS: OK. Block 2 may be pasted (you are now inside the copy)." || echo "STOP: a check failed. Do not paste block 2. Run block 3 to remove the copy."
+RB="$(mktemp -d)/rollback.sh"; git fetch origin main && git show origin/main:server/scripts/rollback.sh > "$RB"
+bash "$RB" <last-good-commit> --project mcduck-bank-2027
 ```
 
-   **Block 2, the deploy.** Paste it only if block 1 ended with "ALL CHECKS: OK". It refuses to start anywhere but inside the copy, and stops at the first deploy step that fails. The align step moves each scheduled job's token to the account its function now runs as.
+   It takes the production env file `server/functions/.env.mcduck-bank-2027` from your checkout without printing it, refuses anything but a full 40-character commit that is on `origin/main`, runs the pre-deploy check, shows the commit, its subject and the project and waits for you to type the project id, then deploys indexes, functions and rules in that order, aligns the scheduled jobs, and verifies. `mcduck-bank-2027-stage` works the same (its schedules are verified paused). Whatever happens it removes its copy, the copied env file and its temporary directory, and its last line is either `ROLLBACK OK: <project> runs <commit>` or `ROLLBACK FAILED at <step>: <what is live now, first action>` with a non-zero exit. Nothing after a failed step runs, and a failed deploy or align never ends in OK.
 
-```sh
-if [ "$ALLOK" = 1 ] && [ "$(pwd -P)" = "$(cd "$WT" && pwd -P)" ]; then
-  (cd server && firebase deploy --only firestore:indexes --project mcduck-bank-2027) \
-    && (cd server && firebase deploy --only functions --project mcduck-bank-2027) \
-    && (cd server && firebase deploy --only firestore:rules --project mcduck-bank-2027) \
-    && node "$ALIGN" --project mcduck-bank-2027 --index server/functions/index.js \
-    || echo "STOP: a deploy step failed. Find out what is live before anything else."
-  node "$CHECK" --project mcduck-bank-2027 --schedules enabled --index server/functions/index.js && echo "VERIFY: OK" || echo "STOP: the verify failed, production may be half-updated"
-else
-  echo "STOP: not inside the copy made by block 1 (or block 1 did not pass). Nothing was deployed."
-fi
-```
+   The check scripts run from `origin/main`'s copies, because an older commit's scripts may not have `--precheck-removed` or may not exist; `--index` points them at the target commit's own `index.js`.
 
-   **Block 3, remove the copy.** Always, when you are done or when block 1 stopped. The copy holds the production env file, so it must not be left in a temporary directory; `--force` is needed because that file is untracked.
-
-```sh
-cd "$ROOT" && { [ -e "$WT" ] || { echo "NO COPY TO REMOVE: OK"; false; }; } && { git worktree remove --force "$WT" && echo "COPY REMOVED: OK" || echo "STOP: the copy is still there: $WT"; }
-```
-
-   The pre-deploy check and the align step run from the copies of the scripts on `origin/main`, because an older commit's scripts may not have `--precheck-removed` or may not exist: an old `verify-deploy.js` would print its usage text and exit, and you could carry on. The copies use only Node built-ins and need nothing beside them. `--index` tells them which `index.js` holds the wanted functions: the rollback target's own. Without `--index` they read the `index.js` beside themselves, which a copy in a temporary folder does not have.
-
-   If the precheck prints delete commands, a function that exists in production but not in the older commit (added by the bad change) is live. Run the printed command, with `--project mcduck-bank-2027`, then paste block 1 again from the precheck line. It is a stop, not a warning: without `--force` the CLI would otherwise abort half way. If it says it cannot tell which codebase the functions belong to, see "The precheck cannot tell the codebase".
-
+   **What a failed step means** (the last line says the same; every step can be repeated, so **run the script again** after fixing the cause):
+   - *fetch, commit, copy, env-file, script-copies, dependencies, precheck, confirmation*: nothing was deployed. If the precheck printed `firebase functions:delete` commands, a function added by the bad change is live: run the printed command with `--project mcduck-bank-2027`, then run the script again. If it says it cannot tell which codebase the functions belong to, see "The precheck cannot tell the codebase".
+   - *deploy-indexes*: nothing of the rollback is live yet (an index may have started to build).
+   - *deploy-functions*: the indexes are the commit's, the functions may be part-updated, the rules are unchanged. See `gcloud functions list --v2 --project mcduck-bank-2027`. If the message says an account does not exist, see "Functions run as `functions-runtime`".
+   - *deploy-rules*: indexes and functions are the commit's, the rules are the old ones.
+   - *align*: everything is deployed but scheduled jobs may still call their functions as the old account.
+   - *verify*: everything was deployed and aligned but a check found a problem; read the problem lines, and see "The deploy step passed but the check failed".
 4. **Merge the revert** of the bad commit through a pull request, then approve only that run's production deployment. The pipeline's record only knows about pipeline deploys; until the revert has gone through, the record says the bad commit is the newest that may be live, and the guard correctly refuses anything older than it. The revert descends from the bad commit, so it passes. **The revert-based deploy is a no-op only if the bad commit was the newest merge.** If later commits were merged after it, the hand rollback removed them too, and the revert-based deploy brings them back; that is intended, because they do not contain the bad change, but check that before approving.
 5. **Never cancel a deploy job while it is running.** A cancelled deploy can leave the project half-updated. If one was cancelled, treat the project as possibly on that commit: run the verify script by hand (`node scripts/verify-deploy.js --project <project-id> --schedules <paused|enabled>` from `server/functions/`) and compare the live functions with `index.js` before approving anything.
 
