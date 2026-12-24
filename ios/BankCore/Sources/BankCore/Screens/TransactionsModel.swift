@@ -163,7 +163,10 @@ public final class TransactionsModel {
     }
 
     /// The entry screen's content for a row of this list.
-    public func detail(for row: LedgerRow) -> EntryDetail {
+    public func detail(for row: LedgerRow) -> EntryDetail { Self.entryDetail(for: row, among: rows) }
+
+    /// The entry screen's content for a row, with `rows` the other rows that are loaded (a reversal's original is looked up there).
+    public static func entryDetail(for row: LedgerRow, among rows: [LedgerRow]) -> EntryDetail {
         var description = row.descriptionText
         var reason: String?
         if row.type == .reversal {

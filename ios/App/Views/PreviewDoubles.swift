@@ -111,6 +111,32 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
                                      row("h3", .interest, 1_500, .credit, "Interest", "2026-10-03")], next: nil)
         }
     }
+    /// The bank's rows for the manager's summary: Robin's and Sam's, with the house's mirror of Robin's withdrawal.
+    private var bankRows: [LedgerRow] {
+        func entry(_ id: String, _ uid: String, _ type: EntryType, _ cents: Int, _ dir: Direction, _ text: String) -> LedgerRow {
+            LedgerRow(id: id, userId: uid, amount: Cents(value: cents), direction: dir, type: type, rawType: type.rawValue,
+                      description: text, timestamp: Date(), businessDate: "2026-12-01", transferId: "t-\(id)", balanceAfter: nil,
+                      requestId: nil, reverses: nil, reversedBy: nil)
+        }
+        return mode == .empty ? [] : [
+            entry("b6", "member-2", .interest, 143, .credit, "Interest"),
+            entry("b5", "manager-1", .withdrawal, 1_000, .credit, "Withdrawal"),
+            entry("b4", "member-1", .withdrawal, 1_000, .debit, "Withdrawal"),
+            entry("b3", "member-2", .deposit, 2_500, .credit, "Deposit"),
+            entry("b2", "member-1", .interest, 146, .credit, "Interest"),
+            entry("b1", "member-1", .deposit, 5_000, .credit, "Deposit"),
+        ]
+    }
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
+        deliver(Array(bankRows.prefix(limit * 4)), onChange)
+    }
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
+        switch mode {
+        case .failing: throw BankError.offline
+        case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return LedgerPage(rows: [], next: nil)
+        case .empty, .normal, .history: return LedgerPage(rows: bankRows, next: nil)
+        }
+    }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] { [] }
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
         switch mode {

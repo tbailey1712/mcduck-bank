@@ -222,6 +222,26 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         return LedgerPage(rows: page.items, next: next, skipped: page.skipped, skippedFailures: page.skippedFailures)
     }
 
+    /// Every account's rows: one field, so the automatic single-field index serves it.
+    private func allLedger() -> Query { col("transactions").order(by: "timestamp", descending: true) }
+
+    /// Fetches `limit` times 4 so that a caller that drops the house account's rows still has `limit` left.
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
+        watchQuery(allLedger().limit(to: max(limit, 1) * 4), onChange: onChange) { try Decode.ledgerRow(id: $0, $1) }
+    }
+
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
+        guard limit > 0 else { return LedgerPage(rows: [], next: nil) }
+        var q = allLedger()
+        if let after {
+            guard let doc = after.token as? DocumentSnapshot else { throw BankError.refused("This page could not be loaded.") }
+            q = q.start(afterDocument: doc)
+        }
+        let page = try await fetch(q.limit(to: limit)) { try Decode.ledgerRow(id: $0, $1) }
+        let next = page.rawCount == limit ? page.last.map { LedgerCursor($0) } : nil
+        return LedgerPage(rows: page.items, next: next, skipped: page.skipped, skippedFailures: page.skippedFailures)
+    }
+
     /// Equality only: no ordering, so no index.
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] {
         let q = col("transactions").whereField("user_id", isEqualTo: uid).whereField("transfer_id", isEqualTo: transferId)

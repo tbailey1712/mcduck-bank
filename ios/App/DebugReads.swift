@@ -65,6 +65,17 @@ struct DebugReads: BankReading {
         case .empty: return LedgerPage(rows: [], next: nil)
         }
     }
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
+        listen("recent", empty: [], real: { inner.recentAllRows(limit: limit, onChange: onChange) }, onChange)
+    }
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
+        guard applies("pages") else { return try await inner.allRowsPage(after: after, limit: limit) }
+        switch mode {
+        case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return LedgerPage(rows: [], next: nil)
+        case .fail: throw Self.failure
+        case .empty: return LedgerPage(rows: [], next: nil)
+        }
+    }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] { try await inner.rows(uid: uid, transferId: transferId) }
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
         guard applies("audit") else { return try await inner.auditPage(archive: archive, after: after, limit: limit) }

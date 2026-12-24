@@ -280,6 +280,36 @@ final class EmulatorTests: XCTestCase {
         XCTAssertEqual(timestamps, timestamps.sorted(by: >), "newest first across pages")
     }
 
+    func test_allRows_newestFirst_acrossEveryAccount_andPaging() async throws {
+        try await signIn("manager-1")   // only a manager may read every account's rows
+        let box = watch { self.reads.recentAllRows(limit: 5, onChange: $0) }
+        let result = await waitUntil(box) { if case .loaded(let r) = $0 { return r.count >= 20 } else { return false } }
+        guard case .loaded(let recent) = result else { return XCTFail("Not loaded") }
+        XCTAssertEqual(recent.count, 20, "limit 5 fetches 4 times as many, so five remain after the house's rows are dropped")
+        XCTAssertEqual(recent.map(\.timestamp), recent.map(\.timestamp).sorted(by: >), "newest first")
+
+        var cursor: LedgerCursor?
+        var ids: [String] = []
+        var timestamps: [Date] = []
+        var owners = Set<String>()
+        var pages = 0
+        repeat {
+            let page = try await reads.allRowsPage(after: cursor, limit: 30)
+            XCTAssertEqual(page.skipped, 0)
+            ids += page.rows.map(\.id)
+            timestamps += page.rows.map(\.timestamp)
+            owners.formUnion(page.rows.map(\.userId))
+            cursor = page.next
+            pages += 1
+        } while cursor != nil && pages < 20
+        XCTAssertNil(cursor, "the last page has no cursor")
+        XCTAssertGreaterThanOrEqual(pages, 3, "member-3 alone has 70 rows")
+        XCTAssertGreaterThanOrEqual(ids.count, 70 + 3)
+        XCTAssertEqual(Set(ids).count, ids.count, "no row appears on two pages")
+        XCTAssertEqual(timestamps, timestamps.sorted(by: >), "newest first across pages")
+        XCTAssertTrue(["member-1", "member-2", "member-3"].allSatisfy(owners.contains), "rows of every account")
+    }
+
     func test_rowsByTransferId() async throws {
         try await signIn("member-1")
         let page = try await reads.rowsPage(uid: "member-1", after: nil, limit: 3)

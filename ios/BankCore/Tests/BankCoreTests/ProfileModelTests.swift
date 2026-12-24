@@ -249,6 +249,8 @@ private final class CapturingBankReading: BankReading, @unchecked Sendable {
     func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening { inner.pendingRateChanges(onChange: onChange) }
     func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening { inner.recentRows(uid: uid, limit: limit, onChange: onChange) }
     func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> LedgerPage { try await inner.rowsPage(uid: uid, after: after, limit: limit) }
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening { inner.recentAllRows(limit: limit, onChange: onChange) }
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage { try await inner.allRowsPage(after: after, limit: limit) }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] { try await inner.rows(uid: uid, transferId: transferId) }
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage { try await inner.auditPage(archive: archive, after: after, limit: limit) }
 }

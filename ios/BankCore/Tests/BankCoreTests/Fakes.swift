@@ -116,6 +116,7 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     let pendingRequestsListeners = FakeChannel<[WithdrawalRequest]>()
     let pendingRateChangesListeners = FakeChannel<[RateChange]>()
     let recentRowsListeners = FakeChannel<[LedgerRow]>()
+    let recentAllRowsListeners = FakeChannel<[LedgerRow]>()
 
     private let lock = NSLock()
     private var _rowsPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = .success((rows: [], next: nil))
@@ -123,6 +124,10 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     private var _rowsPageGates: [Gate] = []
     private var _rowsPageSkipped = 0
     private var _rowsPageSkippedFailures: [DecodeFailure] = []
+    private var _allPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = .success((rows: [], next: nil))
+    private var _allPageQueue: [(result: Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, skipped: Int)] = []
+    private var _allPageGates: [Gate] = []
+    private var _allPageCalls: [(after: Int?, limit: Int)] = []
     private var _rowsResult: Result<[LedgerRow], Error> = .success([])
     private var _auditPageResult: Result<AuditPage, Error> = .success(AuditPage(entries: [], next: nil))
     private var _auditPageQueue: [Result<AuditPage, Error>] = []
@@ -153,6 +158,19 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         lock.withLock { _rowsPageGates.append(g) }
         return g
     }
+    /// Pages for `allRowsPage` (managers' whole-bank ledger): same shape as `rowsPageResult` / `enqueueRowsPage` / `holdNextRowsPage`.
+    var allRowsPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> {
+        get { lock.withLock { _allPageResult } } set { lock.withLock { _allPageResult = newValue } }
+    }
+    func enqueueAllRowsPage(_ result: Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, skipped: Int = 0) {
+        lock.withLock { _allPageQueue.append((result, skipped)) }
+    }
+    func holdNextAllRowsPage() -> Gate {
+        let g = Gate()
+        lock.withLock { _allPageGates.append(g) }
+        return g
+    }
+    var allRowsPageCalls: [(after: Int?, limit: Int)] { lock.withLock { _allPageCalls } }
     var rowsResult: Result<[LedgerRow], Error> {
         get { lock.withLock { _rowsResult } } set { lock.withLock { _rowsResult = newValue } }
     }
@@ -204,6 +222,21 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         let page = try r.get()
         return LedgerPage(rows: page.rows, next: page.next, skipped: skipped,
                           skippedFailures: skipped > 0 ? rowsPageSkippedFailures : [])
+    }
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
+        recentAllRowsListeners.start("\(limit)", onChange)
+    }
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
+        let (r, skipped, gate): (Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, Int, Gate?) = lock.withLock {
+            _allPageCalls.append((after?.token as? Int, limit))
+            let gate = _allPageGates.isEmpty ? nil : _allPageGates.removeFirst()
+            if _allPageQueue.isEmpty { return (_allPageResult, 0, gate) }
+            let q = _allPageQueue.removeFirst()
+            return (q.result, q.skipped, gate)
+        }
+        await gate?.wait()
+        let page = try r.get()
+        return LedgerPage(rows: page.rows, next: page.next, skipped: skipped)
     }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] {
         let r: Result<[LedgerRow], Error> = lock.withLock {

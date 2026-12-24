@@ -56,6 +56,11 @@ public protocol BankReading: Sendable {
     func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening
     func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening
     func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> LedgerPage
+    /// managers: every account's rows, newest first (the newest `limit` times 4, so that a caller that drops some rows
+    /// still has `limit` left).
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening
+    /// managers: every account's rows, newest first, a page at a time from the server (like `rowsPage`).
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage
     /// equality only
     func rows(uid: String, transferId: String) async throws -> [LedgerRow]
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage

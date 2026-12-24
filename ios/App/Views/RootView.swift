@@ -176,7 +176,10 @@ struct SignedInView: View {
     /// collapsed split view (a compact iPad), so choosing the same row again opens it again.
     @State private var sidebarPick: AppSection?
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var home: HomeModel
+    /// Members only: the member's own account. A manager's Home is the bank summary instead.
+    @State private var home: HomeModel?
+    /// Managers only: the summary of the whole bank (Home), which also supplies the sidebar's rate text.
+    @State private var summary: BankSummaryModel?
     @State private var transactions: TransactionsModel
     /// Managers only: the queue's listeners also feed the tab's badge, so it runs while any tab is showing.
     @State private var requests: RequestsModel?
@@ -202,7 +205,8 @@ struct SignedInView: View {
         self.photoURL = photoURL
         self.onSignOut = onSignOut
         self.reads = reads
-        _home = State(initialValue: HomeModel(identity: identity, accountUid: identity.uid, reads: reads, calls: calls, reporter: AppReporting.shared))
+        _home = State(initialValue: identity.role == .member ? HomeModel(identity: identity, accountUid: identity.uid, reads: reads, calls: calls, reporter: AppReporting.shared) : nil)
+        _summary = State(initialValue: identity.role == .manager ? BankSummaryModel(identity: identity, reads: reads, reporter: AppReporting.shared) : nil)
         _transactions = State(initialValue: TransactionsModel(identity: identity, accountUid: identity.uid, reads: reads, reporter: AppReporting.shared))
         _requests = State(initialValue: identity.role == .manager ? RequestsModel(identity: identity, reads: reads, calls: Self.requestCalls(calls), reporter: AppReporting.shared) : nil)
         _customers = State(initialValue: identity.role == .manager ? CustomersModel(identity: identity, reads: reads, reporter: AppReporting.shared) : nil)
@@ -269,8 +273,8 @@ struct SignedInView: View {
             Button("Sign out", role: .destructive) { Task { await profile.signOut() } }
             Button("Cancel", role: .cancel) {}
         }
-        .onAppear { home.start(); requests?.start(); customers?.start() }
-        .onDisappear { home.stop(); transactions.stop(); profile.stop(); requests?.stop(); customers?.stop(); settings?.stop(); activity?.stop() }
+        .onAppear { home?.start(); summary?.start(); requests?.start(); customers?.start() }
+        .onDisappear { home?.stop(); summary?.stop(); transactions.stop(); profile.stop(); requests?.stop(); customers?.stop(); settings?.stop(); activity?.stop() }
         // A refreshed identity (a changed name or email) must reach Profile and Settings while they are open.
         .onChange(of: identity) { _, new in profile.updateIdentity(new) }
         // Back from the system's Settings: the notifications row reads the permission again.
@@ -307,7 +311,7 @@ struct SignedInView: View {
             Sidebar(sections: AppSection.sections(for: identity.role),
                     pick: Binding(get: { sidebarPick }, set: { sidebarPick = $0; if let new = $0 { selection = new } }),
                     selection: selection, name: identity.displayName,
-                    role: identity.role, requestsBadge: requestsBadge, rateText: home.rateText)
+                    role: identity.role, requestsBadge: requestsBadge, rateText: home?.rateText ?? summary?.rateText)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
         } detail: {
             content(for: selection)
@@ -350,7 +354,7 @@ struct SignedInView: View {
         case nil: break
         case .tab(let section)?: selection = section
         case .entry(let row)?:
-            selection = identity.role == .manager ? .home : .transactions
+            selection = PushDestination.entrySection(for: identity.role)
             pushedEntry = row
         case .customer(let uid)?:
             selection = .customers
@@ -365,7 +369,8 @@ struct SignedInView: View {
     @ViewBuilder private func content(for section: AppSection) -> some View {
         switch section {
         case .home:
-            HomeView(model: home, photoURL: photoURL, onSeeAll: { selection = .transactions })
+            if let summary { BankSummaryView(model: summary, onOpenRequests: { selection = .requests }) }
+            else if let home { HomeView(model: home, photoURL: photoURL, onSeeAll: { selection = .transactions }) }
         case .transactions:
             TransactionsView(model: transactions)
         case .profile:
@@ -404,6 +409,8 @@ private struct NoNewAuditEntries: BankReading {
         inner.recentRows(uid: uid, limit: limit, onChange: onChange)
     }
     func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> LedgerPage { try await inner.rowsPage(uid: uid, after: after, limit: limit) }
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening { inner.recentAllRows(limit: limit, onChange: onChange) }
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage { try await inner.allRowsPage(after: after, limit: limit) }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] { try await inner.rows(uid: uid, transferId: transferId) }
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
         archive ? try await inner.auditPage(archive: true, after: after, limit: limit) : AuditPage(entries: [], next: nil)
