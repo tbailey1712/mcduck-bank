@@ -2,6 +2,26 @@
 
 The server is the Cloud Functions, Firestore rules and Firestore indexes in `server/`. They deploy through GitHub Actions (`.github/workflows/deploy.yml`) to the staging project (`mcduck-bank-2027-stage`) and then the production project (`mcduck-bank-2027`). No key is stored anywhere: the workflow proves who it is to Google through workload identity federation (see `server/terraform/README.md`).
 
+## Rollout from today
+
+This is the one order for everything that is not live yet. The other runbooks give the commands for a step. They do not give another order. Each step says whether it needs you and what is live if it fails.
+
+**Merging this branch is itself the first pipeline deploy.** `deploy.yml` lists its own path, and this branch changes it, so the merge starts a deploy. If you merge before setup, nothing in Google is reached, but GitHub creates an unprotected `staging` environment on its own, and the run ends with a `failure` record. So do the steps in this order.
+
+1. **Push the branch and open a pull request.** You push. CI runs. If it fails: nothing is live, fix and push again.
+2. **Terraform on staging, then on production** (`server/terraform/README.md`, sections 1 to 4). You do each project: the plan is shown to you, you give the go-ahead, then apply, then the second change (point-in-time recovery). If it fails: the apps and functions are untouched. Terraform has added only some of the identity and settings. Run the plan again. Never apply a plan you have not been shown.
+3. **`scripts/github-settings.sh`**: the dry run, then `--apply`, then `--verify` (see "One-time setup", section 1). You run it as the repository admin. If it fails: environments are protected first, so a failure leaves them protected. It is safe to run again. Nothing is deployed.
+4. **Environment secrets and variables** (see "One-time setup", section 2; the values come from Terraform, `server/terraform/README.md` section 5). You set them. Only after step 3 shows "all protections in place". If it fails: nothing is live. A deploy would stop at sign-in to Google.
+5. **First-run checklist on both projects** (below). You do it. If it fails: nothing is live. The only change is the cleanup policy, which is harmless.
+6. **Merge the pull request.** You merge. This starts the first deploy (see the paragraph above).
+7. **Staging deploy.** It runs by itself. If it fails: staging only. The production job does not start.
+8. **You approve production**, after reading the staging result. If it fails: see "When a deploy fails twice" and "The deploy step passed but the check failed".
+9. **Make `app` a required check**, once it has passed on a hosted runner (see "Making the app check required"). You change one line and run `--apply`. If you skip it: `app` is not required, and nothing else changes.
+10. **Apple setup and the app-release secrets** (`ios/RELEASE.md`, "One-time setup"). You do it. If it fails: nothing is live. No tag exists yet.
+11. **The first tag** (`ios/RELEASE.md`, "Cut a release"). You push it and approve its production job. If it fails: nothing in Google changes. TestFlight may have no new build.
+
+**If a hosted-runner change breaks `server` or `terraform`.** Both are required checks. If a change to a runner label or image makes one of them fail, even a pull request that reverts it cannot merge. Only you can unblock it. In GitHub: Settings, Rules, Rulesets, `main-requires-pull-request-and-checks`, Edit. Remove the failing check from "Require status checks" (or set Enforcement to Disabled). Merge the revert. Then restore the ruleset: run `scripts/github-settings.sh --apply`, then `--verify`. Do not leave the ruleset weakened.
+
 ## Who the production gate is
 
 The gate is the owner's GitHub login. That login can merge to `main`, approve a production deploy and create release tags, and so can any tool acting with that login (the `gh` CLI, a saved token, an agent session). Treat that login, and every machine and token it is signed in on, as the key to production. The second pair of eyes in this process is the owner reading the staging result before approving; there is no second person.
@@ -22,7 +42,7 @@ Confirm on the first runs: how a production run that is waiting for approval int
 
 ### The guard
 
-Before anything is deployed, `.github/scripts/last-deployed.js` reads GitHub's deployment record of that environment, newest first, and stops at the newest deployment whose latest status is `success`: that one was itself guarded, so it already descends from everything before it. Every `failure` or `error` record newer than it also counts as "may be live" (a failed run can still have changed the project). The commit being deployed must descend from that success and from each of those failures, or the job stops. Records still waiting or in progress, or marked `inactive`, are not counted. If the newest 500 records contain no success and the list does not end there (a long run of stale non-success records), or the API fails, the job fails: it never deploys blind. In that case see "Recovery when the guard cannot see the window". On the first deploy there is no record and the log says so.
+Before anything is deployed, `.github/scripts/last-deployed.js` reads GitHub's deployment record of that environment, newest first, and stops at the newest deployment whose latest status is `success`: that one was itself guarded, so it already descends from everything before it. Every `failure` or `error` record newer than it also counts as "may be live" (a failed run can still have changed the project). The commit being deployed must descend from that success and from each of those failures, or the job stops. Records still waiting or in progress, or marked `inactive`, are not counted. If the newest 500 records contain no success and the list does not end there (a long run of stale non-success records), or the API fails, the job fails: it never deploys blind. In that case see "Recovery when the guard cannot see the window". On the first deploy of a project that was set up first, there is no record and the log says so. If the merge came before setup, the first run left a `failure` record: every later commit descends from it, so the guard passes.
 
 ### What the verify step checks
 
@@ -49,7 +69,7 @@ What the Firebase CLI (15.40.0, read from its source) does non-interactively:
 | --- | --- | --- |
 | A function was removed from source | Deleted without asking. | The deploy aborts with the exact `firebase functions:delete` commands; nothing is deleted. |
 | A Firestore index exists in the project but not in `firestore.indexes.json` | Deleted without asking. | Left in place, with a notice in the log. The rest of the deploy continues. |
-| No artifact cleanup policy is set | Set automatically (the default retention). | The functions deploy, then the CLI exits non-zero saying it could not set the policy. |
+| No artifact cleanup policy is set | Not set for you. The deployer can only read Artifact Registry, so the CLI cannot set it. Set it by hand on staging too (first-run checklist). | The functions deploy, then the CLI exits non-zero saying it could not set the policy. |
 | A function changes its event type unsafely | Updated. | That function's update is skipped with a warning; the deploy still exits 0. Read the log. |
 | Opting in or out of declarative security (managed service account) | Accepted. | The deploy aborts, in the functions release phase. |
 | An event-triggered function with a retry policy | Accepted. | The deploy aborts in the preparation phase, before anything is released. |
@@ -81,7 +101,7 @@ So on production:
 
 - **A function removed from source:** the production job fails at the pre-deploy check, before anything is deployed, and prints the delete commands (see "Why production checks first"). Run them by hand with the project named: `firebase functions:delete <function> --region <region> --project mcduck-bank-2027`, then re-run the failed job. Nothing was changed by the failed run.
 - **An index removed from the file:** it stays in production. Delete it by hand when you are sure it is unused (Firebase console, Firestore, Indexes).
-- **The cleanup policy:** set it once before the first production deploy (first-run checklist). After that the exit is clean.
+- **The cleanup policy:** set it by hand once on each project before its first deploy (first-run checklist). The deployer cannot set it. After that the exit is clean.
 
 Removing a function or an index in a pull request therefore deletes it on staging at once and in production only when you do it.
 
@@ -93,12 +113,13 @@ Because URLs are filtered, build logs are not linked from the job log. Find them
 
 ## First pipeline run: checklist per project
 
-Do this for each project (staging, then production) before the first merge that triggers a deploy to it. Every command names its project.
+Do this for each project (staging, then production) before the merge in the rollout above, which is the first deploy. Every command names its project.
 
 1. Indexes: `firebase firestore:indexes --project <project-id>` and compare with `server/firestore.indexes.json`. Anything in the project and not in the file is deleted on staging by the first deploy (`--force`) and kept on production. Add it to the file or accept its deletion.
 2. Functions: `gcloud functions list --v2 --project <project-id>` and compare with the exports of `server/functions/index.js` (or run `node scripts/verify-deploy.js --project <project-id> --schedules <paused|enabled>` from `server/functions/`). A function deployed but not in the source is deleted on staging, and fails the production deploy until you delete it by hand.
 3. The live commit: confirm the commit currently live in the project is an ancestor of `main` (`git merge-base --is-ancestor <sha> origin/main`). The first deploy has no record to compare, so this is the only protection against deploying over something newer.
-4. The cleanup policy: `firebase functions:artifacts:setpolicy --project <project-id>`, once. Production relies on it.
+4. The cleanup policy: `firebase functions:artifacts:setpolicy --project <project-id>`, once, on staging as well as production. The deployer only reads Artifact Registry, so no deploy sets it for you.
+5. Production only, before the first approval: run the pre-deploy check by hand and read the answer, to see the codebase label the functions carry: `(cd server/functions && node scripts/verify-deploy.js --project mcduck-bank-2027 --precheck-removed)`. It must print that nothing is missing. If it says it cannot tell which codebase the functions belong to, see "The precheck cannot tell the codebase" now, not during the first approval.
 
 ## Deploy by hand (fallback)
 
@@ -230,7 +251,7 @@ Never retire the record of a commit that may be live. Then re-run the failed job
 
 Run as the repository owner, logged in with `gh auth login`.
 
-### 1. Repository settings (first, before any secret)
+### 1. Repository settings (before any secret)
 
 ```sh
 scripts/github-settings.sh           # dry run: prints what it would change
@@ -270,7 +291,7 @@ The secrets are masked in the public logs. `FROM_EMAIL` and `DEFAULT_BANK_ID` ma
 
 ### 3. First run
 
-Complete the "First pipeline run" checklist for each project, then merge a small change under `server/`. Staging deploys with no earlier deployment on record (the guard skips and the log says so). Approve production once staging is verified.
+Follow "Rollout from today". The merge there is the first deploy. If both projects were set up first, staging deploys with no earlier deployment on record (the guard skips and the log says so). Approve production once staging is verified.
 
 ## Making the app check required
 

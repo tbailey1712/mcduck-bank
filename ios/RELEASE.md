@@ -22,6 +22,8 @@ Pushing a version tag builds the app on GitHub and uploads it to TestFlight (`.g
 ## Who can release
 The Stage and Production jobs use the same certificate and App Store Connect API key. The Production approval is a process gate, not a security boundary. The real boundary is who can push a `v*` tag (repository admins, by the tag ruleset) and who can approve (your GitHub login, and any tool acting with it). Guard those.
 
+Do not set this up, or push a tag, before the earlier steps are done: the one order is "Rollout from today" in `server/DEPLOY.md`.
+
 The first real tag is the first proof of the CI signing path: it has never run on a hosted runner. Expect to fix something on the first try.
 
 ## One-time setup

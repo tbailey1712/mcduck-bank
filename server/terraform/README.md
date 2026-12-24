@@ -177,7 +177,7 @@ In each GitHub environment (named by `github_environment`) the deploy workflow e
 - SECRETS: `GCP_WIF_PROVIDER` (the `workload_identity_provider` output; it contains the project number), `FROM_EMAIL`, `DEFAULT_BANK_ID`.
 - VARIABLES: `GCP_PROJECT_ID`, `GCP_DEPLOYER` (the `deployer_email` output).
 
-See `server/DEPLOY.md` for the full setup commands. The workflow job must declare `environment: <that name>` and `permissions: id-token: write`.
+Do this at its place in the one order: see "Rollout from today" in `server/DEPLOY.md`, which also has the full setup commands. The workflow job must declare `environment: <that name>` and `permissions: id-token: write`.
 
 ## Roles granted to `gh-deployer`
 
