@@ -15,7 +15,7 @@ variable "environment" {
 
 variable "github_repository" {
   type        = string
-  description = "GitHub repository (owner/name) allowed to deploy. Used for labelling; trust is based on the id."
+  description = "GitHub repository as owner/name. Besides labelling, it feeds the identity condition (job_workflow_ref), which is case-sensitive: it must match GitHub's canonical owner/name exactly. Trust also rests on the numeric repository id."
   default     = "tbailey1712/mcduck-bank"
 }
 

@@ -84,10 +84,10 @@ terraform init -reconfigure -backend-config="bucket=<state-bucket>"
 Guards (prove the initialised bucket belongs to this project). **If any guard prints STOP, do not continue.** Run the ownership check first, every time:
 
 ```sh
-gcloud storage buckets describe gs://<state-bucket> --project=<project-id> --format="value(name)" && echo "OWNED: OK" || echo "STOP: bucket is not in this project"
+gcloud storage buckets list --project=<project-id> --filter="name=<state-bucket>" --format="value(name)"
 ```
 
-It prints the bucket name and `OWNED: OK` only for a bucket the project holds; for another project's bucket the command fails and prints STOP.
+It lists only buckets that belong to the named project, so it prints the bucket name only if `<state-bucket>` is in `<project-id>`. Empty output: STOP. (A plain `describe` by name would not prove this, because it succeeds for any bucket you can read, whichever project holds it.)
 
 First use: the state must be empty. This shows only that the state is empty, not whose bucket it is, which is why the ownership check above is needed too.
 
@@ -227,6 +227,13 @@ gcloud scheduler jobs list --location=<each-location-listed> --project=<project-
 gcloud scheduler jobs list --location=us-central1 --project=<project-id>
 gcloud scheduler jobs pause <job-name> --location=us-central1 --project=<project-id>
 gcloud scheduler jobs resume <job-name> --location=us-central1 --project=<project-id>
+```
+
+If `gcloud scheduler locations list` shows jobs in any region other than `us-central1`, pause them there too, with the same command shape and that region, and resume them there afterwards:
+
+```sh
+gcloud scheduler jobs pause <job-name> --location=<other-region> --project=<project-id>
+gcloud scheduler jobs resume <job-name> --location=<other-region> --project=<project-id>
 ```
 
 Then set `database_delete_protection = false` in `<env>.tfvars`, and initialise and guard that project (section 3: `init -reconfigure`, ownership check, project id match; STOP means stop), plan and apply that exact plan:
