@@ -9,11 +9,11 @@ on:
 permissions:
   contents: read
 
-# Cancel a superseded run for the same pull request; never cancel a run on main.
-# The group name starts with "ci-" and does not use github.workflow, so a workflow that
-# calls this one must not use a group of its own that starts with "ci-" (it would block itself).
+# Only a pull request run is ever cancelled, and only by a newer run for the same pull request.
+# A run on main, and a run started by a calling workflow (workflow_call), has its own group
+# (keyed by the run id), so it is never cancelled by or queued behind another run.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -57,6 +57,9 @@ jobs:
     timeout-minutes: 60
     env:
       XCODE_VERSION: "27.2"
+      # Matches ios/README.md. Built from the release tag's commit (checked out by SHA), not brew's latest.
+      XCODEGEN_VERSION: "2.49.1"
+      XCODEGEN_COMMIT: "9a5e725b6f576216344d5d8f90e3ecab26672501"
     defaults:
       run:
         working-directory: ios
@@ -68,8 +71,14 @@ jobs:
         working-directory: .
         run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer" && xcodebuild -version
       - name: Install XcodeGen
-        # README pins 2.49.1; Homebrew installs the current release.
-        run: brew install xcodegen
+        working-directory: .
+        run: |
+          set -euo pipefail
+          git clone --quiet https://github.com/yonaskolb/XcodeGen "$RUNNER_TEMP/XcodeGen"
+          cd "$RUNNER_TEMP/XcodeGen"
+          git checkout --quiet "$XCODEGEN_COMMIT"
+          sudo make install
+          test "$(xcodegen --version)" = "Version: ${XCODEGEN_VERSION}"
       - name: BankCore tests
         run: scripts/test-core.sh
       - name: Generate the project
@@ -101,6 +110,9 @@ jobs:
       # Skipped (every step below) while server/terraform does not exist.
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         if: hashFiles('server/terraform/**') != ''
+        with:
+          # Installed locally when written; versions.tf requires >= 1.7.
+          terraform_version: "1.17.3"
       - name: Format check
         if: hashFiles('server/terraform/**') != ''
         run: terraform fmt -check -recursive
