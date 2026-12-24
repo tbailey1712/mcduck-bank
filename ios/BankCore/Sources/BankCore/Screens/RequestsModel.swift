@@ -92,6 +92,9 @@ public final class RequestsModel {
     public private(set) var isLoadingMoreCompleted = false
     /// The failure of the latest `loadMoreCompleted()`; the list stays.
     public private(set) var completedLoadMoreError: BankError?
+    /// The latest read of the first page failed while a list was already loaded: the list stays, this says why it may be
+    /// out of date. Cleared by the next successful read.
+    public private(set) var completedRefreshError: BankError?
     /// What the server (or the model) said about the latest undo or cancel of a request: shown on its row.
     public private(set) var completedErrors: [String: BankError] = [:]
     private var completedWorking: Set<String> = []
@@ -349,10 +352,10 @@ public final class RequestsModel {
 
     public func approve(_ request: WithdrawalRequest) async {
         let id = request.id
-        let sent = await decide(id: id, decision: .approved, reason: nil) { calls, key in
+        let succeeded = await decide(id: id, decision: .approved, reason: nil) { calls, key in
             _ = try await calls.approveWithdrawalRequest(key: key, requestId: id)
         }
-        if sent { await reloadCompletedAndWait() }
+        if succeeded { await reloadCompletedAndWait() }
     }
 
     /// `reason` is optional: trimmed, and blank sends no reason at all.
@@ -364,10 +367,10 @@ public final class RequestsModel {
             errors[id] = .refused(problem)
             return
         }
-        let sent = await decide(id: id, decision: .rejected, reason: note) { calls, key in
+        let succeeded = await decide(id: id, decision: .rejected, reason: note) { calls, key in
             try await calls.rejectWithdrawalRequest(key: key, requestId: id, reason: note)
         }
-        if sent { await reloadCompletedAndWait() }
+        if succeeded { await reloadCompletedAndWait() }
     }
 
     public func approveRate(_ change: RateChange) async {
@@ -389,7 +392,7 @@ public final class RequestsModel {
         return false
     }
 
-    /// True when a call was made (whatever its outcome); false when the decision was refused locally.
+    /// True only when the server accepted the decision; false when it was refused locally, refused, or its outcome is unknown.
     @discardableResult
     private func decide(id: String, decision: Decision, reason: String?,
                         run: @escaping @Sendable (BankCalling, OperationKey) async throws -> Void) async -> Bool {
@@ -427,6 +430,8 @@ public final class RequestsModel {
                 if !(retrying && e.saysNothingAboutEarlierAttempt) { attempts[id] = nil }
             }
             errors[id] = e
+            working.remove(id)
+            return false
         }
         working.remove(id)
         return true
@@ -534,27 +539,46 @@ public final class RequestsModel {
             let page = try await reads.decidedRequestsPage(after: nil, limit: Self.completedPageSize)
             guard gen == completedGeneration else { return }
             var seen = Set<String>()
-            completedRequests = .loaded(page.requests.filter { seen.insert($0.id).inserted })
+            let list = page.requests.filter { seen.insert($0.id).inserted }
+            completedRequests = .loaded(list)
             completedNext = page.next
+            completedRefreshError = nil
             hasSkippedEntries = page.skipped > 0
             failures.skipped(count: page.skipped, details: page.skippedFailures, action: "skipped", fallbackCollection: "withdrawal_tasks")
-            // Nothing to keep for a request that is no longer in the list.
-            let ids = seen
-            for id in Set(completedErrors.keys).union(completedAttempts.keys) where !ids.contains(id) && !completedWorking.contains(id) {
-                completedErrors[id] = nil
-                completedAttempts[id] = nil
-            }
+            settleAttempts(list: list, complete: page.next == nil)
         } catch {
             guard gen == completedGeneration else { return }
             failures.failed(error, action: "completed")
-            completedRequests = .failed(Self.bankError(error))
-            completedNext = nil
+            if case .loaded = completedRequests {
+                completedRefreshError = Self.bankError(error)     // the list, its rows, errors and keys stay
+            } else {
+                completedRequests = .failed(Self.bankError(error))
+                completedNext = nil
+            }
+        }
+    }
+
+    /// After a list was read: a refusal for a request that is not listed is dropped; a kept key (unknown outcome) is dropped
+    /// only when the list shows its action landed (a cancel: the request reads cancelled; an undo: the whole list is read and
+    /// the request is not in it). Otherwise it stays until its own action succeeds or is definitely refused.
+    private func settleAttempts(list: [WithdrawalRequest], complete: Bool) {
+        let byId = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (id, attempt) in completedAttempts where !completedWorking.contains(id) {
+            let landed: Bool
+            switch attempt.action {
+            case .cancel: landed = byId[id]?.status == .cancelled
+            case .undo: landed = complete && byId[id] == nil
+            }
+            if landed { completedAttempts[id] = nil; completedErrors[id] = nil }
+        }
+        for id in completedErrors.keys where byId[id] == nil && completedAttempts[id] == nil && !completedWorking.contains(id) {
+            completedErrors[id] = nil
         }
     }
 
     // MARK: Undo and cancel
 
-    /// The action whose key is kept for this request (an earlier undo or cancel whose outcome is unknown), if any.
+    /// The action that holds this request's key: one still in flight, or an earlier undo or cancel whose outcome is unknown.
     public func keptCompletedAction(for id: String) -> CompletedAction? { completedAttempts[id]?.action }
     /// The reason of that action, so "Try again" resends exactly what the first try sent.
     public func keptCompletedReason(for id: String) -> String? { completedAttempts[id]?.reason }
@@ -590,7 +614,10 @@ public final class RequestsModel {
         guard canStartCompleted(id, action) else { return }
         let note = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !note.isEmpty else { return }
-        if let problem = Self.reasonProblem(note) { completedErrors[id] = .refused(problem); return }
+        if let problem = Self.reasonProblem(note) {
+            if completedAttempts[id] == nil { completedErrors[id] = .refused(problem) }   // never hide a kept attempt's error
+            return
+        }
         // The same action with the same reason retries with the same key; anything else is a new action.
         let attempt: CompletedAttempt
         var retrying = false
@@ -605,9 +632,11 @@ public final class RequestsModel {
         completedAttempts[id] = attempt
         completedWorking.insert(id)
         completedErrors[id] = nil
+        var succeeded = false
         do {
             try await attempt.operation.send()
             completedAttempts[id] = nil
+            succeeded = true
         } catch {
             failures.failed(error, action: "decided")
             let e = Self.bankError(error)
@@ -620,6 +649,7 @@ public final class RequestsModel {
             completedErrors[id] = e
         }
         completedWorking.remove(id)
-        await reloadCompletedAndWait()
+        // Only a success changes the list; after a refusal or an unknown outcome the row and its error stay as they are.
+        if succeeded { await reloadCompletedAndWait() }
     }
 }

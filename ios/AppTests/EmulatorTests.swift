@@ -326,14 +326,47 @@ final class EmulatorTests: XCTestCase {
         let after = try await allDecided(limit: 10)
         XCTAssertFalse(after.contains { $0.id == id }, "no longer completed")
 
-        // A reason is required, and an empty one never reaches the server through the model; the server also refuses it.
-        do {
-            try await calls.reopenWithdrawalRequest(key: .new(), requestId: id, reason: "  ")
-            XCTFail("Expected a refusal: this request is still waiting or the reason is blank")
-        } catch let error as BankError {
-            XCTAssertTrue(error.message.count > 0)
-        }
         try await calls.rejectWithdrawalRequest(key: .new(), requestId: id, reason: nil)   // leave nothing waiting
+    }
+
+    func test_oneRequest_approve_reopen_approveAgain_cancel() async throws {
+        try await signIn("member-2")
+        let id = try await calls.createWithdrawalRequest(key: .new(), amount: Cents(value: 161), description: "Chain")
+        try signOutNow()
+        try await signIn("manager-1")
+        let start = await account("member-2") { $0.held.value >= 161 }
+        guard let before = start else { return XCTFail("Account not loaded") }
+        let queue = watch { self.reads.pendingRequests(onChange: $0) }
+
+        _ = try await calls.approveWithdrawalRequest(key: .new(), requestId: id)
+        _ = await account("member-2") { $0.balance == Cents(value: before.balance.value - 161) }
+
+        // A blank reason is refused (invalid-argument) and changes nothing.
+        do {
+            try await calls.reopenWithdrawalRequest(key: .new(), requestId: id, reason: "   ")
+            XCTFail("Expected a refusal for a blank reason")
+        } catch let error as BankError {
+            guard case .refused(let message) = error else { return XCTFail("Expected .refused, got \(error)") }
+            XCTAssertFalse(message.isEmpty)
+        }
+        let stillApproved = try await allDecided(limit: 10)
+        XCTAssertEqual(stillApproved.first { $0.id == id }?.status, .approved)
+
+        try await calls.reopenWithdrawalRequest(key: .new(), requestId: id, reason: "Approved by mistake")
+        let reopened = await account("member-2") { $0.balance == before.balance && $0.held == before.held }
+        XCTAssertEqual(reopened?.held, before.held, "pending and held again")
+        _ = await waitUntil(queue) { if case .loaded(let r) = $0 { return r.contains { $0.id == id && $0.status == .pending } } else { return false } }
+
+        _ = try await calls.approveWithdrawalRequest(key: .new(), requestId: id)
+        _ = await account("member-2") { $0.balance == Cents(value: before.balance.value - 161) }
+        try await calls.cancelDecidedWithdrawalRequest(key: .new(), requestId: id, reason: "Not allowed")
+        let end = await account("member-2") { $0.balance == before.balance }
+        XCTAssertEqual(end?.balance, before.balance)
+        XCTAssertEqual(end?.held, Cents(value: before.held.value - 161), "a cancelled request holds nothing")
+        let decided = try await allDecided(limit: 10)
+        let done = try XCTUnwrap(decided.first { $0.id == id })
+        XCTAssertEqual(done.status, .cancelled)
+        XCTAssertNotNil(done.reversedByTransferId)
     }
 
     func test_managerCancelsApprovedRequest_cancelledAndBalanceRestored() async throws {
