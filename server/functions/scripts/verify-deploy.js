@@ -19,6 +19,10 @@
 // --schedules paused is refused unless the project id ends in -stage or --allow-pause is given.
 // With --last-deployed and --this (both full 40-character shas, both required together), the run is refused
 // unless the former is an ancestor of the latter. The checkout needs full history (fetch-depth: 0).
+// Runtime account: when the given index.js names the functions-runtime account (code lines only), every function must run
+// as functions-runtime@<project> and every schedule's job token must be that account. When it does not (an emergency
+// rollback to an older commit, whose functions legitimately run as the default account) the account is not required,
+// but a job token that differs from its own function's account is still reported.
 // Prints names and states only. Exits non-zero, listing every problem.
 // Not deployed: server/firebase.json ignores scripts/**.
 const fs = require('node:fs');
@@ -44,11 +48,18 @@ function expectedFunctions(indexSource) {
   return { callables, schedules };
 }
 
+const RUNTIME_ACCOUNT_ID = 'functions-runtime';
+const runtimeAccountEmail = (project) => `${RUNTIME_ACCOUNT_ID}@${project}.iam.gserviceaccount.com`;
+// True when a code line (not a // comment) of index.js names the account.
+const expectsRuntimeAccount = (indexSource) => new RegExp(`^(?!\\s*//).*${RUNTIME_ACCOUNT_ID}@`, 'm').test(indexSource);
+const functionAccount = (f) => (f && f.serviceConfig && f.serviceConfig.serviceAccountEmail) || null;
+
 const shortName = (resource) => String(resource.name || '').split('/').pop();
 const jobName = (fnName) => `firebase-schedule-${fnName}-${REGION}`;
 
 // Returns problems (empty = ok). Entries starting with "warning: " are reported but not fatal.
-function checkFunctions(expected, listed) {
+// account: the full address every function must run as, or falsy when the index.js does not ask for one.
+function checkFunctions(expected, listed, account) {
   const byName = new Map(listed.map((f) => [shortName(f).toLowerCase(), f]));
   const problems = [];
   const wanted = [...expected.callables, ...expected.schedules];
@@ -56,6 +67,9 @@ function checkFunctions(expected, listed) {
     const f = byName.get(name.toLowerCase());
     if (!f) problems.push(`function ${name}: missing`);
     else if (f.state !== 'ACTIVE') problems.push(`function ${name}: state ${f.state}, want ACTIVE`);
+    else if (account && functionAccount(f) !== account) {
+      problems.push(`function ${name}: runs as ${functionAccount(f) || '(no service account reported)'}, want ${account}`);
+    }
   }
   const known = new Set(wanted.map((n) => n.toLowerCase()));
   for (const key of byName.keys()) {
@@ -64,7 +78,11 @@ function checkFunctions(expected, listed) {
   return problems;
 }
 
-function checkSchedules(expectedNames, jobs, want) {
+// opts.account: the full address every job token must be, or falsy. opts.functions: the listed functions, so a job token can
+// be compared with its own function's account when no account is expected.
+function checkSchedules(expectedNames, jobs, want, opts = {}) {
+  const { account, functions = [] } = opts;
+  const fnByName = new Map(functions.map((f) => [shortName(f).toLowerCase(), f]));
   const wantState = want === 'paused' ? 'PAUSED' : 'ENABLED';
   const byName = new Map(jobs.map((j) => [shortName(j), j]));
   const problems = [];
@@ -76,6 +94,11 @@ function checkSchedules(expectedNames, jobs, want) {
     if (j.state !== wantState) {
       problems.push(`schedule ${fnName}: job ${name} is ${j.state}, want ${wantState}`);
       if (want === 'paused' && j.state === 'ENABLED') toPause.push(name);
+    }
+    const token = j.httpTarget && j.httpTarget.oidcToken && j.httpTarget.oidcToken.serviceAccountEmail;
+    const wantToken = account || functionAccount(fnByName.get(fnName.toLowerCase()));
+    if (token && wantToken && token !== wantToken) {
+      problems.push(`schedule ${fnName}: job ${name} calls the function as ${token} (its token), want ${wantToken}`);
     }
   }
   return { problems, toPause };
@@ -138,17 +161,19 @@ async function verify({
     throw new Error(`refused: --schedules paused only runs on a project ending in -stage (or with --allow-pause); got ${project}`);
   }
   const expected = expectedFunctions(indexSource);
+  const account = expectsRuntimeAccount(indexSource) ? runtimeAccountEmail(project) : null;
   const problems = [];
-  problems.push(...checkFunctions(expected, gcloudJson(run, ['functions', 'list', '--v2', '--project', project, '--format=json'])));
+  const listed = gcloudJson(run, ['functions', 'list', '--v2', '--project', project, '--format=json']);
+  problems.push(...checkFunctions(expected, listed, account));
 
   const listJobs = () => gcloudJson(run, ['scheduler', 'jobs', 'list', '--project', project, '--location', REGION, '--format=json']);
-  let result = checkSchedules(expected.schedules, listJobs(), schedules);
+  let result = checkSchedules(expected.schedules, listJobs(), schedules, { account, functions: listed });
   if (schedules === 'paused' && result.toPause.length) {
     for (const name of result.toPause) {
       run(['gcloud', 'scheduler', 'jobs', 'pause', name, '--project', project, '--location', REGION]);
       log(`paused ${name}`);
     }
-    result = checkSchedules(expected.schedules, listJobs(), schedules);
+    result = checkSchedules(expected.schedules, listJobs(), schedules, { account, functions: listed });
   }
   problems.push(...result.problems);
 
@@ -227,7 +252,7 @@ async function main(argv, io) {
   return fatal.length ? 1 : 0;
 }
 
-module.exports = { expectedFunctions, checkFunctions, checkSchedules, classifyDeployed, isAncestor, probeCallable, verify, jobName, main };
+module.exports = { expectsRuntimeAccount, runtimeAccountEmail, expectedFunctions, checkFunctions, checkSchedules, classifyDeployed, isAncestor, probeCallable, verify, jobName, main };
 
 if (require.main === module) {
   const run = (cmd) => execFileSync(cmd[0], cmd.slice(1), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

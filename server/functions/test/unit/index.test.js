@@ -24,7 +24,10 @@ function loadEndpoints() {
   const script = `
     const m = require('./index.js');
     const out = {};
-    for (const [k, v] of Object.entries(m)) out[k] = v.__endpoint;
+    for (const [k, v] of Object.entries(m)) {
+      const e = v.__endpoint;
+      out[k] = e.serviceAccountEmail && e.serviceAccountEmail.toCEL ? { ...e, serviceAccountEmail: e.serviceAccountEmail.toCEL() } : e;
+    }
     process.stdout.write(JSON.stringify(out));`;
   const env = {
     PATH: process.env.PATH,
@@ -70,6 +73,14 @@ test('the email key is bound to the two statement functions only, the error-repo
   for (const [name, e] of Object.entries(endpoints)) {
     const secrets = (e.secretEnvironmentVariables || []).map((s) => s.key);
     assert.deepEqual(secrets, NEEDS_SECRET.includes(name) ? ['SENDGRID_API_KEY', 'SENTRY_DSN'] : ['SENTRY_DSN'], name);
+  }
+});
+
+// The CLI does not expand a bare 'name@' for the Cloud Scheduler token or the secret check (see the design note in
+// server/DEPLOY.md), so the options carry an expression the CLI resolves to the full address before any of them run.
+test('every function runs as functions-runtime, spelled so the deploy CLI resolves it to the full address', () => {
+  for (const [name, e] of Object.entries(endpoints)) {
+    assert.equal(e.serviceAccountEmail, 'functions-runtime@{{ params.PROJECT_ID }}.iam.gserviceaccount.com', name);
   }
 });
 

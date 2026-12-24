@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const {
-  expectedFunctions, checkFunctions, checkSchedules, isAncestor, probeCallable, verify, jobName, main,
+  expectedFunctions, checkFunctions, checkSchedules, isAncestor, probeCallable, verify, jobName, main, expectsRuntimeAccount, runtimeAccountEmail,
 } = require('../../scripts/verify-deploy');
 
 const SOURCE = `
@@ -469,4 +469,91 @@ test('a copy in a temporary directory runs with --index and needs no index.js be
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- runtime account (functions-runtime) ----
+const ACCOUNT = 'functions-runtime@proj-x.iam.gserviceaccount.com';
+const DEFAULT_ACCOUNT = 'default-compute@proj-x.iam.gserviceaccount.com'; // made up; stands for the project's default account
+const fnAs = (name, email, state = 'ACTIVE') => ({ ...fn(name, state), serviceConfig: email === undefined ? {} : { serviceAccountEmail: email } });
+const jobAs = (name, email, state = 'ENABLED') => ({ ...job(name, state), httpTarget: { oidcToken: { serviceAccountEmail: email } } });
+const NEW_SOURCE = `${SOURCE}\nconst BASE = { serviceAccount: expr\`functions-runtime@\${projectID}.iam.gserviceaccount.com\` };\n`;
+
+test('runtimeAccountEmail builds the address for the project', () => {
+  assert.equal(runtimeAccountEmail('proj-x'), ACCOUNT);
+});
+
+test('expectsRuntimeAccount: true only when the index.js names the account in code', () => {
+  assert.equal(expectsRuntimeAccount(NEW_SOURCE), true);
+  assert.equal(expectsRuntimeAccount(SOURCE), false);
+  assert.equal(expectsRuntimeAccount("// serviceAccount: 'functions-runtime@'\nconst a = 1;"), false);
+});
+
+test('expectsRuntimeAccount: the real index.js names it', () => {
+  assert.equal(expectsRuntimeAccount(fs.readFileSync(path.join(__dirname, '..', '..', 'index.js'), 'utf8')), true);
+});
+
+test('checkFunctions: a function on another account fails, naming the function and both accounts', () => {
+  const p = checkFunctions(EXPECTED, [fnAs('alpha', ACCOUNT), fnAs('beta', DEFAULT_ACCOUNT), fnAs('nightly', ACCOUNT)], ACCOUNT);
+  assert.equal(p.length, 1);
+  assert.match(p[0], /function beta/);
+  assert.ok(p[0].includes(DEFAULT_ACCOUNT) && p[0].includes(ACCOUNT));
+});
+
+test('checkFunctions: a function with no account reported fails, naming the function', () => {
+  const p = checkFunctions(EXPECTED, [fnAs('alpha', ACCOUNT), fnAs('beta', undefined), fnAs('nightly', ACCOUNT)], ACCOUNT);
+  assert.equal(p.length, 1);
+  assert.match(p[0], /function beta.*no service account/);
+});
+
+test('checkFunctions: all on the account is ok', () => {
+  assert.deepEqual(checkFunctions(EXPECTED, [fnAs('alpha', ACCOUNT), fnAs('beta', ACCOUNT), fnAs('nightly', ACCOUNT)], ACCOUNT), []);
+});
+
+test('checkFunctions: with no account expected (older index.js, rollback) the account is not looked at', () => {
+  assert.deepEqual(checkFunctions(EXPECTED, [fnAs('alpha', DEFAULT_ACCOUNT), fnAs('beta', undefined), fnAs('nightly', DEFAULT_ACCOUNT)]), []);
+  assert.deepEqual(checkFunctions(EXPECTED, [fnAs('alpha', DEFAULT_ACCOUNT), fnAs('beta', undefined), fnAs('nightly', DEFAULT_ACCOUNT)], null), []);
+});
+
+test('checkSchedules: with the account expected, a job whose token is another account fails, naming the job', () => {
+  const r = checkSchedules(['nightly'], [jobAs('nightly', DEFAULT_ACCOUNT)], 'enabled', { account: ACCOUNT, functions: [fnAs('nightly', ACCOUNT)] });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /schedule nightly.*token/);
+  assert.deepEqual(checkSchedules(['nightly'], [jobAs('nightly', ACCOUNT)], 'enabled', { account: ACCOUNT, functions: [fnAs('nightly', ACCOUNT)] }).problems, []);
+});
+
+test('checkSchedules: with no account expected, a job token that differs from its own function is still a problem (a rollback that left the token)', () => {
+  const r = checkSchedules(['nightly'], [jobAs('nightly', ACCOUNT)], 'enabled', { account: null, functions: [fnAs('nightly', DEFAULT_ACCOUNT)] });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /schedule nightly.*token/);
+});
+
+test('checkSchedules: with no account expected and a matching or unreadable token, nothing is reported', () => {
+  assert.deepEqual(checkSchedules(['nightly'], [jobAs('nightly', DEFAULT_ACCOUNT)], 'enabled', { account: null, functions: [fnAs('nightly', DEFAULT_ACCOUNT)] }).problems, []);
+  assert.deepEqual(checkSchedules(['nightly'], [job('nightly', 'ENABLED')], 'enabled', { account: null, functions: [fn('nightly')] }).problems, []);
+});
+
+test('verify with the new index.js: functions on the account pass; one on the default account fails', async () => {
+  const funcs = [fnAs('alpha', ACCOUNT), fnAs('beta', ACCOUNT), fnAs('nightly', ACCOUNT), fnAs('weekly', DEFAULT_ACCOUNT)];
+  const jobs = [jobAs('nightly', ACCOUNT), jobAs('weekly', ACCOUNT)];
+  const run = fakeRunner({ funcs, jobs, afterPause: [] });
+  const r = await verify({ project: 'proj-x', schedules: 'enabled', indexSource: NEW_SOURCE, run, fetch: unauth });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /function weekly/);
+});
+
+test('verify as a rollback (OLDER index.js, functions and jobs legitimately on the default account) passes', async () => {
+  const funcs = [fnAs('alpha', DEFAULT_ACCOUNT), fnAs('beta', DEFAULT_ACCOUNT), fnAs('nightly', DEFAULT_ACCOUNT), fnAs('weekly', DEFAULT_ACCOUNT)];
+  const jobs = [jobAs('nightly', DEFAULT_ACCOUNT), jobAs('weekly', DEFAULT_ACCOUNT)];
+  const run = fakeRunner({ funcs, jobs, afterPause: [] });
+  const r = await verify({ project: 'proj-x', schedules: 'enabled', indexSource: SOURCE, run, fetch: unauth });
+  assert.deepEqual(r.problems, []);
+});
+
+test('verify as a rollback that left a job token on the new account fails with a clear schedule message', async () => {
+  const funcs = [fnAs('alpha', DEFAULT_ACCOUNT), fnAs('beta', DEFAULT_ACCOUNT), fnAs('nightly', DEFAULT_ACCOUNT), fnAs('weekly', DEFAULT_ACCOUNT)];
+  const jobs = [jobAs('nightly', ACCOUNT), jobAs('weekly', DEFAULT_ACCOUNT)];
+  const run = fakeRunner({ funcs, jobs, afterPause: [] });
+  const r = await verify({ project: 'proj-x', schedules: 'enabled', indexSource: SOURCE, run, fetch: unauth });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /schedule nightly/);
 });

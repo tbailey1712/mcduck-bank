@@ -9,13 +9,13 @@ This is the one order for everything that is not live yet. The other runbooks gi
 **Merging this branch is itself the first pipeline deploy.** `deploy.yml` lists its own path, and this branch changes it, so the merge starts a deploy. If you merge before setup, nothing in Google is reached, but GitHub creates an unprotected `staging` environment on its own, and the run ends with a `failure` record. So do the steps in this order.
 
 1. **Push the branch and open a pull request.** You push. CI runs. If it fails: nothing is live, fix and push again.
-2. **Terraform on staging, then on production** (`server/terraform/README.md`, sections 1 to 4). You do each project: the plan is shown to you, you give the go-ahead, then apply, then the second change (point-in-time recovery). If it fails: the apps and functions are untouched. Terraform has added only some of the identity and settings. Run the plan again. Never apply a plan you have not been shown.
+2. **Terraform on staging, then on production** (`server/terraform/README.md`, sections 1 to 4). You do each project: the plan is shown to you, you give the go-ahead, then apply, then the second change (point-in-time recovery). If it fails: the apps and functions are untouched. Terraform has added only some of the identity and settings. Run the plan again. Never apply a plan you have not been shown. This step also creates the `functions-runtime` account that the functions run as; it must exist before the first deploy to that project (see "Functions run as `functions-runtime`").
 3. **`scripts/github-settings.sh`**: the dry run, then `--apply`, then `--verify` (see "One-time setup", section 1). You run it as the repository admin. If it fails: environments are protected first, so a failure leaves them protected. It is safe to run again. Nothing is deployed.
 4. **Environment secrets and variables** (see "One-time setup", section 2; the values come from Terraform, `server/terraform/README.md` section 5). You set them. Only after step 3 shows "all protections in place". If it fails: nothing is live. A deploy would stop at sign-in to Google.
 5. **First-run checklist on both projects** (below). You do it. If it fails: nothing is live. The only change is the cleanup policy, which is harmless.
 6. **Merge the pull request.** You merge. This starts the first deploy (see the paragraph above).
-7. **Staging deploy.** It runs by itself. If it fails: staging only. The production job does not start.
-8. **You approve production**, after reading the staging result. If it fails: see "When a deploy fails twice" and "The deploy step passed but the check failed".
+7. **Staging deploy.** It runs by itself; verify fails until the four job tokens are updated by hand ("Functions run as `functions-runtime`"). After it, Tony signs in, makes and confirms one request on the Stage app; a staging schedule is run on demand only if he agrees. If it fails: staging only. The production job does not start.
+8. **You approve production**, after reading the staging result and not within an hour of a scheduled run; update the four job tokens straight after its functions step. If it fails: see "When a deploy fails twice" and "The deploy step passed but the check failed".
 9. **Make `app` a required check**, once it has passed on a hosted runner (see "Making the app check required"). You change one line and run `--apply`. If you skip it: `app` is not required, and nothing else changes.
 10. **Apple setup and the app-release secrets** (`ios/RELEASE.md`, "One-time setup"). You do it. If it fails: nothing is live. No tag exists yet.
 11. **The first tag** (`ios/RELEASE.md`, "Cut a release"). You push it and approve its production job. If it fails: nothing in Google changes. TestFlight may have no new build.
@@ -50,6 +50,7 @@ Before anything is deployed, `.github/scripts/last-deployed.js` reads GitHub's d
 
 - every function named in `index.js` is deployed and `ACTIVE` (a deployed function that is not in `index.js` is only a warning);
 - every scheduled function's Cloud Scheduler job exists and is in the wanted state: **staging paused** (a job found enabled is paused, so staging never runs real schedules), **production enabled** (a paused job fails the deploy; nothing is changed);
+- when the commit's `index.js` names the `functions-runtime` account, every function runs as `functions-runtime@<project-id>.iam.gserviceaccount.com` and every schedule's job token is that account (see the next section). A commit whose `index.js` does not name it (an older one, as in an emergency rollback) is not required to; there the check only reports a job token that differs from its own function's account;
 - every callable refuses an unauthenticated call;
 - when a previous deployment is recorded, that commit is an ancestor of this one.
 
@@ -147,6 +148,29 @@ firebase deploy --only firestore:rules --project mcduck-bank-2027-stage
 Why this order: an index takes time to build and a function that runs a new query fails until it exists, so indexes go first. Rules take effect immediately and may assume the new function behaviour, and a function never depends on a rule (it uses the Admin SDK, which ignores rules), so rules go last. The pipeline's single command does not control this order; the hand order is the safe one.
 
 Do staging first, then the same with `mcduck-bank-2027` and `--schedules enabled`. A hand deploy leaves no GitHub record. After any hand deploy, nothing older than that commit may be approved in the pipeline (see the rollback section).
+
+## Functions run as `functions-runtime`
+
+The 18 functions run as their own least-privilege account, not the default compute account (which holds Editor). Terraform creates it (`server/terraform/README.md`); `index.js` names it in the shared options as `functions-runtime@` plus the project id. It is written as an expression, not the bare `functions-runtime@` shorthand, because firebase-tools 15.40.0 completes the bare form only for the function's own API call and the invoker grant, not for the Cloud Scheduler job token or the secret-access check.
+
+**It must exist before any deploy that names it.** Apply Terraform on a project before the first deploy from this commit to it (step 2 of "Rollout from today"), by hand or by pipeline.
+
+**One-time step on the first deploy to each project: the four job tokens.** On an update the CLI replaces each scheduled function's invoker with the new account but does NOT change an existing Cloud Scheduler job's token (it compares only schedule, time zone, deadline and retry settings). Until the token is changed, the job calls the function as the old account and is refused (403), silently, because `retryCount` is 0. So straight after the functions step of the first deploy to a project, and not within an hour of a scheduled run (daily `reconcile` runs at 04:00 Chicago time; the others monthly), run for each of `rateCheck`, `payInterest`, `sendMonthlyStatements`, `reconcile`:
+
+```sh
+gcloud scheduler jobs update http firebase-schedule-<function>-us-central1 --location=us-central1 --project=<project-id> \
+  --oidc-service-account-email=functions-runtime@<project-id>.iam.gserviceaccount.com
+```
+
+The verify step reports a job whose token is not the account; on the first deploy it fails until this is done, and passing it afterwards is the proof. (Jobs the CLI creates new already carry the right token.) On staging the jobs are paused; the command works the same.
+
+**Failures and the first action for each:**
+- *"account does not exist"* (or "service account ... not found") in the functions step: Terraform was not applied on that project. Nothing was changed for that function. Apply Terraform (plan shown to the owner first), then re-run the job.
+- *Verify: `function X: runs as ... want functions-runtime@...`:* the deploy did not move that function. Read the functions step's log for X; re-run the job once.
+- *Verify: `schedule X: job ... calls the function as ... (its token)`:* the job token step above was missed or is stale. Run the `gcloud scheduler jobs update http` command for X. Money-moving schedules are not running correctly until then.
+- *Permission denied at run time* (a callable fails with `PERMISSION_DENIED` in the logs, for example on a user lookup, a claims update, a push send, a Firestore access or a secret): the account lacks a permission. First action: roll back (below) if production, then add that one permission in `server/terraform/identity.tf` (custom role `functionsRuntime`), never a broad role, and apply with the owner's go-ahead. Do not grant the default account's roles to it.
+
+**Rollback (redeploy without the option):** remove `serviceAccount` from the shared options in `index.js` (or roll back to an older commit) and deploy. The functions return to the default compute account and the CLI re-points each invoker to it, but, as above, it leaves the four job tokens on `functions-runtime`. Straight after, run the same `gcloud scheduler jobs update http` command for each job with `--oidc-service-account-email` set to the default compute account's address. That address contains the project number, so read it from your private tfvars file (`runtime_service_account_email`) into a shell variable; never type it into a tracked file or an issue. The verify step run with the older `index.js` reports a job token that differs from its function's account, so a missed job shows up. The account and its grants can stay.
 
 ## Roll back
 
