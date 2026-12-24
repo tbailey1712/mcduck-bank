@@ -7,7 +7,11 @@
 # names the secret to fix. No tracing (set -x) anywhere.
 set -euo pipefail
 umask 077
-[ "${GITHUB_ACTIONS:-}" = "true" ] || { echo "ci-signing.sh runs only on GitHub Actions (it deletes local plists and keychains)." >&2; exit 1; }
+# Setup and cleanup both refuse anywhere but a GitHub-hosted runner: cleanup deletes config files and profiles the owner needs on the Mac.
+if [ "${GITHUB_ACTIONS:-}" != "true" ] || [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ] || [ -z "${RUNNER_TEMP:-}" ]; then
+  echo "ci-signing.sh runs only on a GitHub-hosted runner (it deletes config files and profiles that are needed on a Mac). Nothing was changed." >&2
+  exit 1
+fi
 cd "$(dirname "$0")/../.."   # repository root
 
 CI_DIR="${CI_DIR:-${RUNNER_TEMP:?RUNNER_TEMP or CI_DIR must be set}/mcduck-ci}"
@@ -74,10 +78,14 @@ setup() {
     || fail "PROFILE_NAME does not match the name inside PROFILE_BASE64."
   [ "$("$PLISTBUDDY" -c 'Print :Entitlements:application-identifier' "$CI_DIR/profile.plist")" = "$TEAM_ID.$bundle_id" ] \
     || fail "The profile in PROFILE_BASE64 is not for TEAM_ID and $bundle_id."
-  local profile_dir="$HOME/Library/MobileDevice/Provisioning Profiles"
-  mkdir -p "$profile_dir"
-  cp "$CI_DIR/profile.mobileprovision" "$profile_dir/$uuid.mobileprovision"
-  printf '%s' "$profile_dir/$uuid.mobileprovision" > "$CI_DIR/profile-path.txt"
+  # Both locations Xcode reads. Each installed path is recorded before the copy, so cleanup removes exactly these files.
+  local profile_dir profile_dirs=("$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles")
+  : > "$CI_DIR/profile-paths.txt"
+  for profile_dir in "${profile_dirs[@]}"; do
+    mkdir -p "$profile_dir"
+    printf '%s\n' "$profile_dir/$uuid.mobileprovision" >> "$CI_DIR/profile-paths.txt"
+    cp "$CI_DIR/profile.mobileprovision" "$profile_dir/$uuid.mobileprovision"
+  done
   rm -f "$CI_DIR/profile.plist" "$CI_DIR/profile.mobileprovision"
   echo "Profile for $bundle_id installed."
 
@@ -92,6 +100,9 @@ setup() {
     grep -qE "^[[:space:]]*${key}[[:space:]]*=" ios/Config/Secrets.xcconfig || missing="$missing $key"
   done
   [ -z "$missing" ] || fail "Secret SECRETS_XCCONFIG_BASE64 lacks these keys:$missing"
+  local xc_team
+  xc_team="$(sed -nE 's/^[[:space:]]*DEVELOPMENT_TEAM[[:space:]]*=[[:space:]]*"?([A-Za-z0-9]*)"?[[:space:]]*(\/\/.*)?$/\1/p' ios/Config/Secrets.xcconfig | tail -n 1)"
+  [ -n "$xc_team" ] && [ "$xc_team" = "$TEAM_ID" ] || fail "DEVELOPMENT_TEAM in SECRETS_XCCONFIG_BASE64 does not equal the TEAM_ID secret."
   echo "Signing and configuration ready."
 }
 
@@ -103,8 +114,10 @@ cleanup() {
     security list-keychains -d user -s $(cat "$CI_DIR/keychains.txt")
   fi
   security delete-keychain "$KEYCHAIN" 2>/dev/null
-  if [ -f "$CI_DIR/profile-path.txt" ]; then
-    rm -f "$(cat "$CI_DIR/profile-path.txt")"
+  if [ -f "$CI_DIR/profile-paths.txt" ]; then
+    while IFS= read -r recorded; do
+      [ -z "$recorded" ] || rm -f "$recorded"
+    done < "$CI_DIR/profile-paths.txt"
   fi
   rm -rf "$CI_DIR"
   rm -f ios/App/GoogleService-Info-Stage.plist ios/App/GoogleService-Info.plist ios/Config/Secrets.xcconfig

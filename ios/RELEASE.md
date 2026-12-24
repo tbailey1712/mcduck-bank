@@ -41,7 +41,7 @@ With the distribution certificate and the Stage profile installed on this Mac (d
 MCDUCK_CI_SIGNING=manual MCDUCK_PROFILE_NAME="<the Stage profile name>" scripts/archive.sh stage archive
 codesign -d --entitlements - build/archives/McDuckBank-Stage.xcarchive/Products/Applications/McDuckBank.app
 ```
-The second command should list `aps-environment` (the push entitlement). Do not run `upload`.
+The second command should list `aps-environment` (the push entitlement). Do not run `upload`. The rehearsal overwrites your local Stage archive (`ios/build/archives/McDuckBank-Stage.xcarchive`), so do not use it if you want to keep that one.
 
 ### 2. Two App Store provisioning profiles
 Identifiers (Certificates, Identifiers & Profiles) must exist for `com.mcducklabs.mcduckbank.stage` and `com.mcducklabs.mcduckbank`. Each App ID needs the capability **Push Notifications** (the entitlements files `ios/App/Entitlements/Stage-iOS.entitlements` and `Release-iOS.entitlements` carry `aps-environment`). Nothing else: the `keychain-access-groups` entry uses the app's own identifier prefix and needs no capability.
@@ -60,7 +60,7 @@ Secrets are set per environment, so each environment gets its own values (use th
 | `DIST_CERT_PASSWORD` | the `.p12` password |
 | `PROFILE_BASE64` | that environment's `.mobileprovision`, base64 |
 | `PROFILE_NAME` | that profile's name exactly as in the portal |
-| `TEAM_ID` | your Apple team id (also inside `Secrets.xcconfig` as `DEVELOPMENT_TEAM`; kept separate because the script passes it on the command line and into the export options) |
+| `TEAM_ID` | your Apple team id (also inside `Secrets.xcconfig` as `DEVELOPMENT_TEAM`; kept separate because it is used for the export options and for the profile and team checks. The setup step fails if the two differ. It is not passed on the archive command line) |
 | `ASC_KEY_ID` | the API key id |
 | `ASC_ISSUER_ID` | the API issuer id |
 | `ASC_KEY_P8_BASE64` | the `.p8`, base64 |
@@ -69,28 +69,28 @@ Secrets are set per environment, so each environment gets its own values (use th
 
 ```
 for ENV in app-release app-release-production; do
-  base64 -i ~/Secure/dist.p12            | gh secret set DIST_CERT_P12_BASE64   --env "$ENV"
-  base64 -i ~/Secure/AuthKey_XXXX.p8     | gh secret set ASC_KEY_P8_BASE64      --env "$ENV"
-  base64 -i Config/Secrets.xcconfig      | gh secret set SECRETS_XCCONFIG_BASE64 --env "$ENV"
+  base64 -i ~/Secure/dist.p12            | gh secret set DIST_CERT_P12_BASE64   --env "$ENV" --repo tbailey1712/mcduck-bank
+  base64 -i ~/Secure/AuthKey_XXXX.p8     | gh secret set ASC_KEY_P8_BASE64      --env "$ENV" --repo tbailey1712/mcduck-bank
+  base64 -i Config/Secrets.xcconfig      | gh secret set SECRETS_XCCONFIG_BASE64 --env "$ENV" --repo tbailey1712/mcduck-bank
 done
 # Prompted (gh asks for the value, nothing is echoed or stored in history):
-gh secret set DIST_CERT_PASSWORD --env app-release
-gh secret set DIST_CERT_PASSWORD --env app-release-production
+gh secret set DIST_CERT_PASSWORD --env app-release --repo tbailey1712/mcduck-bank
+gh secret set DIST_CERT_PASSWORD --env app-release-production --repo tbailey1712/mcduck-bank
 # Stage
-base64 -i ~/Secure/stage.mobileprovision      | gh secret set PROFILE_BASE64      --env app-release
-base64 -i App/GoogleService-Info-Stage.plist  | gh secret set GOOGLE_PLIST_BASE64 --env app-release
-gh secret set PROFILE_NAME --env app-release
+base64 -i ~/Secure/stage.mobileprovision      | gh secret set PROFILE_BASE64      --env app-release --repo tbailey1712/mcduck-bank
+base64 -i App/GoogleService-Info-Stage.plist  | gh secret set GOOGLE_PLIST_BASE64 --env app-release --repo tbailey1712/mcduck-bank
+gh secret set PROFILE_NAME --env app-release --repo tbailey1712/mcduck-bank
 # Production
-base64 -i ~/Secure/production.mobileprovision | gh secret set PROFILE_BASE64      --env app-release-production
-base64 -i App/GoogleService-Info.plist        | gh secret set GOOGLE_PLIST_BASE64 --env app-release-production
-gh secret set PROFILE_NAME --env app-release-production
+base64 -i ~/Secure/production.mobileprovision | gh secret set PROFILE_BASE64      --env app-release-production --repo tbailey1712/mcduck-bank
+base64 -i App/GoogleService-Info.plist        | gh secret set GOOGLE_PLIST_BASE64 --env app-release-production --repo tbailey1712/mcduck-bank
+gh secret set PROFILE_NAME --env app-release-production --repo tbailey1712/mcduck-bank
 # TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID: same value in both environments, prompted each time
 for N in TEAM_ID ASC_KEY_ID ASC_ISSUER_ID; do
-  gh secret set "$N" --env app-release
-  gh secret set "$N" --env app-release-production
+  gh secret set "$N" --env app-release --repo tbailey1712/mcduck-bank
+  gh secret set "$N" --env app-release-production --repo tbailey1712/mcduck-bank
 done
 ```
-The same works with a file: `gh secret set PROFILE_NAME --env app-release < name.txt`. Never type a secret on the command line itself.
+The same works with a file: `gh secret set PROFILE_NAME --env app-release --repo tbailey1712/mcduck-bank < name.txt`. Never type a secret on the command line itself.
 
 The environments themselves (`app-release`, `app-release-production`, limited to `v*` tags, the second with you as required reviewer) are created by `scripts/github-settings.sh`.
 
@@ -100,8 +100,13 @@ The certificate and the profiles each last a year (Apple emails a warning). Then
 ## When the Stage job fails
 Open the failed run and read the last step that failed. The messages are deliberately short and redacted; the raw build log is never printed.
 - "Check the tag": the tag is not `v` plus `MARKETING_VERSION`, or the commit is not on `main`. Fix it and tag again (see the code-change steps below).
+- "Check the tag" says the tag moved: the checkout is not the commit that started the run, so the tag was moved or re-pushed after the run began. Delete that run, then push the tag again.
 - "Set up signing": certificate password wrong, `PROFILE_NAME` not equal to the profile's real name, or the profile is for another team or bundle id. Check the secrets of that environment.
+- "Set up signing" says `SECRETS_XCCONFIG_BASE64` lacks keys: the file you encoded is missing keys that `ios/Config/Secrets.example.xcconfig` lists. The message names them. Add them to your `Secrets.xcconfig` and set the secret again in both environments.
+- "Set up signing" says `DEVELOPMENT_TEAM` does not equal the `TEAM_ID` secret: the two hold different team ids. The message prints neither. Fix whichever is wrong, in both environments.
+- "Set up signing" says it runs only on a GitHub-hosted runner: the script was started somewhere else. It deletes config files and profiles, so it refuses on a Mac. Run it only through the workflow.
 - "Archive" with a signing error: the profile does not include the certificate you exported, or the App ID lacks Push Notifications.
+- "Archive" says the archive's version does not equal the tag without its `v`: the version built is not the one in the tag. Check `MARKETING_VERSION` on the tagged commit, then fix and tag again.
 - "Upload to TestFlight": the API key role is not App Manager, key id or issuer wrong, or that build number or version was already uploaded.
 
 If the cause is a secret or a setting on GitHub or Apple, fix it and re-run the failed job from the run page (the build number is a fresh timestamp each time).

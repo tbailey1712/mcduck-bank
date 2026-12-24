@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# One release at a time: two tags never archive or upload together. A run waits for the one in front of it and is never
+# cancelled while it runs. (GitHub keeps only one waiting run per group: a third tag replaces a waiting second one.)
+concurrency:
+  group: app-release
+  cancel-in-progress: false
+
 jobs:
   stage:
     name: Stage to TestFlight
@@ -20,7 +26,6 @@ jobs:
       XCODE_VERSION: "27.2"
       XCODEGEN_VERSION: "2.49.1"
       XCODEGEN_COMMIT: "9a5e725b6f576216344d5d8f90e3ecab26672501"
-      CI_DIR: ${{ runner.temp }}/mcduck-ci
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -112,7 +117,6 @@ jobs:
       XCODE_VERSION: "27.2"
       XCODEGEN_VERSION: "2.49.1"
       XCODEGEN_COMMIT: "9a5e725b6f576216344d5d8f90e3ecab26672501"
-      CI_DIR: ${{ runner.temp }}/mcduck-ci
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
