@@ -9,6 +9,8 @@ struct RootView: View {
     let calls: BankCalling
     let push: PushCoordinator
     @Environment(\.scenePhase) private var scenePhase
+    /// Runs while someone is signed in: when the connection returns and the session opened from saved data, it verifies.
+    @State private var connectivity = ConnectivityWatcher()
 
     #if DEBUG
     /// Screenshots only (emulator environment): `-standInRole manager|member` shows this screen for Pat or Robin on the
@@ -70,6 +72,11 @@ struct RootView: View {
     /// Registers the device after sign-in. A failed state keeps the device row (its sign-out still removes it);
     /// a finished sign-out, or a launch that ended with nobody signed in, drops a tap that was waiting.
     private func sessionChanged(_ state: Session.State) {
+        if case .signedIn = state {
+            connectivity.start { if session.isUnverified { Task { await session.refreshRole() } } }
+        } else {
+            connectivity.stop()
+        }
         switch state {
         case .signedIn(let identity):
             Task {

@@ -1,5 +1,6 @@
 import XCTest
 import FirebaseFunctions
+import FirebaseAuth
 import FirebaseFirestore
 import BankCore
 @testable import McDuckBank
@@ -75,5 +76,45 @@ final class AdapterMappingTests: XCTestCase {
         let wrapped = NSError(domain: FunctionsErrorDomain, code: FunctionsErrorCode.unavailable.rawValue,
                               userInfo: [NSUnderlyingErrorKey: e, NSLocalizedDescriptionKey: "UNAVAILABLE"])
         XCTAssertEqual(FirebaseBankCalls.map(wrapped), .offline)
+    }
+
+    /// The Functions SDK fetches the ID token before it sends anything (FunctionsContext.swift `context(options:)`), and throws
+    /// that failure unprocessed. With no network and an expired token, Auth's refresh fails with `AuthErrorCode.networkError`
+    /// (AuthBackend.swift `call`: "must be a network error"). That is a connection problem, not a fault.
+    func test_tokenRefreshWithNoNetwork_isOffline() {
+        let under = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        let e = NSError(domain: AuthErrorDomain, code: AuthErrorCode.networkError.rawValue, userInfo: [NSUnderlyingErrorKey: under])
+        XCTAssertEqual(FirebaseBankCalls.map(e), .offline)
+        XCTAssertTrue(FirebaseBankCalls.isAuthNetworkError(e))
+    }
+
+    func test_otherAuthErrorsFromTheCallable_areNotOffline() {
+        for code in [AuthErrorCode.internalError, .tooManyRequests, .webNetworkRequestFailed] {
+            let e = NSError(domain: AuthErrorDomain, code: code.rawValue)
+            XCTAssertEqual(FirebaseBankCalls.map(e), .retryable(code: "unknown", message: "Something went wrong. Please try again."))
+            XCTAssertFalse(FirebaseBankCalls.isAuthNetworkError(e))
+        }
+        // The same code in another domain is not the auth network error.
+        XCTAssertFalse(FirebaseBankCalls.isAuthNetworkError(NSError(domain: "other", code: AuthErrorCode.networkError.rawValue)))
+    }
+
+    /// A timeout reaches the app as `deadline-exceeded` with no underlying URL error (Functions.swift `processedError`), so a
+    /// slow server cannot be told from no connection: it stays retryable.
+    func test_callableTimeout_isNotOffline() {
+        let timedOut = NSError(domain: FunctionsErrorDomain, code: FunctionsErrorCode.deadlineExceeded.rawValue,
+                               userInfo: [NSLocalizedDescriptionKey: "DEADLINE EXCEEDED"])
+        XCTAssertTrue(FirebaseBankCalls.map(timedOut).isRetryable)
+        XCTAssertEqual(FirebaseBankCalls.map(NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)),
+                       .retryable(code: "unknown", message: "Something went wrong. Please try again."))
+    }
+}
+
+import Network
+
+final class ConnectivityWatcherTests: XCTestCase {
+    func test_onlyASatisfiedPathCountsAsConnected() {
+        XCTAssertTrue(ConnectivityWatcher.isUsable(.satisfied))
+        XCTAssertFalse(ConnectivityWatcher.isUsable(.unsatisfied))
+        XCTAssertFalse(ConnectivityWatcher.isUsable(.requiresConnection))
     }
 }

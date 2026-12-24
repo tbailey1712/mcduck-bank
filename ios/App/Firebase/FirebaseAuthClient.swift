@@ -90,7 +90,7 @@ final class FirebaseAuthClient: AuthClient, @unchecked Sendable {
         if error is BankError || error is SignInCancelled { return error }
         let ns = error as NSError
         Logger(subsystem: "com.mcducklabs.mcduckbank", category: "auth").error("auth error domain=\(ns.domain, privacy: .public) code=\(ns.code)")
-        if ns.domain == AuthErrorDomain, ns.code == AuthErrorCode.networkError.rawValue { return BankError.offline }
+        if FirebaseBankCalls.isAuthNetworkError(ns) { return BankError.offline }
         if ns.domain == AuthErrorDomain, [AuthErrorCode.userNotFound, .userDisabled, .userTokenExpired, .invalidUserToken]
             .map(\.rawValue).contains(ns.code) { return BankError.notSignedIn }
         if ns.domain == NSURLErrorDomain, FirebaseBankCalls.offlineURLErrors.contains(ns.code) { return BankError.offline }

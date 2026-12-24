@@ -128,11 +128,14 @@ public final class Session {
         if isUnverified { await verifyLaunchIdentity(current); return }
         let e = epoch
         let claims: (bankId: String?, role: String?, displayName: String, email: String)
-        do { claims = try await auth.refreshClaims() } catch { return }  // a network blip keeps the identity
+        do { claims = try await auth.refreshClaims() } catch {  // a network blip keeps the identity
+            if e == epoch, auth.currentUid == current.uid { forgetIfRefused(error) }
+            return
+        }
         guard e == epoch, auth.currentUid == current.uid else { return }
         switch Self.identity(uid: current.uid, claims: claims) {
         case .success(let id): identityStore.save(id); state = .signedIn(id)
-        case .failure(let err): noteIdentityFailure(err); state = .failed(err)
+        case .failure(let err): noteIdentityFailure(err); identityStore.clear(); state = .failed(err)
         }
         // Coming back to the app counts as a login for "Last Login", at most once an hour per user. Best effort, after the
         // claims are settled: every error is ignored and the state is not touched.
@@ -192,7 +195,7 @@ public final class Session {
         } catch {
             if !freshSignIn, e == epoch, openFromSavedIdentity(uid: uid, after: error) { return }
             failures.failed(error, action: "createAccount")
-            if e == epoch { state = .failed(Self.bankError(error)) }
+            if e == epoch { forgetIfRefused(error); state = .failed(Self.bankError(error)) }
             return
         }
         guard e == epoch else { return }
@@ -200,15 +203,29 @@ public final class Session {
         do { claims = try await auth.refreshClaims() } catch {
             if !freshSignIn, e == epoch, openFromSavedIdentity(uid: uid, after: error) { return }
             failures.failed(error, action: "refreshClaims")
-            if e == epoch { state = .failed(Self.bankError(error)) }
+            if e == epoch { forgetIfRefused(error); state = .failed(Self.bankError(error)) }
             return
         }
         guard e == epoch else { return }
         guard auth.currentUid == uid else { state = .signedOut; return }
         switch Self.identity(uid: uid, claims: claims) {
         case .success(let id): identityStore.save(id); state = .signedIn(id)
-        case .failure(let err): noteIdentityFailure(err); state = .failed(err)
+        case .failure(let err): noteIdentityFailure(err); identityStore.clear(); state = .failed(err)
         }
+    }
+
+    /// True for an answer the server gave about this person (not here, not allowed, not signed in), as opposed to a
+    /// connection problem or a transient fault. Only these make the device forget the saved identity.
+    private static func isServerAnswer(_ error: Error) -> Bool {
+        guard let e = error as? BankError else { return false }
+        switch e {
+        case .notSignedIn, .notInABank, .managersOnly, .registrationClosed, .refused, .keyReused: return true
+        case .retryable, .offline: return false
+        }
+    }
+
+    private func forgetIfRefused(_ error: Error) {
+        if Self.isServerAnswer(error) { identityStore.clear() }
     }
 
     /// Launch with no connection: if the identity saved on this device is this Firebase user's, open on it, marked unverified.
@@ -233,16 +250,30 @@ public final class Session {
             finishSignOut(clean: performAuthSignOut())
             if state == .signedOut { state = .registrationClosed }
             return
-        } catch { return }  // offline (or any other blip): stay as is, the next time the app is active tries again
+        } catch {
+            // The same answers `establish` gives: a server answer about this person ends unverified in `.failed`; offline or a
+            // transient fault keeps the saved identity and stays unverified (the next time the app is active tries again).
+            guard e == epoch, Self.isServerAnswer(error) else { return }
+            failures.failed(error, action: "createAccount")
+            identityStore.clear()
+            state = .failed(Self.bankError(error))
+            return
+        }
         guard e == epoch else { return }
         let claims: (bankId: String?, role: String?, displayName: String, email: String)
-        do { claims = try await auth.refreshClaims() } catch { return }
+        do { claims = try await auth.refreshClaims() } catch {
+            guard e == epoch, Self.isServerAnswer(error) else { return }
+            failures.failed(error, action: "refreshClaims")
+            identityStore.clear()
+            state = .failed(Self.bankError(error))
+            return
+        }
         guard e == epoch else { return }
         guard auth.currentUid == current.uid else { state = .signedOut; return }
         lastCheckIn = (current.uid, at)
         switch Self.identity(uid: current.uid, claims: claims) {
         case .success(let id): identityStore.save(id); state = .signedIn(id); isUnverified = false
-        case .failure(let err): noteIdentityFailure(err); state = .failed(err)
+        case .failure(let err): noteIdentityFailure(err); identityStore.clear(); state = .failed(err)
         }
     }
 
