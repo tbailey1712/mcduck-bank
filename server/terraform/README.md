@@ -2,22 +2,23 @@
 
 This directory adopts the two hand-built projects (`mcduck-bank-2027-stage`, `mcduck-bank-2027`) and adds a keyless GitHub deploy identity, daily Firestore backups and (production only) alerts. State lives in a Cloud Storage bucket created by hand. Nothing here contacts a project until you run `plan` or `apply`.
 
-Values that must not be committed are written as `<placeholders>`. They never go on a command line and never into a tracked file: they live in `local.tfvars`, which is git-ignored.
+Values that must not be committed are written as `<placeholders>`. They never go on a command line and never into a tracked file: they live in `<env>.local.tfvars`, which is git-ignored.
 
 ## What this identity can do (read this first)
 
 The Cloud Functions run as the project's default compute service account, which (verified on staging) holds `roles/editor`. An identity that can deploy function code can act with that account's rights. So today the deployer's effective ceiling is Editor, whatever its own roles say. The roles below limit what the deployer does directly, not what deployed code can do. A dedicated least-privilege runtime service account is a separate, pending change.
 
-That default account's email contains the project number. It must only ever be supplied from the untracked `local.tfvars`, never typed into a tracked file, a command line, an issue or a commit.
+That default account's email contains the project number. It must only ever be supplied from the untracked `<env>.local.tfvars`, never typed into a tracked file, a command line, an issue or a commit.
 
 The GitHub identity accepts only this repository (by numeric id), only the one named GitHub environment, and only runs on `refs/heads/main`. In GitHub, restrict that environment's deployment branches to `main`, and for production add a required reviewer. App-release environments are tag-triggered but use no cloud identity, so the `main` rule does not affect them.
 
 ## Prerequisites
 
 - Terraform >= 1.7, `gcloud`, `gh` (logged in). Run every command from `server/terraform/`.
-- Credentials, per project (repeat when you switch project):
+- Credentials, per project (repeat when you switch project). Every gcloud command in this runbook names its project explicitly because this machine's default project is unrelated.
 
 ```sh
+gcloud auth login
 gcloud auth application-default login
 gcloud auth application-default set-quota-project <project-id>
 ```
@@ -35,7 +36,7 @@ gcloud storage buckets update gs://<state-bucket> --project=<project-id> --versi
 
 Not managed by Terraform. One bucket per project; never share one.
 
-## 2. Pre-flight reads and `local.tfvars`
+## 2. Pre-flight reads and the per-project private files
 
 ```sh
 gcloud secrets describe SENDGRID_API_KEY --project=<project-id> --format="yaml(replication,labels)"
@@ -50,7 +51,7 @@ gcloud iam workload-identity-pools list --location=global --project=<project-id>
 - Runtime service account: all 18 functions should show one shared email.
 - Deleted pool: if the last command lists a pool named `github` in state `DELETED`, the id is reserved for about 30 days and creating it will fail. STOP; either undelete it (`gcloud iam workload-identity-pools undelete github --location=global --project=<project-id>`, then import it, which needs a change to this configuration) or choose a new pool id in `identity.tf`.
 
-Create `local.tfvars` (git-ignored; check with `git status` that it does not appear):
+Create one private file per project, `staging.local.tfvars` and `production.local.tfvars` (git-ignored; check with `git status` that they do not appear). Never reuse one for the other project: the runtime service account differs.
 
 ```hcl
 github_repository_id          = "<github-repository-id>"
@@ -60,6 +61,14 @@ alert_email                   = "<alert-email>"   # production only; omit for st
 ```
 
 `<secret-replication>` is an HCL object such as `{ automatic = true, locations = [] }`.
+
+Pre-plan check: the runtime service account in the local file must belong to the project in the tfvars. Run it with the email from `<env>.local.tfvars`:
+
+```sh
+gcloud iam service-accounts describe <runtime-service-account-email> --project=<project-id> --format="value(projectId)"
+```
+
+Expected answer: exactly `<project-id>`. On any other answer or an error, STOP: that account is not this project's.
 
 ## 3. init, guard, plan, apply
 
@@ -84,7 +93,7 @@ test "$(terraform output -raw project_id)" = "<project-id>" && echo "MATCH: OK" 
 Plan and apply (staging first):
 
 ```sh
-terraform plan -var-file=<env>.tfvars -var-file=local.tfvars -out=<env>.plan
+terraform plan -var-file=<env>.tfvars -var-file=<env>.local.tfvars -out=<env>.plan
 terraform apply <env>.plan
 rm <env>.plan
 ```
@@ -99,14 +108,23 @@ Import blocks adopt 11 objects: 8 already-enabled APIs, the `(default)` database
 
 | Project | Expected summary |
 | --- | --- |
-| staging | `11 to import, 23 to add, 0 to change, 0 to destroy` |
-| production | `11 to import, 26 to add, 0 to change, 0 to destroy` |
+| staging | `11 to import, 23 to add, 0 to 9 to change, 0 to destroy` |
+| production | `11 to import, 26 to add, 0 to 9 to change, 0 to destroy` |
 
 The 23 additions: 7 added APIs, the identity pool, the provider, `gh-deployer`, its workloadIdentityUser binding, 8 predefined role grants, the custom role `ghDeployerRead` and its grant, the act-as grant on the runtime account, and the backup schedule. Production adds the notification channel and 2 alert policies (26).
 
-The only tolerated in-place diffs, on imported resources, are provider-side-only fields that an import cannot read back: `disable_on_destroy` on `google_project_service.adopted[...]` and `deletion_policy` on `google_firestore_database.default`. If either appears, the summary shows up to that many "to change" and nothing else. Any change to a database's location, type, delete protection or point-in-time recovery, or to a secret's replication, is NOT tolerated.
+Importing an already-enabled API most likely records `disable_on_destroy = true` in state, so each adopted API may show an in-place update. The exact rule:
 
-STOP ON ANY REPLACE OR DESTROY, AND ON ANY OTHER CHANGE TO AN IMPORTED RESOURCE. DO NOT APPLY. The database and secrets also carry `prevent_destroy`, so such a plan fails by design. Compare with `gcloud firestore databases describe --database="(default)" --project=<project-id>` and the secret describe output, fix the variable that differs, and re-plan.
+- Imports and adds are exactly as counted above (11 import; 23 add on staging, 26 on production). 0 to destroy. No "must be replaced" anywhere.
+- At most 8 changes on `google_project_service.adopted[...]`, each touching ONLY `disable_on_destroy`.
+- At most 1 change on `google_firestore_database.default`, touching ONLY `deletion_policy`.
+- Anything else: STOP and report.
+
+To see which attributes a change touches, read the plan body of every resource marked `~` (the changed lines start with `~`). The summary count alone is not enough.
+
+STOP ON ANY REPLACE OR DESTROY, AND ON ANY OTHER CHANGE. DO NOT APPLY. The database and secrets also carry `prevent_destroy`, so such a plan fails by design. Compare with `gcloud firestore databases describe --database="(default)" --project=<project-id>` and the secret describe output, fix the variable that differs, and re-plan.
+
+Save the plan to the git-ignored file (`-out=<env>.plan`) and apply that exact file, never a fresh plan.
 
 ## 4. The second change (after the first apply is confirmed clean)
 
@@ -121,12 +139,12 @@ terraform output -raw deployer_email
 terraform output -raw workload_identity_provider
 ```
 
-In GitHub Settings > Environments, in the environment named by `github_environment`:
+In each GitHub environment (named by `github_environment`) the deploy workflow expects these names:
 
-- `GCP_WORKLOAD_IDENTITY_PROVIDER` as an environment SECRET (its value contains the project number).
-- `GCP_DEPLOYER_EMAIL` as an environment variable.
+- SECRETS: `GCP_WIF_PROVIDER` (the `workload_identity_provider` output; it contains the project number), `FROM_EMAIL`, `DEFAULT_BANK_ID`.
+- VARIABLES: `GCP_PROJECT_ID`, `GCP_DEPLOYER` (the `deployer_email` output).
 
-The workflow job must declare `environment: <that name>` and `permissions: id-token: write`.
+See `server/DEPLOY.md` for the full setup commands. The workflow job must declare `environment: <that name>` and `permissions: id-token: write`.
 
 ## Roles granted to `gh-deployer`
 
@@ -166,14 +184,26 @@ gcloud firestore databases restore --source-backup=<backup-name> --destination-d
 gcloud firestore databases describe --database=<new-database-id> --project=<project-id>
 ```
 
-Option B, replace `(default)` during a maintenance window. First stop writes (pause the schedulers and tell the family), then set `database_delete_protection = false` and apply, and:
+Option B, replace `(default)` during a maintenance window. **Rehearse Option B end to end on staging before it may ever be used on production.** It is unverified whether a backup survives deletion of its source database: the rehearsal must confirm that before anything is deleted in production.
+
+Stop writes first. Pause the schedulers (list, then pause each job, and resume after):
+
+```sh
+gcloud scheduler jobs list --location=us-central1 --project=<project-id>
+gcloud scheduler jobs pause <job-name> --location=us-central1 --project=<project-id>
+gcloud scheduler jobs resume <job-name> --location=us-central1 --project=<project-id>
+```
+
+Then set `database_delete_protection = false` in `<env>.tfvars`, apply, and:
 
 ```sh
 gcloud firestore databases delete --database="(default)" --project=<project-id>
 gcloud firestore databases restore --source-backup=<backup-name> --destination-database="(default)" --project=<project-id>
 ```
 
-Afterwards redeploy rules and indexes, set `database_delete_protection` back to its tfvars value and apply. The database resource has `prevent_destroy`, so Terraform itself never deletes it: the delete above is a manual gcloud step, and the state may need `terraform state rm google_firestore_database.default` followed by a re-import.
+Afterwards redeploy rules and indexes, set `database_delete_protection` back to `true` in `<env>.tfvars`, and plan. The next plan will show in-place changes on the database (a restored database has delete protection and point-in-time recovery off) and the backup schedule as a create (deleting a database deletes its schedules). Review and apply that plan, then resume the schedulers.
+
+Both options need the owner's explicit approval before running.
 
 ## Deliberately not managed here
 
