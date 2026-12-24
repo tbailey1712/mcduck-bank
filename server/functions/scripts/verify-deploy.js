@@ -111,23 +111,19 @@ async function probeCallable(project, name, fetchFn) {
 const CODEBASE = 'server'; // server/firebase.json; the CLI labels each function with firebase-functions-codebase
 const CODEBASE_LABEL = 'firebase-functions-codebase';
 
-// Classifies the deployed functions for the pre-deploy check. A listed function whose name matches an index.js export
-// is this codebase's whatever its label says. A function labelled with this codebase that index.js does not export is
-// removed. If the label cannot be relied on (a matching function lacks it, or no function carries it although some
-// names match), `ambiguous` lists the matching names and the caller must fail: it cannot tell which codebase they
-// belong to, so it cannot tell what a deploy would delete. Unlabelled functions that match nothing are not ours (the
-// CLI files them under its "default" codebase). { removed: [{name, region}], ambiguous: [name] }
+// Classifies the deployed functions for the pre-deploy check. A function labelled with this codebase that index.js does
+// not export is removed. A listed function whose name matches an index.js export but whose label is missing, or names
+// a DIFFERENT codebase, is ambiguous: the caller must fail, because it cannot tell which codebase the function belongs
+// to, so it cannot tell what a deploy would delete. Unlabelled functions that match nothing are not ours (the CLI files
+// them under its "default" codebase). { removed: [{name, region}], ambiguous: [name] }
 function classifyDeployed(expected, listed) {
   const known = new Set([...expected.callables, ...expected.schedules].map((n) => n.toLowerCase()));
   const labelOf = (f) => (f.labels ? f.labels[CODEBASE_LABEL] : undefined);
   const matching = listed.filter((f) => known.has(shortName(f).toLowerCase()));
-  const anyLabelled = listed.some((f) => labelOf(f) === CODEBASE);
   const removed = listed
     .filter((f) => labelOf(f) === CODEBASE && !known.has(shortName(f).toLowerCase()))
     .map((f) => ({ name: shortName(f), region: (String(f.name).match(/\/locations\/([^/]+)\//) || [])[1] || REGION }));
-  let ambiguous = [];
-  if (matching.length && !anyLabelled) ambiguous = matching.map(shortName);
-  else ambiguous = matching.filter((f) => labelOf(f) === undefined).map(shortName);
+  const ambiguous = matching.filter((f) => labelOf(f) !== CODEBASE).map(shortName);
   return { removed, ambiguous };
 }
 
@@ -196,7 +192,7 @@ async function main(argv, io) {
         for (const r of removed) stderr(`  firebase functions:delete ${r.name} --region ${r.region} --project ${args.project}`);
       }
       if (ambiguous.length) {
-        stderr(`refused: cannot tell which codebase these functions belong to (the firebase-functions-codebase label is missing), so cannot tell what a deploy would delete: ${ambiguous.join(', ')}. Nothing was deployed. See "The precheck cannot tell the codebase" in server/DEPLOY.md.`);
+        stderr(`refused: cannot tell which codebase these functions belong to (the firebase-functions-codebase label is missing or names another codebase), so cannot tell what a deploy would delete: ${ambiguous.join(', ')}. Nothing was deployed. See "The precheck cannot tell the codebase" in server/DEPLOY.md.`);
       }
       return 1;
     } catch (e) {
@@ -235,7 +231,8 @@ module.exports = { expectedFunctions, checkFunctions, checkSchedules, classifyDe
 
 if (require.main === module) {
   const run = (cmd) => execFileSync(cmd[0], cmd.slice(1), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const indexSource = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+  // The default index.js beside the script is read only when --index is absent: a copy kept elsewhere has none.
+  const indexSource = process.argv.includes('--index') ? undefined : fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
   main(process.argv.slice(2), {
     run, fetch, indexSource, stdout: (l) => console.log(l), stderr: (l) => console.error(l),
   }).then((code) => process.exit(code));

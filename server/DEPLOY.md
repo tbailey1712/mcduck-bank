@@ -73,7 +73,7 @@ That is the hand step: run those commands (staging has already deleted the funct
 
 ### The precheck cannot tell the codebase
 
-The precheck fails closed. A deployed function whose name matches an `index.js` export is treated as this codebase's whatever its label says; a function labelled `server` that `index.js` does not export is a removed function. If a function that matches an export lacks the `firebase-functions-codebase` label, or no function carries the label although some names match, the check refuses with "cannot tell which codebase these functions belong to" and the names, and deploys nothing. First action: look at one function's labels (`gcloud functions describe <name> --v2 --region us-central1 --project mcduck-bank-2027 --format="value(labels)"`). If the label is genuinely absent on every function (for example the project was never deployed with a current CLI), deploy once by hand with `firebase deploy --only functions --project mcduck-bank-2027` after reviewing by eye that no function is missing from `index.js`: that deploy labels the functions, and the next pipeline run passes. Do not remove the check.
+The precheck fails closed. A function labelled `server` that `index.js` does not export is a removed function. A deployed function whose name matches an export, but whose `firebase-functions-codebase` label is missing or names another codebase, is ambiguous. The same holds if no function carries the label although some names match. The check then refuses with "cannot tell which codebase these functions belong to" and the names, and deploys nothing. First action: look at one function's labels (`gcloud functions describe <name> --v2 --region us-central1 --project mcduck-bank-2027 --format="value(labels)"`). If the label is genuinely absent on every function (for example the project was never deployed with a current CLI), deploy once by hand with `firebase deploy --only functions --project mcduck-bank-2027` after reviewing by eye that no function is missing from `index.js`: that deploy labels the functions, and the next pipeline run passes. Do not remove the check.
 
 The retry-policy and `minInstances` aborts happen before anything is released, so they cannot half-update. A declarative-security change is the one other prompt the CLI refuses without `--force` in the release phase, so it can leave the same half-update. It is not checked beforehand (no function here uses it). First action if production shows it: run the verify script as in "The deploy step passed but the check failed", compare the live functions with `index.js`, and fix forward by a new pull request or the emergency rollback. The pre-deploy check does not look for these; only the removed-function case is covered.
 
@@ -137,24 +137,39 @@ When production is broken now and the pipeline is too slow. The danger after a h
 
 1. **Decide which commit to roll back to.** Look at `main`'s history (`git log --oneline origin/main`). If the bad change was the newest merge, the last good commit is the one before it. If other commits were merged after the bad one, they are in production too: rolling back to the commit before the bad one removes them as well. Either pick the newest commit that does not contain the bad change and is known good (a commit before the bad one is always safe), accepting that the later merges are removed for now; or, if the later merges must stay, do not roll back by hand: revert only the bad commit through the normal pipeline instead.
 2. **Stop approvals.** Open each waiting "Deploy server" run and reject its production deployment. Any waiting run that contains the bad change would put it back.
-3. **Deploy it by hand to production** from a clean checkout of that commit (it must be on `main`). **If any line prints STOP, do not continue.** Every command names the project, and the pre-deploy check runs from the copy of the script on `origin/main` (an older commit's script may not have `--precheck-removed`: it would print its usage text and exit, and an operator could carry on) against the rollback target's own `index.js`:
+3. **Deploy it by hand to production** from a clean checkout of that commit (it must be on `main`). Do it in two blocks, in one terminal, from the repository root. The first block only checks. The second deploys.
+
+   **Block 1, the checks.** Every line prints OK, CLEAN or STOP. If any line prints STOP, do not paste block 2. Replace `<last-good-commit>` first.
 
 ```sh
 git fetch origin main
 git switch --detach <last-good-commit>
-test -z "$(git status --short)" && echo CLEAN || echo "STOP: working tree not clean"
-git merge-base --is-ancestor HEAD origin/main && echo "ON MAIN" || echo "STOP: not on main"
-npm ci --prefix server/functions || echo "STOP: dependencies did not install"
+test -z "$(git status --short)" && echo "CLEAN" || echo "STOP: working tree not clean"
+git merge-base --is-ancestor HEAD origin/main && echo "ON MAIN: OK" || echo "STOP: not on main"
+npm ci --prefix server/functions >/dev/null && echo "DEPENDENCIES: OK" || echo "STOP: dependencies did not install"
+test -f server/functions/.env.mcduck-bank-2027 && echo "ENV FILE: OK" || echo "STOP: server/functions/.env.mcduck-bank-2027 is missing"
 CHECK="$(mktemp -d)/verify-deploy.js"
-git show origin/main:server/functions/scripts/verify-deploy.js > "$CHECK" || echo "STOP: could not read the script from origin/main"
-node "$CHECK" --project mcduck-bank-2027 --precheck-removed --index server/functions/index.js || echo "STOP: do not deploy"
-(cd server && firebase deploy --only firestore:indexes --project mcduck-bank-2027)
-(cd server && firebase deploy --only functions --project mcduck-bank-2027)
-(cd server && firebase deploy --only firestore:rules --project mcduck-bank-2027)
-node "$CHECK" --project mcduck-bank-2027 --schedules enabled --index server/functions/index.js || echo "STOP: the verify failed, production may be half-updated"
+git show origin/main:server/functions/scripts/verify-deploy.js > "$CHECK" && echo "SCRIPT COPY: OK" || echo "STOP: could not read the script from origin/main"
+node "$CHECK" --project mcduck-bank-2027 --precheck-removed --index server/functions/index.js && echo "PRECHECK: OK" || echo "STOP: do not deploy"
 ```
 
-   The script uses only Node built-ins and needs nothing beside it, so running it from a copy elsewhere works; `--index` tells it which `index.js` holds the wanted functions (otherwise it reads the one beside itself). `server/functions/.env.mcduck-bank-2027` must exist, as in "Deploy by hand". If the precheck prints delete commands, a function that exists in production but not in the older commit (added by the bad change) is live: run the printed command, with `--project mcduck-bank-2027`, then start the block again from the precheck line. It is a stop, not a warning: without `--force` the CLI would otherwise abort half way. If it says it cannot tell which codebase the functions belong to, see "The precheck cannot tell the codebase".
+   **Block 2, the deploy.** Paste it only if block 1 printed no STOP, in the same terminal (it uses `$CHECK`). It stops at the first deploy that fails.
+
+```sh
+(cd server && firebase deploy --only firestore:indexes --project mcduck-bank-2027) \
+  && (cd server && firebase deploy --only functions --project mcduck-bank-2027) \
+  && (cd server && firebase deploy --only firestore:rules --project mcduck-bank-2027) \
+  || echo "STOP: a deploy step failed. Find out what is live before anything else."
+node "$CHECK" --project mcduck-bank-2027 --schedules enabled --index server/functions/index.js && echo "VERIFY: OK" || echo "STOP: the verify failed, production may be half-updated"
+```
+
+   The pre-deploy check runs from the copy of the script on `origin/main`, because an older commit's script may not have `--precheck-removed`: it would print its usage text and exit, and you could carry on. The copy uses only Node built-ins and needs nothing beside it. `--index` tells it which `index.js` holds the wanted functions: the rollback target's own. Without `--index` it reads the `index.js` beside itself, which a copy in a temporary folder does not have.
+
+   `server/functions/.env.mcduck-bank-2027` must exist, as in "Deploy by hand".
+
+   **Rolling back to a commit from before this branch.** There, `server/functions/.env.<project>` was not yet ignored by git. The CLEAN line then prints `STOP: working tree not clean` and `git status --short` shows `?? server/functions/.env.mcduck-bank-2027`. That one line is expected: you need that file. Run `git status --short`. If that is the only line, carry on. If there is any other line, it is a real STOP: do not deploy. Do not delete the file, and never commit it.
+
+   If the precheck prints delete commands, a function that exists in production but not in the older commit (added by the bad change) is live. Run the printed command, with `--project mcduck-bank-2027`, then start block 1 again from the precheck line. It is a stop, not a warning: without `--force` the CLI would otherwise abort half way. If it says it cannot tell which codebase the functions belong to, see "The precheck cannot tell the codebase".
 
 4. **Merge the revert** of the bad commit through a pull request, then approve only that run's production deployment. The pipeline's record only knows about pipeline deploys; until the revert has gone through, the record says the bad commit is the newest that may be live, and the guard correctly refuses anything older than it. The revert descends from the bad commit, so it passes. **The revert-based deploy is a no-op only if the bad commit was the newest merge.** If later commits were merged after it, the hand rollback removed them too, and the revert-based deploy brings them back; that is intended, because they do not contain the bad change, but check that before approving.
 5. **Never cancel a deploy job while it is running.** A cancelled deploy can leave the project half-updated. If one was cancelled, treat the project as possibly on that commit: run the verify script by hand (`node scripts/verify-deploy.js --project <project-id> --schedules <paused|enabled>` from `server/functions/`) and compare the live functions with `index.js` before approving anything.

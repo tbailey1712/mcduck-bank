@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const {
   expectedFunctions, checkFunctions, checkSchedules, isAncestor, probeCallable, verify, jobName, main,
@@ -400,9 +401,12 @@ test('precheck-removed: a function matching an export but lacking the label -> c
   assert.match(text(r), /beta/);
 });
 
-test('precheck-removed: a name matching an export is this codebase even under another label (not a removal)', async () => {
+test('precheck-removed: a name matching an export under a DIFFERENT codebase label is ambiguous, like a missing label', async () => {
   const run = fakeRunner({ funcs: [labelled('alpha'), labelled('beta', 'other')], jobs: [], afterPause: [] });
-  assert.equal((await cli(['--project', 'proj', '--precheck-removed'], { run })).code, 0);
+  const r = await cli(['--project', 'proj', '--precheck-removed'], { run });
+  assert.equal(r.code, 1);
+  assert.match(text(r), /cannot tell which codebase these functions belong to/);
+  assert.match(text(r), /beta/);
 });
 
 test('precheck-removed: unlabelled functions that match no export are ignored when nothing is ambiguous', async () => {
@@ -442,4 +446,27 @@ test('--index with an unreadable file fails closed', async () => {
     run: fakeRunner({ funcs: [], jobs: [], afterPause: [] }), fetch: unauth, indexSource: SOURCE, readFile, stdout: () => {}, stderr: () => {},
   });
   assert.notEqual(code, 0);
+});
+
+// The emergency rollback in server/DEPLOY.md runs a copy of this script from a temporary directory, with --index
+// pointing at the older commit's index.js. The copy has no ../index.js beside it. Runs it as a child process with a
+// fake gcloud first on PATH, so nothing real is contacted.
+test('a copy in a temporary directory runs with --index and needs no index.js beside it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-copy-'));
+  try {
+    const copy = path.join(dir, 'verify-deploy.js');
+    fs.copyFileSync(path.join(__dirname, '..', '..', 'scripts', 'verify-deploy.js'), copy);
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'gcloud'), '#!/bin/sh\necho \'[{"name":"projects/p/locations/us-central1/functions/zeta","state":"ACTIVE","labels":{"firebase-functions-codebase":"server"}}]\'\n', { mode: 0o755 });
+    const fixture = path.join(dir, 'fixture-index.js');
+    fs.writeFileSync(fixture, "exports.zeta = callable('zeta', h);\n");
+    const r = spawnSync(process.execPath, [copy, '--project', 'proj', '--precheck-removed', '--index', fixture], {
+      encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /no deployed function of this codebase is missing/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
