@@ -21,9 +21,10 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.repo_env"      = "assertion.repository_id + \":\" + assertion.environment"
   }
 
-  # Only this repository (by immutable id), only workflows running in the one
-  # named GitHub environment.
-  attribute_condition = "assertion.repository_id == \"${var.github_repository_id}\" && assertion.environment == \"${var.github_environment}\" && assertion.ref == \"refs/heads/main\""
+  # Only this repository (by immutable id), only workflows running in the one named GitHub environment, on main,
+  # and only jobs of the deploy workflow file itself (job_workflow_ref). Renaming or moving
+  # .github/workflows/deploy.yml needs this value changed (and applied) first, or deploys stop authenticating.
+  attribute_condition = "assertion.repository_id == \"${var.github_repository_id}\" && assertion.environment == \"${var.github_environment}\" && assertion.ref == \"refs/heads/main\" && assertion.job_workflow_ref == \"${var.github_repository}/.github/workflows/deploy.yml@refs/heads/main\""
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"

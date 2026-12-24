@@ -21,7 +21,7 @@ variable "github_repository" {
 
 variable "github_repository_id" {
   type        = string
-  description = "Numeric GitHub repository id. No default: supplied from the untracked local.tfvars."
+  description = "Numeric GitHub repository id. No default: supplied from the untracked <env>.local.tfvars."
 
   validation {
     condition     = can(regex("^[0-9]+$", var.github_repository_id))

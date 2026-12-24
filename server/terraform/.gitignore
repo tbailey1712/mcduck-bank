@@ -1,7 +1,6 @@
 .terraform/
 *.tfstate*
 *.auto.tfvars
-local.tfvars
 *.plan
 *.tfplan
 *.local.tfvars
