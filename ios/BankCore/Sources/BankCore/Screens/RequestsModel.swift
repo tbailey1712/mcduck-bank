@@ -10,8 +10,11 @@ import Observation
 ///
 /// Managers also get the completed (decided) requests: a paged one-shot read from the server, never a listener and
 /// never part of `items`, so a failure of either list leaves the other alone. It is read again from the first page after
-/// every approve, reject, undo and cancel made here, on `retry()` and whenever the model is started again. Undo (back to
-/// waiting) and Cancel (reverses the entry) each need a reason and follow the kept-key rules of approve and reject.
+/// every approve, reject, undo and cancel that the server ACCEPTED, on `retry()` and whenever the model is started again
+/// (a refusal or an unknown outcome reloads nothing: the row, its error and its kept key stay). Undo (back to waiting) and
+/// Cancel (reverses the entry) each need a reason and follow the kept-key rules of approve and reject. A kept undo or
+/// cancel ends when its own action succeeds or is definitely refused, when a loaded list shows it landed, when the request
+/// shows up in the waiting listener, or on `stop()`.
 @MainActor
 @Observable
 public final class RequestsModel {
@@ -167,6 +170,10 @@ public final class RequestsModel {
         completedGeneration += 1
         completedTask?.cancel()
         isLoadingMoreCompleted = false
+        // Leaving the screen ends every kept undo or cancel; a call still in flight is told apart by `generation`.
+        completedAttempts = [:]
+        completedErrors = [:]
+        completedRefreshError = nil
         listeners.forEach { $0.stop() }
         listeners = []
     }
@@ -233,6 +240,11 @@ public final class RequestsModel {
         for id in Set(errors.keys).union(attempts.keys) where !ids.contains(id) && retained[id] == nil && !working.contains(id) {
             errors[id] = nil
             attempts[id] = nil
+        }
+        // A request the live listener shows as waiting is proof that a kept undo landed: the kept key has nothing left to do.
+        for id in completedAttempts.keys where ids.contains(id) && !completedWorking.contains(id) {
+            completedAttempts[id] = nil
+            completedErrors[id] = nil
         }
         lastShown = Dictionary(now.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
@@ -506,6 +518,7 @@ public final class RequestsModel {
             completedNext = page.next
             if page.skipped > 0 { hasSkippedEntries = true }
             failures.skipped(count: page.skipped, details: page.skippedFailures, action: "skipped", fallbackCollection: "withdrawal_tasks")
+            if page.next == nil { settleAttempts(list: all, complete: true) }
         } catch {
             guard gen == completedGeneration else { return }
             failures.failed(error, action: "completed")
@@ -536,7 +549,7 @@ public final class RequestsModel {
         isLoadingMoreCompleted = false
         completedLoadMoreError = nil
         guard identity.role == .manager, started else { return }
-        if showLoading { completedRequests = .loading; completedNext = nil; hasSkippedEntries = false }
+        if showLoading { completedRefreshError = nil; completedRequests = .loading; completedNext = nil; hasSkippedEntries = false }
         let gen = completedGeneration
         completedTask = Task { [weak self] in await self?.readFirstCompletedPage(gen) }
     }
@@ -565,7 +578,7 @@ public final class RequestsModel {
         }
     }
 
-    /// After a list was read: a refusal for a request that is not listed is dropped; a kept key (unknown outcome) is dropped
+    /// After a list was read: plain refusal messages are dropped (they describe a list that is gone); a kept key (unknown outcome) is dropped
     /// only when the list shows its action landed (a cancel: the request reads cancelled; an undo: the whole list is read and
     /// the request is not in it). Otherwise it stays until its own action succeeds or is definitely refused.
     private func settleAttempts(list: [WithdrawalRequest], complete: Bool) {
@@ -578,7 +591,8 @@ public final class RequestsModel {
             }
             if landed { completedAttempts[id] = nil; completedErrors[id] = nil }
         }
-        for id in completedErrors.keys where byId[id] == nil && completedAttempts[id] == nil && !completedWorking.contains(id) {
+        // A fresh list makes an old refusal message stale, listed row or not.
+        for id in completedErrors.keys where completedAttempts[id] == nil && !completedWorking.contains(id) {
             completedErrors[id] = nil
         }
     }
@@ -639,6 +653,7 @@ public final class RequestsModel {
         completedAttempts[id] = attempt
         completedWorking.insert(id)
         completedErrors[id] = nil
+        let session = generation
         var succeeded = false
         do {
             try await attempt.operation.send()
@@ -656,6 +671,8 @@ public final class RequestsModel {
             completedErrors[id] = e
         }
         completedWorking.remove(id)
+        // The screen was left (or restarted) meanwhile: stop() ended this attempt, so its late answer writes nothing.
+        guard session == generation else { completedAttempts[id] = nil; completedErrors[id] = nil; return }
         // Only a success changes the list; after a refusal or an unknown outcome the row and its error stay as they are.
         if succeeded { await reloadCompletedAndWait() }
     }

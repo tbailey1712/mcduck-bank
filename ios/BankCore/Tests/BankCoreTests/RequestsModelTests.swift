@@ -871,15 +871,16 @@ final class RequestsModelTests: XCTestCase {
         XCTAssertEqual(calls.calls.count, 1)
     }
 
-    func test_undoKeptKey_blocksApproveOnTheSameRequest() async {
+    func test_undoKeptKey_blocksApproveUntilTheRequestShowsAsWaiting() async {
         let (m, reads, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
         calls.enqueueError(.reopenWithdrawalRequest, BankError.offline)
         await m.undo("req-1", reason: "Wrong")
-        reads.pendingRequestsListeners.push(.loaded([request()]))     // it came back as waiting
-        XCTAssertFalse(m.canApprove("req-1"))
-        XCTAssertFalse(m.canReject("req-1"))
+        XCTAssertFalse(m.canApprove("req-1"), "the undo may have landed, and the request is not listed as waiting")
+        reads.pendingRequestsListeners.push(.loaded([request()]))     // the listener shows it waiting: the undo landed
+        XCTAssertTrue(m.canApprove("req-1"))
+        XCTAssertTrue(m.canReject("req-1"))
         await m.approve(request())
-        XCTAssertEqual(calls.calls.count, 1)
+        XCTAssertEqual(calls.calls.count, 2)
     }
 
     func test_completedErrorSurvivesWaitingListChanges() async {
@@ -1087,5 +1088,102 @@ final class RequestsModelTests: XCTestCase {
         await m.undo("a", reason: String(repeating: "x", count: 501))
         XCTAssertEqual(m.completedErrors["a"], .offline)
         XCTAssertEqual(calls.calls.count, 1)
+    }
+
+    // MARK: fix round 2
+
+    func test_keptUndo_clearedWhenTheRequestAppearsInTheWaitingList() async {
+        let (m, reads, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")], next: 5)
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.offline)
+        await m.undo("req-1", reason: "Wrong")
+        XCTAssertEqual(m.keptCompletedAction(for: "req-1"), .undo)
+        reads.decidedPageResult = page([], next: 5)
+        await m.refreshCompleted()
+        XCTAssertEqual(m.keptCompletedAction(for: "req-1"), .undo, "more pages: not proof")
+        reads.pendingRequestsListeners.push(.loaded([request()]))   // the listener shows it waiting
+        XCTAssertNil(m.keptCompletedAction(for: "req-1"))
+        XCTAssertNil(m.completedErrors["req-1"])
+        XCTAssertTrue(m.canDecide("req-1"))
+    }
+
+    func test_keptAttempt_endsOnStop_andStartIsClean() async {
+        let (m, reads, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.offline)
+        await m.undo("req-1", reason: "Wrong")
+        XCTAssertNotNil(m.keptCompletedAction(for: "req-1"))
+        m.stop()
+        XCTAssertNil(m.keptCompletedAction(for: "req-1"))
+        XCTAssertNil(m.completedErrors["req-1"])
+        m.start()
+        reads.pendingRequestsListeners.push(.loaded([]))
+        reads.accountsListeners.push(.loaded([account()]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        await m.waitForCompleted()
+        XCTAssertNil(m.keptCompletedAction(for: "req-1"))
+        XCTAssertTrue(m.canUndo("req-1"))
+    }
+
+    func test_inFlightUndo_whenStopped_doesNotWriteStaleState() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        let held = calls.enqueuePending(.reopenWithdrawalRequest)
+        let t = Task { @MainActor in await m.undo("req-1", reason: "Wrong") }
+        await held.waitUntilEntered()
+        m.stop()
+        held.fail(BankError.offline)
+        await t.value
+        XCTAssertNil(m.keptCompletedAction(for: "req-1"))
+        XCTAssertNil(m.completedErrors["req-1"])
+        XCTAssertFalse(m.isWorking("req-1"))
+    }
+
+    func test_completedRefreshError_clearedByStop_andByALoadingReload() async {
+        let (m, reads, _) = await withCompleted([done("a", .rejected, transfer: nil)])
+        reads.decidedPageResult = .failure(BankError.offline)
+        await m.refreshCompleted()
+        XCTAssertEqual(m.completedRefreshError, .offline)
+        m.stop()
+        XCTAssertNil(m.completedRefreshError)
+        m.start()
+        await m.waitForCompleted()
+        XCTAssertEqual(m.completed, .failed(.offline))
+        reads.decidedPageResult = page([done("a", .rejected, transfer: nil)])
+        await m.refreshCompleted()
+        reads.decidedPageResult = .failure(BankError.offline)
+        await m.refreshCompleted()
+        XCTAssertEqual(m.completedRefreshError, .offline)
+        m.retry()                                     // a loading reload begins
+        XCTAssertNil(m.completedRefreshError)
+    }
+
+    func test_settleAfterLoadMoreReachesTheEnd_clearsALandedKeptUndo() async {
+        let (m, reads, calls) = await withCompleted([done("a", .approved, transfer: "t-1")], next: 7)
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.offline)
+        await m.undo("a", reason: "Wrong")
+        reads.decidedPageResult = page([done("b", .rejected, transfer: nil)], next: 7)   // a is gone, more pages
+        await m.refreshCompleted()
+        XCTAssertEqual(m.keptCompletedAction(for: "a"), .undo)
+        reads.enqueueDecidedPage(page([done("c", .rejected, transfer: nil)]))            // the end
+        await m.loadMoreCompleted()
+        XCTAssertNil(m.keptCompletedAction(for: "a"))
+        XCTAssertNil(m.completedErrors["a"])
+    }
+
+    func test_refusalOnAListedRow_isDroppedByASuccessfulRefresh() async {
+        let (m, _, calls) = await withCompleted([done("a", .approved, transfer: "t-1")])
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.refused("This request is still waiting."))
+        await m.undo("a", reason: "Wrong")
+        XCTAssertNotNil(m.completedErrors["a"])
+        await m.refreshCompleted()
+        XCTAssertNil(m.completedErrors["a"])
+        XCTAssertEqual(completedItems(m).map(\.id), ["a"])
+    }
+
+    func test_refusedApproveAndReject_doNotReloadCompleted() async {
+        let (m, reads, calls) = await withCompleted([], pending: [request(), request("req-2", at: 1)])
+        calls.enqueueError(.approveWithdrawalRequest, BankError.refused("Not enough available balance."))
+        calls.enqueueError(.rejectWithdrawalRequest, BankError.refused("This request has already been decided."))
+        await m.approve(request())
+        await m.reject(request("req-2", at: 1), reason: nil)
+        XCTAssertEqual(reads.decidedPageCalls.count, 1)
     }
 }
