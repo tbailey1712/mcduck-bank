@@ -19,6 +19,9 @@ REPO="${REPO:-tbailey1712/mcduck-bank}"
 MAIN_RULESET="main-requires-pull-request-and-checks"
 TAG_RULESET="version-tags-admin-only"
 APPLY=0
+# Required status checks on main, comma separated, used by both --apply and --verify. Add app here once it has
+# passed on a hosted runner (see server/DEPLOY.md).
+REQUIRED_CHECKS="server,terraform"
 
 case "${1:-}" in
   "") ;;
@@ -98,23 +101,33 @@ JSON
 
 # verify_env NAME KIND PATTERN REVIEWER_COUNT: reads back and prints one line; sets BAD=1 on a mismatch.
 verify_env() {
-  local name=$1 kind=$2 pattern=$3 want=$4 got policies
+  local name=$1 kind=$2 pattern=$3 want=$4 got custom policies
   got=$(read_api "/repos/$REPO/environments/$name" \
     --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers | length] | add // 0')
+  custom=$(read_api "/repos/$REPO/environments/$name" --jq '.deployment_branch_policy.custom_branch_policies')
   policies=$(read_api "/repos/$REPO/environments/$name/deployment-branch-policies" \
     --jq '[.branch_policies[] | "\(.type // "branch"):\(.name)"] | sort | join(",")')
-  if [ "$got" = "$want" ] && [ "$policies" = "$kind:$pattern" ]; then
-    echo "OK        environment $name: policies [$policies], reviewers $got"
+  if [ "$got" = "$want" ] && [ "$policies" = "$kind:$pattern" ] && [ "$custom" = "true" ]; then
+    echo "OK        environment $name: custom-branch-policies $custom, policy names [$policies], reviewers $got"
   else
-    echo "MISMATCH  environment $name: policies [$policies] (want $kind:$pattern), reviewers $got (want $want)"; BAD=1
+    echo "MISMATCH  environment $name: custom-branch-policies $custom (want true), policy names [$policies] (want $kind:$pattern), reviewers $got (want $want)"; BAD=1
   fi
 }
 
-verify_ruleset() { # name
-  local line
-  line=$(read_api "/repos/$REPO/rulesets" --jq ".[] | select(.name == \"$1\") | \"\(.name) enforcement=\(.enforcement)\"")
-  if [ "$line" = "$1 enforcement=active" ]; then echo "OK        ruleset $line"
-  else echo "MISMATCH  ruleset $1: ${line:-missing}"; BAD=1; fi
+# verify_ruleset NAME WANTED_CHECKS(comma list, may be empty) WANTED_BYPASS_COUNT
+verify_ruleset() {
+  local name=$1 want_checks=$2 want_bypass=$3 id enforcement checks bypass
+  id=$(read_api "/repos/$REPO/rulesets" --jq ".[] | select(.name == \"$name\") | .id")
+  if [ -z "$id" ]; then echo "MISMATCH  ruleset $name: missing"; BAD=1; return 0; fi
+  enforcement=$(read_api "/repos/$REPO/rulesets/$id" --jq '.enforcement')
+  checks=$(read_api "/repos/$REPO/rulesets/$id" \
+    --jq '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | sort | join(",")')
+  bypass=$(read_api "/repos/$REPO/rulesets/$id" --jq '.bypass_actors | length')
+  if [ "$enforcement" = "active" ] && [ "$checks" = "$want_checks" ] && [ "$bypass" = "$want_bypass" ]; then
+    echo "OK        ruleset $name: enforcement $enforcement, required checks [$checks], bypass actors $bypass"
+  else
+    echo "MISMATCH  ruleset $name: enforcement $enforcement (want active), required checks [$checks] (want [$want_checks]), bypass actors $bypass (want $want_bypass)"; BAD=1
+  fi
 }
 
 verify_all() {
@@ -129,8 +142,12 @@ verify_all() {
     --jq '"default_workflow_permissions=\(.default_workflow_permissions) can_approve_pull_request_reviews=\(.can_approve_pull_request_reviews)"')
   if [ "$tok" = "default_workflow_permissions=read can_approve_pull_request_reviews=false" ]; then echo "OK        $tok"
   else echo "MISMATCH  $tok"; BAD=1; fi
-  verify_ruleset "$MAIN_RULESET"
-  verify_ruleset "$TAG_RULESET"
+  local fork
+  fork=$(read_api "/repos/$REPO/actions/permissions/fork-pr-contributor-approval" --jq '.approval_policy')
+  if [ "$fork" = "all_external_contributors" ]; then echo "OK        fork pull request approval policy: $fork"
+  else echo "MISMATCH  fork pull request approval policy: $fork (want all_external_contributors)"; BAD=1; fi
+  verify_ruleset "$MAIN_RULESET" "$REQUIRED_CHECKS" 0
+  verify_ruleset "$TAG_RULESET" "" 1
   if [ "$BAD" -eq 0 ]; then echo "== all protections in place =="; else echo "== NOT SAFE: fix the MISMATCH lines, then re-run --apply =="; return 1; fi
 }
 
@@ -173,7 +190,8 @@ upsert_ruleset() { # name, JSON on stdin
   fi
 }
 
-echo "-- Ruleset $MAIN_RULESET: pull request (no required approvals) and checks server, terraform on main"
+CHECKS_JSON=$(printf '%s' "$REQUIRED_CHECKS" | awk -F, '{ printf "["; for (i = 1; i <= NF; i++) printf "%s{\"context\": \"%s\"}", (i > 1 ? "," : ""), $i; printf "]" }')
+echo "-- Ruleset $MAIN_RULESET: pull request (no required approvals) and checks $REQUIRED_CHECKS on main"
 upsert_ruleset "$MAIN_RULESET" <<JSON
 {
   "name": "$MAIN_RULESET",
@@ -190,9 +208,7 @@ upsert_ruleset "$MAIN_RULESET" <<JSON
       "required_review_thread_resolution": false}},
     {"type": "required_status_checks", "parameters": {
       "strict_required_status_checks_policy": false,
-      "required_status_checks": [
-        {"context": "server"},
-        {"context": "terraform"}]}}
+      "required_status_checks": $CHECKS_JSON}}
   ]
 }
 JSON

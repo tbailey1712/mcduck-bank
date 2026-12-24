@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 'use strict';
-// Guard for a deploy: refuses unless the commit being deployed descends from EVERY commit that GitHub records as
+// Guard for a deploy: refuses unless the commit being deployed descends from every commit that GitHub records as
 // possibly live in this environment. Nothing is written to the cloud project.
 //
 // A job with `environment:` creates a deployment. Its latest status says how it ended:
-//   success, failure, error   the deploy step may have changed the project (a failed run can leave code live), so
-//                             the commit is counted
-//   anything else             in_progress, queued, pending, waiting, inactive, or no status at all: ignored. This
-//                             includes the current run's own record, which is in_progress while this script runs.
-// The newest 500 deployments of the environment are read (5 pages of 100). If the listing is not finished by then
-// the script FAILS: it never turns "could not see everything" into "none".
+//   success           the newest one is the anchor. It was itself guarded, so it descends from everything recorded
+//                     before it, and the scan stops there.
+//   failure, error    newer than the anchor: the deploy step may have changed the project, so the commit counts
+//   anything else     in_progress, queued, pending, waiting, inactive, or no status: ignored. This includes the
+//                     current run's own record, which is in_progress while this script runs.
+// The newest 500 deployments (5 pages of 100) are read at most, as a bound on the window newer than the last success.
+// If the scan has not reached a success or the end of the list by then, the script FAILS: it never turns "could not
+// see everything" into "none". (Stale non-success records can be marked inactive: see server/DEPLOY.md.)
 //
 //   env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_OUTPUT (optional), DEPLOY_ENVIRONMENT
 //
@@ -17,7 +19,7 @@
 //   exit 0, output `sha=<40 hex>`   at least one counted deployment; this commit descends from all of them; the
 //                                   output is the newest counted one (passed on to verify-deploy.js)
 //   exit 0, output `sha=`           no counted deployment: first deploy, the ancestor check is skipped
-//   exit 1                          API failure, malformed answer, listing cap reached, a recorded commit missing from
+//   exit 1                          API failure, malformed answer, window cap reached, a recorded commit missing from
 //                                   this checkout, or this commit not descending from a recorded one
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -25,7 +27,6 @@ const fs = require('node:fs');
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const PER_PAGE = 100;
 const MAX_PAGES = 5;
-const COUNTED = new Set(['success', 'failure', 'error']);
 
 async function getJson(fetchFn, token, url) {
   const res = await fetchFn(url, {
@@ -39,22 +40,25 @@ async function getJson(fetchFn, token, url) {
   return res.json();
 }
 
-// Returns the shas (newest first, unique) of every deployment whose latest status is success, failure or error.
-// Throws on any API failure, malformed answer, or when the page cap is reached before the listing ends.
+// Returns the shas (newest first, unique) to check: every failure/error newer than the newest success, then that
+// success. Throws on any API failure, malformed answer, or when the page cap is reached inside the window.
 async function findDeployed({ fetchFn, token, repository, environment, apiUrl = 'https://api.github.com' }) {
   const shas = [];
+  const add = (sha) => {
+    if (!FULL_SHA.test(String(sha))) throw new Error('deployment record has a malformed sha');
+    if (!shas.includes(sha)) shas.push(sha);
+  };
   for (let page = 1; ; page += 1) {
-    if (page > MAX_PAGES) throw new Error(`more than ${MAX_PAGES * PER_PAGE} deployments of ${environment}: cannot see them all`);
+    if (page > MAX_PAGES) throw new Error(`no successful deployment of ${environment} within the newest ${MAX_PAGES * PER_PAGE} records: cannot see the window`);
     const base = `${apiUrl}/repos/${repository}/deployments`;
     const list = await getJson(fetchFn, token, `${base}?environment=${encodeURIComponent(environment)}&per_page=${PER_PAGE}&page=${page}`);
     if (!Array.isArray(list)) throw new Error('unexpected deployments response');
     for (const d of list) { // newest first
       const statuses = await getJson(fetchFn, token, `${base}/${d.id}/statuses?per_page=1`); // newest first
       if (!Array.isArray(statuses)) throw new Error('unexpected statuses response');
-      if (statuses.length && COUNTED.has(statuses[0].state)) {
-        if (!FULL_SHA.test(String(d.sha))) throw new Error('deployment record has a malformed sha');
-        if (!shas.includes(d.sha)) shas.push(d.sha);
-      }
+      const state = statuses.length ? statuses[0].state : '';
+      if (state === 'success') { add(d.sha); return shas; }
+      if (state === 'failure' || state === 'error') add(d.sha);
     }
     if (list.length < PER_PAGE) return shas;
   }

@@ -58,6 +58,17 @@ runs:
         workload_identity_provider: ${{ inputs.workload-identity-provider }}
         service_account: ${{ inputs.service-account }}
     - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+    # Without --force the CLI aborts on a function removed from source only in the functions release phase, after
+    # indexes and rules were already released. Refuse before anything is deployed instead.
+    - name: Refuse while a removed function is still deployed
+      if: inputs.force == 'false'
+      shell: bash
+      working-directory: server/functions
+      env:
+        GCP_PROJECT_ID: ${{ inputs.project-id }}
+      run: |
+        set -euo pipefail
+        node scripts/verify-deploy.js --project "$GCP_PROJECT_ID" --precheck-removed 2>&1 | sed -E -u 's/[0-9]{10,}/<digits>/g'
     - name: Write the functions parameter file
       shell: bash
       env:

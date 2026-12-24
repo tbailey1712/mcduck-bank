@@ -5,6 +5,12 @@
 //
 //   node scripts/verify-deploy.js --project <id> --schedules <paused|enabled>
 //        [--allow-pause] [--last-deployed <sha> --this <sha>]
+//   node scripts/verify-deploy.js --project <id> --precheck-removed
+//
+// --precheck-removed (run BEFORE a deploy that is made without --force): makes only the functions list call and fails
+// if a deployed function of codebase "server" is no longer exported by index.js. Without --force the Firebase CLI
+// aborts on such a function only in the functions release phase, after indexes and rules have already been released.
+// A function that is exported but not yet deployed is fine (it is about to be created).
 //
 // --schedules paused (staging): jobs found enabled are paused and re-checked.
 // --schedules enabled (production): a paused job is a problem; nothing is changed.
@@ -100,6 +106,19 @@ async function probeCallable(project, name, fetchFn) {
   return code === 'UNAUTHENTICATED' ? null : `callable ${name}: unauth probe got HTTP ${status}, want UNAUTHENTICATED`;
 }
 
+const CODEBASE = 'server'; // server/firebase.json; the CLI labels each function with firebase-functions-codebase
+const CODEBASE_LABEL = 'firebase-functions-codebase';
+
+// Deployed functions of this codebase (by the CLI's own label; an unlabelled function belongs to the CLI's
+// "default" codebase, which this deploy never deletes from) that index.js does not export. [{ name, region }]
+function removedFunctions(expected, listed) {
+  const known = new Set([...expected.callables, ...expected.schedules].map((n) => n.toLowerCase()));
+  return listed
+    .filter((f) => f.labels && f.labels[CODEBASE_LABEL] === CODEBASE)
+    .filter((f) => !known.has(shortName(f).toLowerCase()))
+    .map((f) => ({ name: shortName(f), region: (String(f.name).match(/\/locations\/([^/]+)\//) || [])[1] || REGION }));
+}
+
 const gcloudJson = (run, args) => JSON.parse(run(['gcloud', ...args]) || '[]');
 
 const pauseAllowed = (project, allowPause) => allowPause === true || String(project).endsWith('-stage');
@@ -130,7 +149,7 @@ async function verify({
   return { problems, expected };
 }
 
-const FLAGS = new Set(['allow-pause']);
+const FLAGS = new Set(['allow-pause', 'precheck-removed']);
 
 function parseArgs(argv) {
   const out = {};
@@ -142,12 +161,25 @@ function parseArgs(argv) {
   return out;
 }
 
-const USAGE = 'usage: verify-deploy.js --project <id> --schedules <paused|enabled> [--allow-pause] [--last-deployed <40-hex sha> --this <40-hex sha>] (the ancestor check needs full git history)';
+const USAGE = 'usage: verify-deploy.js --project <id> --precheck-removed | --project <id> --schedules <paused|enabled> [--allow-pause] [--last-deployed <40-hex sha> --this <40-hex sha>] (the ancestor check needs full git history)';
 
 // io: { run, fetch, indexSource, stdout, stderr }, all injectable. Returns the exit code.
 async function main(argv, io) {
   const { run, fetch: fetchFn, indexSource, stdout, stderr } = io;
   const args = parseArgs(argv);
+  if (args['precheck-removed'] === true) {
+    if (!args.project) { stderr(USAGE); return 2; }
+    try {
+      const removed = removedFunctions(expectedFunctions(indexSource), gcloudJson(run, ['functions', 'list', '--v2', '--project', args.project, '--format=json']));
+      if (!removed.length) { stdout('precheck: no deployed function of this codebase is missing from index.js'); return 0; }
+      stderr(`refused: ${removed.length} deployed function(s) are no longer in index.js. A deploy without --force would stop part-way, after the rules and indexes were released. Delete them first (see "A function removed from source" in server/DEPLOY.md), then re-run the job:`);
+      for (const r of removed) stderr(`  firebase functions:delete ${r.name} --region ${r.region} --project ${args.project}`);
+      return 1;
+    } catch (e) {
+      stderr(`precheck failed: ${String(e.message).split('\n')[0]}`);
+      return 1;
+    }
+  }
   if (!args.project || !['paused', 'enabled'].includes(args.schedules)) {
     stderr(USAGE);
     return 2;
@@ -175,7 +207,7 @@ async function main(argv, io) {
   return fatal.length ? 1 : 0;
 }
 
-module.exports = { expectedFunctions, checkFunctions, checkSchedules, isAncestor, probeCallable, verify, jobName, main };
+module.exports = { expectedFunctions, checkFunctions, checkSchedules, removedFunctions, isAncestor, probeCallable, verify, jobName, main };
 
 if (require.main === module) {
   const run = (cmd) => execFileSync(cmd[0], cmd.slice(1), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

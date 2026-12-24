@@ -319,3 +319,58 @@ test('main: an ancestor check that git answers true proceeds', async () => {
   const r = await cli(['--project', 'proj', '--schedules', 'enabled', '--last-deployed', SHA_A, '--this', SHA_B], { run });
   assert.equal(r.code, 0);
 });
+
+// --precheck-removed: runs before a deploy without --force; makes only the functions list call.
+const labelled = (name, codebase = 'server', region = 'us-central1') => ({
+  name: `projects/p/locations/${region}/functions/${name}`, state: 'ACTIVE', labels: { 'firebase-functions-codebase': codebase },
+});
+
+test('precheck-removed: no extra deployed function exits 0 and makes only the list call', async () => {
+  const run = fakeRunner({ funcs: ALL_OK.map((f) => labelled(f.name.split('/').pop())), jobs: [], afterPause: [] });
+  const r = await cli(['--project', 'proj', '--precheck-removed'], { run });
+  assert.equal(r.code, 0);
+  assert.equal(run.log.length, 1);
+  assert.match(run.log[0], /^gcloud functions list --v2 --project proj/);
+});
+
+test('precheck-removed: a function missing from the deployed list is not a failure (it is about to be created)', async () => {
+  const run = fakeRunner({ funcs: [labelled('alpha')], jobs: [], afterPause: [] });
+  const r = await cli(['--project', 'proj', '--precheck-removed'], { run });
+  assert.equal(r.code, 0);
+});
+
+test('precheck-removed: a deployed server function that index.js no longer exports fails and prints the delete command', async () => {
+  const run = fakeRunner({ funcs: [labelled('alpha'), labelled('gone', 'server', 'europe-west1')], jobs: [], afterPause: [] });
+  const r = await cli(['--project', 'proj', '--precheck-removed'], { run });
+  assert.notEqual(r.code, 0);
+  const text = [...r.out, ...r.err].join('\n');
+  assert.match(text, /gone/);
+  assert.match(text, /firebase functions:delete gone --region europe-west1 --project proj/);
+  assert.match(text, /DEPLOY\.md/);
+  assert.equal(run.log.length, 1);
+});
+
+test('precheck-removed: functions of another codebase or without the label are not this codebase', async () => {
+  const run = fakeRunner({
+    funcs: [labelled('alpha'), labelled('other', 'default'), fn('unlabelled')], jobs: [], afterPause: [],
+  });
+  const r = await cli(['--project', 'proj', '--precheck-removed'], { run });
+  assert.equal(r.code, 0);
+});
+
+test('precheck-removed: names compare case-insensitively like the rest of the script', async () => {
+  const run = fakeRunner({ funcs: [labelled('ALPHA')], jobs: [], afterPause: [] });
+  assert.equal((await cli(['--project', 'proj', '--precheck-removed'], { run })).code, 0);
+});
+
+test('precheck-removed: requires --project', async () => {
+  const r = await cli(['--precheck-removed']);
+  assert.equal(r.code, 2);
+});
+
+test('precheck-removed: a failing list call is a failure, never a pass', async () => {
+  const run = () => { throw new Error('gcloud exploded'); };
+  run.log = [];
+  const r = await cli(['--project', 'proj', '--precheck-removed'], { run });
+  assert.notEqual(r.code, 0);
+});
