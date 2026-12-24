@@ -116,19 +116,33 @@ struct BankSummaryView: View {
     }
 
     private func tableRow(_ label: String, _ month: String, _ allTime: String, header: Bool = false, spoken: String? = nil) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
-            Text(label).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(month).frame(minWidth: 84, alignment: .trailing)
-            Text(allTime).frame(minWidth: 96, alignment: .trailing)
+        Group {
+            if typeSize.isAccessibilitySize {
+                // At large text the values go under their label, leading-aligned, each with its column name; the column header row is not needed.
+                if !header {
+                    VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
+                        Text(label).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+                        Text("This month: \(month)")
+                        Text("All time: \(allTime)")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
+                    Text(label).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(month).frame(minWidth: 84, alignment: .trailing)
+                    Text(allTime).frame(minWidth: 96, alignment: .trailing)
+                }
+            }
         }
         .textStyle(header ? Theme.Typography.labelSm : Theme.Typography.titleMd)
         .foregroundStyle(header ? Theme.onSurfaceVariant : Theme.onSurface)
         .monospacedDigit()
-        .lineLimit(1)
+        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         .minimumScaleFactor(0.6)
-        .padding(.horizontal, Theme.Spacing.gutterLg)
-        .padding(.vertical, Theme.Spacing.gutterSm)
+        .padding(.horizontal, header && typeSize.isAccessibilitySize ? 0 : Theme.Spacing.gutterLg)
+        .padding(.vertical, header && typeSize.isAccessibilitySize ? 0 : Theme.Spacing.gutterSm)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken ?? "")
         .accessibilityHidden(header)

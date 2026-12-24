@@ -205,6 +205,9 @@ public final class RequestActionSheetModel {
 
     /// Shown instead of letting Confirm do nothing: the item left the list (decided elsewhere, cancelled by its owner, replaced).
     public var unavailableMessage: String? {
+        if !isWaitingKind, !isSending, !isDone, case .loaded(let done) = requests.completed, !done.contains(where: { $0.id == subjectId }) {
+            return "This request is no longer in the list above. Close this and find it again."
+        }
         guard isWaitingKind, !isSending, !isDone, stillWaiting == false else { return nil }
         return change != nil ? "This rate change is no longer waiting." : "This request is no longer waiting."
     }

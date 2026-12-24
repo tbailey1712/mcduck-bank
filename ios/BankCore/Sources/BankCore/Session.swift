@@ -46,7 +46,12 @@ public final class Session {
         case signedOut, working, registrationClosed, failed(BankError), signedIn(Identity)
     }
 
-    public private(set) var state: State = .signedOut
+    public private(set) var state: State = .signedOut {
+        didSet { if case .signedIn = state {} else if isUnverified { isUnverified = false } }
+    }
+    /// Signed in from the identity saved on this device because the bank could not be reached at launch. The data shown is only
+    /// what is cached here; the next time the app is active the check-in runs again and this turns false. False in every other state.
+    public private(set) var isUnverified = false
 
     @ObservationIgnored private let auth: AuthClient
     @ObservationIgnored private let calls: BankCalling
@@ -58,13 +63,16 @@ public final class Session {
     /// Set when `auth.signOut()` failed: `start()` retries it before anything else.
     @ObservationIgnored private var signOutPending = false
     @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored private let identityStore: IdentityStore
+    @ObservationIgnored private var verifying = false
     /// The last foreground check-in ("Last Login") sent for the signed-in user; in memory only, so a cold launch checks in again.
     @ObservationIgnored private var lastCheckIn: (uid: String, at: Date)?
     /// At most one foreground check-in per user per hour.
     static let checkInInterval: TimeInterval = 3_600
 
     public init(auth: AuthClient, calls: BankCalling, cleanupLimit: Duration = .seconds(5), reporter: ErrorReporting = NoOpReporter(),
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() }, identityStore: IdentityStore = NoIdentityStore()) {
+        self.identityStore = identityStore
         self.now = now
         self.failures = FailureReporter(screen: "session", reporter: reporter)
         self.auth = auth
@@ -117,12 +125,13 @@ public final class Session {
     /// On return to foreground: refresh the token and update the identity. Does nothing unless signed in.
     public func refreshRole() async {
         guard case .signedIn(let current) = state else { return }
+        if isUnverified { await verifyLaunchIdentity(current); return }
         let e = epoch
         let claims: (bankId: String?, role: String?, displayName: String, email: String)
         do { claims = try await auth.refreshClaims() } catch { return }  // a network blip keeps the identity
         guard e == epoch, auth.currentUid == current.uid else { return }
         switch Self.identity(uid: current.uid, claims: claims) {
-        case .success(let id): state = .signedIn(id)
+        case .success(let id): identityStore.save(id); state = .signedIn(id)
         case .failure(let err): noteIdentityFailure(err); state = .failed(err)
         }
         // Coming back to the app counts as a login for "Last Login", at most once an hour per user. Best effort, after the
@@ -162,6 +171,7 @@ public final class Session {
     }
 
     private func finishSignOut(clean: Bool) {
+        identityStore.clear()
         lastCheckIn = nil
         signOutPending = !clean
         if !clean { failures.failed(BankError.retryable(code: "sign-out-failed", message: ""), action: "signOut") }
@@ -180,6 +190,7 @@ public final class Session {
             if state == .signedOut { state = .registrationClosed }
             return
         } catch {
+            if !freshSignIn, e == epoch, openFromSavedIdentity(uid: uid, after: error) { return }
             failures.failed(error, action: "createAccount")
             if e == epoch { state = .failed(Self.bankError(error)) }
             return
@@ -187,6 +198,7 @@ public final class Session {
         guard e == epoch else { return }
         let claims: (bankId: String?, role: String?, displayName: String, email: String)
         do { claims = try await auth.refreshClaims() } catch {
+            if !freshSignIn, e == epoch, openFromSavedIdentity(uid: uid, after: error) { return }
             failures.failed(error, action: "refreshClaims")
             if e == epoch { state = .failed(Self.bankError(error)) }
             return
@@ -194,7 +206,42 @@ public final class Session {
         guard e == epoch else { return }
         guard auth.currentUid == uid else { state = .signedOut; return }
         switch Self.identity(uid: uid, claims: claims) {
-        case .success(let id): state = .signedIn(id)
+        case .success(let id): identityStore.save(id); state = .signedIn(id)
+        case .failure(let err): noteIdentityFailure(err); state = .failed(err)
+        }
+    }
+
+    /// Launch with no connection: if the identity saved on this device is this Firebase user's, open on it, marked unverified.
+    private func openFromSavedIdentity(uid: String, after error: Error) -> Bool {
+        guard (error as? BankError) == .offline, auth.currentUid == uid,
+              let saved = identityStore.load(), saved.uid == uid else { return false }
+        state = .signedIn(saved)
+        isUnverified = true
+        return true
+    }
+
+    /// The full check-in that `start()` could not make: the same steps as `establish`, but a failure to reach the bank leaves
+    /// things as they are. The hourly throttle is bypassed.
+    private func verifyLaunchIdentity(_ current: Identity) async {
+        guard !verifying else { return }
+        verifying = true
+        defer { verifying = false }
+        let e = epoch
+        let at = now()
+        do { _ = try await calls.createAccount(signIn: false) } catch let err as BankError where err == .registrationClosed {
+            guard e == epoch else { return }
+            finishSignOut(clean: performAuthSignOut())
+            if state == .signedOut { state = .registrationClosed }
+            return
+        } catch { return }  // offline (or any other blip): stay as is, the next time the app is active tries again
+        guard e == epoch else { return }
+        let claims: (bankId: String?, role: String?, displayName: String, email: String)
+        do { claims = try await auth.refreshClaims() } catch { return }
+        guard e == epoch else { return }
+        guard auth.currentUid == current.uid else { state = .signedOut; return }
+        lastCheckIn = (current.uid, at)
+        switch Self.identity(uid: current.uid, claims: claims) {
+        case .success(let id): identityStore.save(id); state = .signedIn(id); isUnverified = false
         case .failure(let err): noteIdentityFailure(err); state = .failed(err)
         }
     }
