@@ -14,6 +14,8 @@
 # It is safe to run again after any failure: each step is repeatable.
 # Needs bash, git, node, npm, firebase and gcloud (logged in). Written for bash 3.2 (macOS).
 set -euo pipefail
+# Character ranges such as [a-f] follow the locale's collation in bash 3.2 (they can match capital letters). Pin it.
+export LC_ALL=C
 
 STEP="arguments"
 OK=0
@@ -27,6 +29,7 @@ COMMIT=""
 # What is live, and the first action, for the step that was running when the script stopped.
 live_note() {
   case "$STEP" in
+    checkout) echo "nothing was changed; first action: cd into your checkout of the repository (the folder that holds server/) and run this script again" ;;
     arguments) echo "nothing was changed; first action: give a full 40-character lowercase commit and --project mcduck-bank-2027 or mcduck-bank-2027-stage" ;;
     fetch|commit|copy|env-file|script-copies|dependencies|precheck)
       echo "nothing was deployed, production is unchanged; first action: fix the cause printed above, then run this script again" ;;
@@ -43,13 +46,17 @@ live_note() {
 
 cleanup() {
   rc=$?
-  trap - EXIT INT TERM
+  # A second Ctrl-C (or a closed terminal) while cleaning up must not leave the env copy behind. Ignored signals are
+  # inherited by the programs started below, so git is not cut off either.
+  trap '' INT TERM HUP
+  trap - EXIT
   set +e
   [ -n "$ENV_COPY" ] && rm -f "$ENV_COPY"
   if [ -n "$WT" ] && [ -n "$ROOT" ]; then
+    # If git cannot remove it, removing the directory is enough; a stale entry in git's list is harmless (git prunes it
+    # itself, and nothing here depends on the list) and is not a failure.
     (cd "$ROOT" && git worktree remove --force "$WT" >/dev/null 2>&1)
     [ -e "$WT" ] && rm -rf "$WT"
-    (cd "$ROOT" && git worktree prune >/dev/null 2>&1)
   fi
   [ -n "$TMP" ] && rm -rf "$TMP"
   if [ -n "$ENV_COPY" ] && [ -e "$ENV_COPY" ]; then
@@ -68,6 +75,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 stop() { echo "STOP: $*"; exit 1; }
 
@@ -81,10 +89,11 @@ case "$PROJECT" in
   *) echo "STOP: the project must be mcduck-bank-2027 or mcduck-bank-2027-stage"; PROJECT="(refused)"; exit 2 ;;
 esac
 case "$COMMIT" in
-  *[!0-9a-f]*) echo "STOP: the commit must be the full 40 characters, lowercase hex"; exit 2 ;;
+  *[!0123456789abcdef]*) echo "STOP: the commit must be the full 40 characters, lowercase hex"; exit 2 ;;
 esac
 [ "${#COMMIT}" -eq 40 ] || { echo "STOP: the commit must be the full 40 characters, lowercase hex"; exit 2; }
 
+STEP="checkout"
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { ROOT=""; stop "run this from inside your checkout of the repository"; }
 cd "$ROOT"
 

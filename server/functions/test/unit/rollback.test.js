@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync, execFileSync } = require('node:child_process');
 
-const SCRIPT = path.join(__dirname, '..', '..', '..', 'scripts', 'rollback.sh');
+const SCRIPT = process.env.ROLLBACK_SCRIPT_UNDER_TEST || path.join(__dirname, '..', '..', '..', 'scripts', 'rollback.sh');
 const PROD = 'mcduck-bank-2027';
 const STAGE = 'mcduck-bank-2027-stage';
 const ENV_MARKER = 'ENV_FILE_CONTENT_MUST_NOT_BE_PRINTED';
@@ -44,6 +44,18 @@ const STUB_ALIGN = `'use strict';
 require('node:fs').appendFileSync(process.env.FAKE_LOG, 'align ' + process.argv.slice(2).join(' ') + '\\n');
 if (process.env.FAKE_ALIGN_FAIL) { console.error('simulated align failure'); process.exit(1); }
 `;
+
+// Passes every call to the real git. Only `worktree remove` is touched, and only when a test asks: a slow remove (so a
+// signal can arrive during cleanup) or a failing one.
+const FAKE_GIT = `#!/bin/sh
+if [ "$1" = worktree ] && [ "$2" = remove ] && { [ -n "$FAKE_GIT_SLOW" ] || [ -n "$FAKE_GIT_REMOVE_FAIL" ]; }; then
+  echo "git-remove-started" >> "$FAKE_LOG"
+  [ -n "$FAKE_GIT_SLOW" ] && sleep 1
+  if [ -n "$FAKE_GIT_REMOVE_FAIL" ]; then echo "simulated failure" >&2; exit 1; fi
+fi
+exec "$REAL_GIT" "$@"
+`;
+const REAL_GIT = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 
 const GIT_ENV = {
   GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid',
@@ -85,7 +97,7 @@ function makeRepos(opts = {}) {
   write(path.join(work, 'side2.txt'), 'y'); git(work, 'add', '.'); git(work, 'commit', '-m', 'local only');
   const localOnly = git(work, 'rev-parse', 'HEAD');
   git(work, 'checkout', '-q', 'main');
-  for (const [name, body] of [['firebase', FAKE_FIREBASE], ['npm', FAKE_NPM], ['gcloud', FAKE_GCLOUD]]) {
+  for (const [name, body] of [['firebase', FAKE_FIREBASE], ['npm', FAKE_NPM], ['gcloud', FAKE_GCLOUD], ['git', FAKE_GIT]]) {
     write(path.join(bin, name), body); fs.chmodSync(path.join(bin, name), 0o755);
   }
   write(path.join(work, `server/functions/.env.${PROD}`), `${ENV_MARKER}=1\n`);
@@ -99,10 +111,10 @@ function run(repo, opts = {}) {
   const commit = opts.commit === undefined ? repo.c1 : opts.commit;
   const args = opts.args || [commit, '--project', project];
   const res = spawnSync('bash', [SCRIPT, ...args], {
-    cwd: repo.work,
+    cwd: opts.cwd || repo.work,
     input: opts.input === undefined ? `${project}\n` : opts.input,
     encoding: 'utf8',
-    env: { ...process.env, ...GIT_ENV, PATH: `${repo.bin}:${process.env.PATH}`, TMPDIR: repo.tmp, FAKE_LOG: repo.log, ...(opts.env || {}) },
+    env: { ...process.env, ...GIT_ENV, PATH: `${repo.bin}:${process.env.PATH}`, TMPDIR: repo.tmp, FAKE_LOG: repo.log, REAL_GIT, LC_ALL: 'en_US.UTF-8', ...(opts.env || {}) },
   });
   const lines = res.stdout.split('\n').filter((l) => l !== '');
   const calls = fs.existsSync(repo.log) ? fs.readFileSync(repo.log, 'utf8').split('\n').filter(Boolean) : [];
@@ -158,7 +170,9 @@ test('a good commit on staging verifies with schedules paused', withRepo({}, (re
 }));
 
 test('refused arguments: short, mistyped, uppercase commit, unknown project, wrong shape; nothing deployed', withRepo({}, (repo) => {
-  for (const commit of [repo.c1.slice(0, 12), `${repo.c1.slice(0, 39)}z`, repo.c1.toUpperCase(), '']) {
+  // Fixed values, none depends on the random hash. The capitals contain no F: in a UTF-8 locale bash 3.2 reads [a-f] as
+  // a collation range that also matches A to E, so this once got past the argument check (and failed later, at "copy").
+  for (const commit of [repo.c1.slice(0, 12), `${'0'.repeat(39)}z`, 'ABCDE'.repeat(8), 'ABCDEFABCD'.repeat(4), '']) {
     const r = run(repo, { commit });
     assertFailed(repo, r, 'arguments');
     assert.equal(r.firebase.length, 0);
@@ -268,12 +282,12 @@ test('it is safe to run again after a failure: the second run succeeds', withRep
   assertClean(repo, r);
 }));
 
-for (const signal of ['SIGINT', 'SIGTERM']) {
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   test(`${signal} in the middle of a deploy still removes the copy and the env file, and ends FAILED`, withRepo({}, async (repo) => {
     const child = spawn('bash', [SCRIPT, repo.c1, '--project', PROD], {
       cwd: repo.work,
       detached: true, // its own process group, so the signal reaches the fake firebase too, as a terminal's Ctrl-C does
-      env: { ...process.env, ...GIT_ENV, PATH: `${repo.bin}:${process.env.PATH}`, TMPDIR: repo.tmp, FAKE_LOG: repo.log, FAKE_HANG: '1' },
+      env: { ...process.env, ...GIT_ENV, PATH: `${repo.bin}:${process.env.PATH}`, TMPDIR: repo.tmp, FAKE_LOG: repo.log, REAL_GIT, FAKE_HANG: '1' },
     });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -292,3 +306,57 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     assert.equal(git(repo.work, 'worktree', 'list').split('\n').length, 1);
   }));
 }
+
+for (const second of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  test(`a second ${second} while cleaning up cannot leave the env copy behind`, withRepo({}, async (repo) => {
+    const child = spawn('bash', [SCRIPT, repo.c1, '--project', PROD], {
+      cwd: repo.work,
+      detached: true,
+      env: { ...process.env, ...GIT_ENV, PATH: `${repo.bin}:${process.env.PATH}`, TMPDIR: repo.tmp, FAKE_LOG: repo.log, REAL_GIT, FAKE_HANG: '1', FAKE_GIT_SLOW: '1' },
+    });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stdin.end(`${PROD}\n`);
+    const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+    const seen = (text) => fs.existsSync(repo.log) && fs.readFileSync(repo.log, 'utf8').includes(text);
+    for (let i = 0; i < 200 && !seen('firebase deploy'); i += 1) await new Promise((r) => setTimeout(r, 50)); // eslint-disable-line no-await-in-loop
+    process.kill(-child.pid, 'SIGINT');
+    for (let i = 0; i < 200 && !seen('git-remove-started'); i += 1) await new Promise((r) => setTimeout(r, 20)); // eslint-disable-line no-await-in-loop
+    assert.ok(seen('git-remove-started'), 'cleanup began');
+    process.kill(-child.pid, second); // the git remove is still running (it sleeps a second)
+    const code = await exited;
+    const lines = out.split('\n').filter(Boolean);
+    assert.notEqual(code, 0);
+    assert.match(lines[lines.length - 1], /^ROLLBACK FAILED at deploy-indexes: /);
+    assert.deepEqual(fs.readdirSync(repo.tmp), []);
+    assert.equal(git(repo.work, 'worktree', 'list').split('\n').length, 1);
+  }));
+}
+
+test('not inside a checkout is its own step, with its own first action', withRepo({}, (repo) => {
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'rollback-nowhere-'));
+  try {
+    const r = run(repo, { cwd: elsewhere });
+    assertFailed(repo, r, 'checkout');
+    assert.match(r.last, /cd into your checkout/);
+    assert.equal(r.firebase.length, 0);
+  } finally { fs.rmSync(elsewhere, { recursive: true, force: true }); }
+}));
+
+test('a stale worktree entry from an earlier run does not matter', withRepo({}, (repo) => {
+  const stale = path.join(repo.base, 'stale');
+  git(repo.work, 'worktree', 'add', '--detach', stale, repo.c1);
+  fs.rmSync(stale, { recursive: true, force: true });
+  const r = run(repo);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.last, `ROLLBACK OK: ${PROD} runs ${repo.c1}`);
+  assert.deepEqual(fs.readdirSync(repo.tmp), []);
+}));
+
+test('a worktree remove that fails is not a failure: the directory is removed anyway', withRepo({}, (repo) => {
+  const r = run(repo, { env: { FAKE_GIT_REMOVE_FAIL: '1' } });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.last, `ROLLBACK OK: ${PROD} runs ${repo.c1}`);
+  assert.ok(r.calls.includes('git-remove-started'));
+  assert.deepEqual(fs.readdirSync(repo.tmp), [], 'the copy and the env file are gone');
+}));

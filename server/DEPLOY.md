@@ -14,7 +14,7 @@ This is the one order for everything that is not live yet. The other runbooks gi
 4. **Environment secrets and variables** (see "One-time setup", section 2; the values come from Terraform, `server/terraform/README.md` section 5). You set them. Only after step 3 shows "all protections in place". If it fails: nothing is live. A deploy would stop at sign-in to Google.
 5. **First-run checklist on both projects** (below). You do it. If it fails: nothing is live. The only change is the cleanup policy, which is harmless.
 6. **Merge the pull request.** You merge. This starts the first deploy (see the paragraph above).
-7. **Staging deploy.** It runs by itself; the align step makes the four job tokens follow their functions. After it, Tony signs in, makes and confirms one request on the Stage app; a staging schedule is run on demand only if he agrees. If it fails: staging only. The production job does not start.
+7. **Staging deploy.** It runs by itself; the align step makes the four job tokens follow their functions. After it, the owner signs in, makes and confirms one request on the Stage app; a staging schedule is run on demand only if the owner agrees. If it fails: staging only. The production job does not start.
 8. **You approve production**, after reading the staging result and not within an hour of a scheduled run. If it fails: see "When a deploy fails twice" and "The deploy step passed but the check failed".
 9. **Make `app` a required check**, once it has passed on a hosted runner (see "Making the app check required"). You change one line and run `--apply`. If you skip it: `app` is not required, and nothing else changes.
 10. **Apple setup and the app-release secrets** (`ios/RELEASE.md`, "One-time setup"). You do it. If it fails: nothing is live. No tag exists yet.
@@ -129,7 +129,7 @@ Do this for each project (staging, then production) before the merge in the roll
 
 ## Deploy by hand (fallback)
 
-Use only if GitHub Actions is unavailable, or for an emergency rollback (below). Always pass `--project`.
+Use only if GitHub Actions is unavailable. For an emergency rollback do not use this section: use the script in "Emergency rollback" below. Always pass `--project`.
 
 Always deploy by hand from a clean checkout of a commit that is on `main`, never from a working tree with edits:
 
@@ -186,15 +186,24 @@ When production is broken now and the pipeline is too slow. The danger after a h
 3. **Run the script from `origin/main`'s copy**, from your own checkout (it builds its own copy of the commit in a temporary directory, so your working changes cannot reach production):
 
 ```sh
-RB="$(mktemp -d)/rollback.sh"; git fetch origin main && git show origin/main:server/scripts/rollback.sh > "$RB"
-bash "$RB" <last-good-commit> --project mcduck-bank-2027
+RB="$(mktemp -d)/rollback.sh" && git fetch origin main && git show origin/main:server/scripts/rollback.sh > "$RB" && [ -s "$RB" ] \
+  && bash "$RB" <last-good-commit> --project mcduck-bank-2027; rm -rf "$(dirname "$RB")"
 ```
 
+   The `&&` chain means an empty or missing script is never run, and the last command removes the temporary copy of the script. **If the last line printed is not `ROLLBACK OK: ...`, the rollback did not finish** (a failed fetch or `git show` prints no `ROLLBACK` line at all: that too is "did not finish", nothing was changed). Do not treat the quiet end of a long output as success.
+
    It takes the production env file `server/functions/.env.mcduck-bank-2027` from your checkout without printing it, refuses anything but a full 40-character commit that is on `origin/main`, runs the pre-deploy check, shows the commit, its subject and the project and waits for you to type the project id, then deploys indexes, functions and rules in that order, aligns the scheduled jobs, and verifies. `mcduck-bank-2027-stage` works the same (its schedules are verified paused). Whatever happens it removes its copy, the copied env file and its temporary directory, and its last line is either `ROLLBACK OK: <project> runs <commit>` or `ROLLBACK FAILED at <step>: <what is live now, first action>` with a non-zero exit. Nothing after a failed step runs, and a failed deploy or align never ends in OK.
+
+   **If the Firebase tool asks a question** (checked against firebase-tools 15.40.0's source; the script runs it interactively on purpose):
+   - *"Would you like to delete these indexes? Selecting no will continue the rest of the deployment."* (indexes in the project that the old commit's index file does not list, such as ones the bad change added). Answer **no**: the extra indexes are kept (harmless), the indexes step carries on and succeeds. Yes deletes them, which is not needed for a rollback.
+   - *"Would you like to proceed with deletion? Selecting no will continue the rest of the deployments."* (functions in the project that the commit does not export). The precheck refuses before this can happen, so you should not see it. If you do, no keeps them and carries on, and the verify step will report them as a warning.
+   - *"Would you like to proceed with deployment?"* (functions that newly retry on failure, or raise the minimum-instances bill) and *"... opt out of declarative security ... Continue?"* (and the matching "enable" and "modify roles" questions). **No ends the deploy** with "Deployment canceled", the functions step fails, and the last line is `ROLLBACK FAILED at deploy-functions`. Answering no is then the safe stop; run the script again and answer yes only if you accept that change.
+   - *"How many days do you want to keep container images before they're deleted?"* (no cleanup policy yet): enter a number. The functions are already deployed at that point; if this step then fails, the last line says `deploy-functions` even though the code is live, and running again is safe.
 
    The check scripts run from `origin/main`'s copies, because an older commit's scripts may not have `--precheck-removed` or may not exist; `--index` points them at the target commit's own `index.js`.
 
    **What a failed step means** (the last line says the same; every step can be repeated, so **run the script again** after fixing the cause):
+   - *checkout*: you ran it outside your checkout; nothing was changed. `cd` into the repository and run it again.
    - *fetch, commit, copy, env-file, script-copies, dependencies, precheck, confirmation*: nothing was deployed. If the precheck printed `firebase functions:delete` commands, a function added by the bad change is live: run the printed command with `--project mcduck-bank-2027`, then run the script again. If it says it cannot tell which codebase the functions belong to, see "The precheck cannot tell the codebase".
    - *deploy-indexes*: nothing of the rollback is live yet (an index may have started to build).
    - *deploy-functions*: the indexes are the commit's, the functions may be part-updated, the rules are unchanged. See `gcloud functions list --v2 --project mcduck-bank-2027`. If the message says an account does not exist, see "Functions run as `functions-runtime`".
