@@ -75,7 +75,6 @@ struct BankSummaryView: View {
                     .foregroundStyle(Theme.gold)
                     .lineLimit(1)
                     .minimumScaleFactor(0.3)
-                    .accessibilityLabel("Held for customers, \(DisplayText.spoken(held.total))")
                 Text(held.customers == 1 ? "1 customer" : "\(held.customers) customers")
                     .textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant)
             }

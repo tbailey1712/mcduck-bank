@@ -278,7 +278,12 @@ struct SignedInView: View {
         // A refreshed identity (a changed name or email) must reach Profile and Settings while they are open.
         .onChange(of: identity) { _, new in profile.updateIdentity(new) }
         // Back from the system's Settings: the notifications row reads the permission again.
-        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await profile.refreshNotifications() } } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                summary?.sceneBecameActive()   // "This month" moves on at the Chicago month boundary
+                Task { await profile.refreshNotifications() }
+            }
+        }
         // A tapped notification: the same tab selection, sheets and customer path the rest of the app uses.
         // While a sending sheet is open the tap is held; it is followed once, after the sheet is closed.
         .task(id: RouteKey(route: push.pendingRoute, sheetOpen: !gate.mayFollowRoute)) { await followPendingRoute() }

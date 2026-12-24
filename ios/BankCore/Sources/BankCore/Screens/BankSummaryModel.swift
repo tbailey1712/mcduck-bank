@@ -71,6 +71,7 @@ public final class BankSummaryModel {
     @ObservationIgnored private var ratesState: Loadable<[RateChange]> = .loading
     @ObservationIgnored private var rawRecent: Loadable<[LedgerRow]> = .loading
     @ObservationIgnored private var houseUid: String?
+    @ObservationIgnored private var lastPassMonth: DateComponents?   // the Chicago year and month the latest pass used for "this month"
     @ObservationIgnored private var loadedNewest: String??     // nil = no load yet; .some(nil) = loaded with no rows seen
 
     public init(identity: Identity, reads: BankReading, now: @escaping () -> Date = { Date() },
@@ -90,6 +91,7 @@ public final class BankSummaryModel {
         generation += 1
         let gen = generation
         loadedNewest = nil
+        lastPassMonth = nil
         listeners = [
             reads.accounts { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "accounts"); self.accountsState = value; self.rebuild() }
@@ -136,6 +138,21 @@ public final class BankSummaryModel {
         setTotals(.loading)
         rebuild()
         start()
+    }
+
+    /// The app became active. "This month" moves on at the Chicago month boundary without any new row, so when the month
+    /// is no longer the one the latest pass used, the ledger is totalled again. Listeners are not restarted; nothing
+    /// happens while stopped, before the house is known, or in the same month.
+    public func sceneBecameActive() {
+        guard started, let house = houseUid, case .loaded = rawRecent else { return }
+        if let last = lastPassMonth, last == currentMonth(now()) { return }
+        loadHistory(generation, house: house)
+    }
+
+    private func currentMonth(_ date: Date) -> DateComponents {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.dateComponents([.year, .month], from: date)
     }
 
     /// The entry screen's content for a row of the recent list.
@@ -208,6 +225,8 @@ public final class BankSummaryModel {
         case (.failed(let e), _, _): recent = .failed(e)
         case (_, nil, .failed(let e)): recent = .failed(e)
         case (.loaded(let rows), let house?, _):
+            // Names come from the accounts: wait for them once, unless they cannot be read (then the rows show without names).
+            if case .loading = accountsState { recent = .loading; return }
             var names: [String: String] = [:]
             if case .loaded(let all) = accountsState {
                 for a in all {
@@ -224,7 +243,7 @@ public final class BankSummaryModel {
     private struct Tally { var totals = Totals(); var hasFees = false }
 
     private func add(_ row: LedgerRow, to result: inout Tally, inMonth: Bool) {
-        guard row.reversedBy == nil else { return }          // a reversed entry no longer counts
+        guard row.reversedBy == nil, row.reverses == nil else { return }   // a reversed entry no longer counts, nor does a reversal row, whatever its type
         func apply(_ column: inout Column) {
             switch (row.type, row.direction) {                // reversal rows have type .reversal and never count
             case (.deposit?, .credit): column.deposits = Cents(value: column.deposits.value + row.amount.value)
@@ -253,6 +272,7 @@ public final class BankSummaryModel {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let thisMonth = calendar.dateComponents([.year, .month], from: current)
+        lastPassMonth = thisMonth
         historyTask = Task { [weak self] in
             var result = Tally()
             var skipped = 0

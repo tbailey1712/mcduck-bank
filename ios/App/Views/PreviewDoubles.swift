@@ -120,7 +120,7 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
         }
         return mode == .empty ? [] : [
             entry("b6", "member-2", .interest, 143, .credit, "Interest"),
-            entry("b5", "manager-1", .withdrawal, 1_000, .credit, "Withdrawal"),
+            entry("b5", "manager-1", .deposit, 1_000, .credit, "Withdrawal"),
             entry("b4", "member-1", .withdrawal, 1_000, .debit, "Withdrawal"),
             entry("b3", "member-2", .deposit, 2_500, .credit, "Deposit"),
             entry("b2", "member-1", .interest, 146, .credit, "Interest"),

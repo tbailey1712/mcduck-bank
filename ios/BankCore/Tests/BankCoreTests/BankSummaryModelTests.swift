@@ -6,7 +6,7 @@ final class BankSummaryModelTests: XCTestCase {
     private let pat = Identity(uid: "manager-1", bankId: "bank-1", role: .manager, displayName: "Pat", email: "pat@example.com")
     private let robin = Identity(uid: "member-1", bankId: "bank-1", role: .member, displayName: "Robin", email: "robin@example.com")
     private let house = "manager-1"
-    /// 2026-12-15 12:00 in Chicago.
+    /// 2026-12-15 14:00 in Chicago (20:00 UTC).
     private let midDecember = Date(timeIntervalSince1970: 1_797_364_800)
 
     private func iso(_ s: String) -> Date { ISO8601DateFormatter().date(from: s)! }
@@ -32,10 +32,11 @@ final class BankSummaryModelTests: XCTestCase {
                    premiumPercent: -2, createdAt: midDecember)
     }
 
+    private var clock: Date!
     private func make(_ identity: Identity? = nil, now: Date? = nil, pageSize: Int = 100) -> (BankSummaryModel, FakeBankReading) {
         let reads = FakeBankReading()
-        let n = now ?? midDecember
-        let m = BankSummaryModel(identity: identity ?? pat, reads: reads, now: { n }, pageSize: pageSize)
+        clock = now ?? midDecember
+        let m = BankSummaryModel(identity: identity ?? pat, reads: reads, now: { [unowned self] in self.clock }, pageSize: pageSize)
         return (m, reads)
     }
     /// Starts, delivers the house uid and a first recent snapshot (what a load waits for), and waits for the ledger.
@@ -64,7 +65,7 @@ final class BankSummaryModelTests: XCTestCase {
         let (m, reads) = make()
         reads.allRowsPageResult = .success((rows: [
             row("w1", .withdrawal, 1_000, .debit, uid: "member-1"),
-            row("w1h", .withdrawal, 1_000, .credit, uid: "manager-1"),   // the house's mirror deposit
+            row("w1h", .deposit, 1_000, .credit, uid: "manager-1"),      // the house's mirror leg, as the server posts it: a deposit
             row("i1", .interest, 500, .credit, uid: "manager-1"),        // interest paid to the house
             row("i2", .interest, 143, .credit, uid: "member-2"),
         ], next: nil))
@@ -190,7 +191,7 @@ final class BankSummaryModelTests: XCTestCase {
         reads.settingsListeners.push(.loaded(settings()))
         reads.accountsListeners.push(.loaded([account("member-1", "Robin", 100), account("member-2", " Sam ", 100)]))
         reads.recentAllRowsListeners.push(.loaded([
-            row("h1", .withdrawal, 1_000, .credit, uid: "manager-1"),     // the newest, but the house's
+            row("h1", .deposit, 1_000, .credit, uid: "manager-1"),        // the newest, but the house's
             row("r1", .withdrawal, 1_000, .debit, uid: "member-1"),
             row("r2", .interest, 143, .credit, uid: "member-2"),
             row("r3", .deposit, 1, .credit, uid: "member-1"),
@@ -303,6 +304,101 @@ final class BankSummaryModelTests: XCTestCase {
         reads.recentAllRowsListeners.push(.loaded([row("a", .deposit, 100, .credit)]))
         await m.waitForHistory()
         XCTAssertEqual(loadedTotals(m)?.allTime.deposits, Cents(value: 100))
+    }
+
+    // MARK: fix round 1
+
+    func test_monthBoundary_sceneActiveRetotals_onlyWhenTheMonthChanged() async {
+        let (m, reads) = make(now: iso("2027-01-01T05:30:00Z"))   // Dec 31, 11:30 pm in Chicago
+        reads.allRowsPageResult = .success((rows: [row("a", .deposit, 100, .credit, at: iso("2026-12-31T20:00:00Z"))], next: nil))
+        await settle(m, reads, recent: [row("a", .deposit, 100, .credit)])
+        XCTAssertEqual(loadedTotals(m)?.month.deposits, Cents(value: 100))
+        XCTAssertEqual(reads.allRowsPageCalls.count, 1)
+        m.sceneBecameActive()
+        await m.waitForHistory()
+        XCTAssertEqual(reads.allRowsPageCalls.count, 1, "same month: nothing to do")
+        clock = iso("2027-01-02T18:00:00Z")
+        m.sceneBecameActive()
+        await m.waitForHistory()
+        XCTAssertEqual(reads.allRowsPageCalls.count, 2)
+        XCTAssertEqual(loadedTotals(m)?.month.deposits, Cents(value: 0), "December's row is no longer this month")
+        XCTAssertEqual(loadedTotals(m)?.allTime.deposits, Cents(value: 100))
+        m.sceneBecameActive()
+        await m.waitForHistory()
+        XCTAssertEqual(reads.allRowsPageCalls.count, 2, "the new month is the one the last pass used")
+    }
+
+    func test_sceneActive_isANoOpWhileStoppedOrBeforeTheHouseIsKnown() async {
+        let (m, reads) = make()
+        m.sceneBecameActive()
+        XCTAssertEqual(reads.allRowsPageCalls.count, 0)
+        await settle(m, reads)
+        m.stop()
+        clock = iso("2027-03-02T18:00:00Z")
+        m.sceneBecameActive()
+        await m.waitForHistory()
+        XCTAssertEqual(reads.allRowsPageCalls.count, 1)
+    }
+
+    func test_overlappingPasses_theOlderResultIsNeverPublished() async {
+        let (m, reads) = make()
+        reads.enqueueAllRowsPage(.success((rows: [row("old", .deposit, 100, .credit)], next: nil)))
+        reads.enqueueAllRowsPage(.success((rows: [row("new", .deposit, 700, .credit)], next: nil)))
+        let gate = reads.holdNextAllRowsPage()
+        m.start()
+        reads.settingsListeners.push(.loaded(settings()))
+        reads.recentAllRowsListeners.push(.loaded([row("x", .deposit, 100, .credit)]))
+        await gate.waitUntilEntered()
+        reads.recentAllRowsListeners.push(.loaded([row("y", .deposit, 700, .credit)]))   // a newer row: second pass
+        await m.waitForHistory()
+        XCTAssertEqual(loadedTotals(m)?.allTime.deposits, Cents(value: 700))
+        gate.release()
+        for _ in 0..<100 { await Task.yield() }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(loadedTotals(m)?.allTime.deposits, Cents(value: 700), "pass 1 finished late and published nothing")
+    }
+
+    func test_rowThatReverses_isLeftOutWhateverItsType() async {
+        let (m, reads) = make()
+        reads.allRowsPageResult = .success((rows: [
+            row("d", .deposit, 100, .credit),
+            row("odd-credit", .deposit, 9_000, .credit, reverses: "w9"),
+            row("odd-debit", .withdrawal, 8_000, .debit, reverses: "d9"),
+        ], next: nil))
+        await settle(m, reads)
+        XCTAssertEqual(loadedTotals(m)?.allTime.deposits, Cents(value: 100))
+        XCTAssertEqual(loadedTotals(m)?.allTime.withdrawals, Cents(value: 0))
+    }
+
+    func test_recent_waitsForAccounts_unlessTheyFail() {
+        let (m, reads) = make()
+        m.start()
+        reads.settingsListeners.push(.loaded(settings()))
+        reads.recentAllRowsListeners.push(.loaded([row("r1", .deposit, 1, .credit)]))
+        XCTAssertEqual(m.recent.isLoadingState, true, "no 'Unknown account' while the accounts are still loading")
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", 1)]))
+        guard case .loaded(let items) = m.recent else { return XCTFail("\(m.recent)") }
+        XCTAssertEqual(items.map(\.name), ["Robin"])
+        reads.accountsListeners.push(.failed(.offline))
+        guard case .loaded(let again) = m.recent else { return XCTFail("\(m.recent)") }
+        XCTAssertEqual(again.map(\.name), [BankSummaryModel.unknownName])
+    }
+
+    func test_unknownType_isNotCounted_andPriorYearSameMonthIsNotThisMonth() async {
+        let (m, reads) = make()   // December 2026
+        let odd = LedgerRow(id: "odd", userId: "member-1", amount: Cents(value: 5_000), direction: .credit, type: nil, rawType: "mystery",
+                            description: "odd", timestamp: midDecember, businessDate: "2026-12-15", transferId: "t-odd", balanceAfter: nil,
+                            requestId: nil, reverses: nil, reversedBy: nil)
+        reads.allRowsPageResult = .success((rows: [
+            odd,
+            row("last-year", .deposit, 300, .credit, at: iso("2025-12-15T20:00:00Z")),
+            row("now", .deposit, 40, .credit),
+        ], next: nil))
+        await settle(m, reads)
+        guard let t = loadedTotals(m) else { return }
+        XCTAssertEqual(t.allTime, { var c = BankSummaryModel.Column(); c.deposits = Cents(value: 340); return c }())
+        XCTAssertEqual(t.month.deposits, Cents(value: 40))
+        XCTAssertFalse(m.showsFees)
     }
 }
 
