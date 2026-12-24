@@ -1,0 +1,306 @@
+import Foundation
+import Observation
+
+/// The manager's Home: a summary of the whole bank, for customers only. The house account (the bank's own money) is left
+/// out of every figure, so nothing is totalled until the settings have said which account that is.
+/// - held: the balances of the customers' accounts, and how many customers there are;
+/// - totals: deposits, withdrawals, interest (and fees when there are any) for this month and all time, computed on the
+///   device from every page of the ledger; a failed page or an unreadable row makes it `.failed`, never a partial sum;
+/// - waiting: pending requests (count and amount) and pending rate proposals;
+/// - recent: the five newest customer rows of the bank.
+/// Manager only: `start()` does nothing for a member.
+@MainActor
+@Observable
+public final class BankSummaryModel {
+    public struct Column: Equatable, Sendable {
+        public var deposits = Cents(value: 0)
+        public var withdrawals = Cents(value: 0)
+        public var interest = Cents(value: 0)
+        public var fees = Cents(value: 0)
+        public init() {}
+    }
+
+    public struct Totals: Equatable, Sendable {
+        public var month = Column()
+        public var allTime = Column()
+        public init() {}
+    }
+
+    public struct RecentItem: Equatable, Sendable {
+        public let row: LedgerRow
+        public let name: String
+    }
+
+    public static let recentLimit = 5
+    public static let defaultPageSize = 100
+    /// A person's name when their account is not loaded (the same words Settings uses).
+    public static let unknownName = SettingsModel.unknownAccountName
+
+    public private(set) var held: Loadable<(total: Cents, customers: Int)> = .loading
+    public private(set) var totals: Loadable<Totals> = .loading
+    public private(set) var waiting: Loadable<(requests: Int, requestsTotal: Cents, rateProposals: Int)> = .loading
+    public private(set) var recent: Loadable<[RecentItem]> = .loading
+    /// True when any counted entry in the ledger is a fee.
+    public private(set) var showsFees = false
+    private var bank: Loadable<Bank> = .loading
+
+    /// "2.00% a year" (the sidebar's words), or nil until the bank has loaded.
+    public var rateText: String? {
+        if case .loaded(let b) = bank { return Money.formatPercent(b.ratePercent) + " a year" }
+        return nil
+    }
+    /// "Rate 2.00%" for the summary's header, or nil until the bank has loaded.
+    public var headerRateText: String? {
+        if case .loaded(let b) = bank { return "Rate " + Money.formatPercent(b.ratePercent) }
+        return nil
+    }
+
+    public let identity: Identity
+    @ObservationIgnored private let reads: BankReading
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let timeZone: TimeZone
+    @ObservationIgnored private let pageSize: Int
+    @ObservationIgnored private let failures: FailureReporter
+    @ObservationIgnored private var listeners: [Listening] = []
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var historyTask: Task<Void, Never>?
+    @ObservationIgnored private var accountsState: Loadable<[Account]> = .loading
+    @ObservationIgnored private var settingsState: Loadable<BankSettings> = .loading
+    @ObservationIgnored private var requestsState: Loadable<[WithdrawalRequest]> = .loading
+    @ObservationIgnored private var ratesState: Loadable<[RateChange]> = .loading
+    @ObservationIgnored private var rawRecent: Loadable<[LedgerRow]> = .loading
+    @ObservationIgnored private var houseUid: String?
+    @ObservationIgnored private var lastPassMonth: DateComponents?   // the Chicago year and month the latest pass used for "this month"
+    @ObservationIgnored private var loadedNewest: String??     // nil = no load yet; .some(nil) = loaded with no rows seen
+
+    public init(identity: Identity, reads: BankReading, now: @escaping () -> Date = { Date() },
+                timeZone: TimeZone = TimeZone(identifier: "America/Chicago")!, pageSize: Int = BankSummaryModel.defaultPageSize,
+                reporter: ErrorReporting = NoOpReporter()) {
+        self.identity = identity
+        self.reads = reads
+        self.now = now
+        self.timeZone = timeZone
+        self.pageSize = max(pageSize, 1)
+        self.failures = FailureReporter(screen: "bank-summary", reporter: reporter)
+    }
+
+    public func start() {
+        guard identity.role == .manager, !started else { return }
+        started = true
+        generation += 1
+        let gen = generation
+        loadedNewest = nil
+        lastPassMonth = nil
+        listeners = [
+            reads.accounts { [weak self] value in
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "accounts"); self.accountsState = value; self.rebuild() }
+            },
+            reads.settings { [weak self] value in
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.settingsChanged(value, gen) }
+            },
+            reads.bank { [weak self] value in
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "bank"); self.bank = value }
+            },
+            reads.pendingRequests { [weak self] value in
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.requestsState = value; self.rebuild() }
+            },
+            reads.pendingRateChanges { [weak self] value in
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "rates"); self.ratesState = value; self.rebuild() }
+            },
+            reads.recentAllRows(limit: Self.recentLimit) { [weak self] value in
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.recentChanged(value, gen) }
+            },
+        ]
+        // The ledger is read only after a recent snapshot and the house uid are both known (see `triggerHistory`).
+    }
+
+    public func stop() {
+        guard started else { return }
+        started = false
+        generation += 1
+        listeners.forEach { $0.stop() }
+        listeners = []
+        historyTask?.cancel()
+    }
+
+    /// Starts everything again from the loading state (after an error).
+    public func retry() {
+        stop()
+        accountsState = .loading
+        settingsState = .loading
+        requestsState = .loading
+        ratesState = .loading
+        rawRecent = .loading
+        houseUid = nil
+        bank = .loading
+        showsFees = false
+        setTotals(.loading)
+        rebuild()
+        start()
+    }
+
+    /// The app became active. "This month" moves on at the Chicago month boundary without any new row, so when the month
+    /// is no longer the one the latest pass used, the ledger is totalled again. Listeners are not restarted; nothing
+    /// happens while stopped, before the house is known, or in the same month.
+    public func sceneBecameActive() {
+        guard started, let house = houseUid, case .loaded = rawRecent else { return }
+        if let last = lastPassMonth, last == currentMonth(now()) { return }
+        loadHistory(generation, house: house)
+    }
+
+    private func currentMonth(_ date: Date) -> DateComponents {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.dateComponents([.year, .month], from: date)
+    }
+
+    /// The entry screen's content for a row of the recent list.
+    public func detail(for row: LedgerRow) -> EntryDetail {
+        var rows: [LedgerRow] = []
+        if case .loaded(let all) = rawRecent { rows = all }
+        return TransactionsModel.entryDetail(for: row, among: rows)
+    }
+
+    /// Lets a test wait for the ledger load that is running.
+    func waitForHistory() async {
+        while let t = historyTask {
+            await t.value
+            if historyTask == t { break }
+        }
+    }
+
+    // MARK: - Private
+
+    private func live(_ gen: Int) -> Bool { gen == generation && started }
+
+    private func setTotals(_ value: Loadable<Totals>) { totals = value }
+
+    private func settingsChanged(_ value: Loadable<BankSettings>, _ gen: Int) {
+        failures.failed(value, action: "settings")
+        settingsState = value
+        if case .loaded(let s) = value { houseUid = s.houseAccountUid }
+        if houseUid == nil, case .failed(let e) = value { historyTask?.cancel(); setTotals(.failed(e)) }
+        rebuild()
+        triggerHistory(gen)
+    }
+
+    private func recentChanged(_ value: Loadable<[LedgerRow]>, _ gen: Int) {
+        failures.failed(value, action: "recent")
+        rawRecent = value
+        rebuild()
+        if case .failed(let e) = value, loadedNewest == nil { historyTask?.cancel(); setTotals(.failed(e)); return }
+        triggerHistory(gen)
+    }
+
+    /// Reads the ledger once the house is known and a first recent snapshot is in, then again whenever the newest row
+    /// changes (an entry or a reversal was added): a load always starts after the snapshot whose newest row it must include.
+    private func triggerHistory(_ gen: Int) {
+        guard let house = houseUid, case .loaded(let rows) = rawRecent else { return }
+        let newest = rows.first?.id
+        if let seen = loadedNewest, seen == newest { return }
+        loadedNewest = .some(newest)
+        loadHistory(gen, house: house)
+    }
+
+    private func rebuild() {
+        // held
+        switch (accountsState, houseUid, settingsState) {
+        case (.failed(let e), _, _): held = .failed(e)
+        case (.loaded(let all), let house?, _):
+            let customers = all.filter { $0.id != house }
+            held = .loaded((total: Cents(value: customers.reduce(0) { $0 + $1.balance.value }), customers: customers.count))
+        case (_, nil, .failed(let e)): held = .failed(e)
+        default: held = .loading
+        }
+        // waiting
+        switch (requestsState, ratesState) {
+        case (.failed(let e), _), (_, .failed(let e)): waiting = .failed(e)
+        case (.loaded(let r), .loaded(let c)):
+            waiting = .loaded((requests: r.count, requestsTotal: Cents(value: r.reduce(0) { $0 + $1.amount.value }), rateProposals: c.count))
+        default: waiting = .loading
+        }
+        // recent
+        switch (rawRecent, houseUid, settingsState) {
+        case (.failed(let e), _, _): recent = .failed(e)
+        case (_, nil, .failed(let e)): recent = .failed(e)
+        case (.loaded(let rows), let house?, _):
+            // Names come from the accounts: wait for them once, unless they cannot be read (then the rows show without names).
+            if case .loading = accountsState { recent = .loading; return }
+            var names: [String: String] = [:]
+            if case .loaded(let all) = accountsState {
+                for a in all {
+                    let n = a.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    names[a.id] = n.isEmpty ? a.email : n
+                }
+            }
+            recent = .loaded(rows.filter { $0.userId != house }.prefix(Self.recentLimit)
+                .map { RecentItem(row: $0, name: names[$0.userId] ?? Self.unknownName) })
+        default: recent = .loading
+        }
+    }
+
+    private struct Tally { var totals = Totals(); var hasFees = false }
+
+    private func add(_ row: LedgerRow, to result: inout Tally, inMonth: Bool) {
+        guard row.reversedBy == nil, row.reverses == nil else { return }   // a reversed entry no longer counts, nor does a reversal row, whatever its type
+        func apply(_ column: inout Column) {
+            switch (row.type, row.direction) {                // reversal rows have type .reversal and never count
+            case (.deposit?, .credit): column.deposits = Cents(value: column.deposits.value + row.amount.value)
+            case (.withdrawal?, .debit): column.withdrawals = Cents(value: column.withdrawals.value + row.amount.value)
+            case (.interest?, .credit): column.interest = Cents(value: column.interest.value + row.amount.value)
+            case (.serviceCharge?, .debit), (.bankfee?, .debit):
+                column.fees = Cents(value: column.fees.value + row.amount.value)
+            default: break
+            }
+        }
+        switch (row.type, row.direction) {
+        case (.serviceCharge?, .debit), (.bankfee?, .debit): result.hasFees = true
+        default: break
+        }
+        apply(&result.totals.allTime)
+        if inMonth { apply(&result.totals.month) }
+    }
+
+    /// Reads every page of the ledger. Nothing is published until the last page has arrived.
+    private func loadHistory(_ gen: Int, house: String) {
+        historyTask?.cancel()
+        let reads = self.reads
+        let limit = pageSize
+        let zone = timeZone
+        let current = now()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let thisMonth = calendar.dateComponents([.year, .month], from: current)
+        lastPassMonth = thisMonth
+        historyTask = Task { [weak self] in
+            var result = Tally()
+            var skipped = 0
+            var outcome: Loadable<Totals>
+            do {
+                var cursor: LedgerCursor?
+                repeat {
+                    let page = try await reads.allRowsPage(after: cursor, limit: limit)
+                    try Task.checkCancellation()
+                    for row in page.rows where row.userId != house {
+                        let inMonth = calendar.dateComponents([.year, .month], from: row.timestamp) == thisMonth
+                        self?.add(row, to: &result, inMonth: inMonth)
+                    }
+                    skipped += page.skipped
+                    self?.failures.skipped(count: page.skipped, details: page.skippedFailures, action: "history", fallbackCollection: "transactions")
+                    cursor = page.next
+                } while cursor != nil
+                outcome = skipped == 0 ? .loaded(result.totals)
+                    : .failed(.retryable(code: "incomplete-history", message: "Some history could not be read."))
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.failures.failed(error, action: "history")
+                outcome = .failed((error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again."))
+            }
+            guard !Task.isCancelled, let self, self.live(gen) else { return }
+            self.showsFees = result.hasFees && skipped == 0
+            self.setTotals(outcome)
+        }
+    }
+}

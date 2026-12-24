@@ -30,7 +30,7 @@ public enum Decode {
         guard held.value >= 0 else { throw DecodeError(path: r.path, field: "held_cents") }
         return Account(id: id, displayName: r.optString("displayName") ?? "", email: r.optString("email") ?? "",
                        balance: try r.cents("balance_cents"), held: held,
-                       photoURL: httpsURL(r.optString("photoURL")))
+                       photoURL: httpsURL(r.optString("photoURL")), lastLoginAt: r.optDate("last_login_at"))
     }
 
     /// A profile picture address: only a well-formed https URL with a host; anything else is no picture.
@@ -57,16 +57,27 @@ public enum Decode {
             legacyComment: r.optString("legacy_comment"))
     }
 
+    /// `updated_at` is optional here: a pending request must never vanish from the waiting list for lacking it.
     public static func request(id: String, _ d: [String: Any]) throws -> WithdrawalRequest {
         let r = Reader(path: "withdrawal_tasks/\(id)", d)
         guard let status = RequestStatus(rawValue: try r.string("status")) else {
             throw DecodeError(path: r.path, field: "status")
         }
+        let createdAt = try r.date("created_at")
         return WithdrawalRequest(
             id: id, userId: try r.string("user_id"), amount: try r.positiveCents("amount_cents"),
-            description: r.optString("description") ?? "", status: status, createdAt: try r.date("created_at"),
+            description: r.optString("description") ?? "", status: status, createdAt: createdAt,
             reason: r.optString("reason"), transferId: r.optString("transfer_id"),
-            reversedByTransferId: r.optString("reversed_by_transfer_id"))
+            reversedByTransferId: r.optString("reversed_by_transfer_id"),
+            decidedAt: r.optDate("decided_at"), updatedAt: r.optDate("updated_at") ?? createdAt,
+            decidedBy: r.optString("decided_by"))
+    }
+
+    /// A request of the completed list: like `request`, but `updated_at` (what the list is ordered by) is required.
+    public static func decidedRequest(id: String, _ d: [String: Any]) throws -> WithdrawalRequest {
+        let r = Reader(path: "withdrawal_tasks/\(id)", d)
+        _ = try r.date("updated_at")
+        return try request(id: id, d)
     }
 
     public static func rateChange(id: String, _ d: [String: Any]) throws -> RateChange {
@@ -143,6 +154,7 @@ public enum Decode {
         var out = AuditDetails()
         out.text = r.optString("description")
         out.reason = r.optString("reason")
+        out.email = r.optString("email")
         if d.keys.contains("superseded_by") { out.hasSuccessor = (d["superseded_by"] as? String).map { !$0.isEmpty } ?? false }
         if let c = try? r.cents("amount_cents"), c.value >= 1 { out.amount = c }
         out.rate = (try? r.optPercent("proposed_rate_percent")) ?? (try? r.optPercent("to_rate_percent")) ?? nil

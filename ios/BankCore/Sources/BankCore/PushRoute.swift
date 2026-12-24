@@ -22,7 +22,7 @@ public enum PushRoute: Equatable, Sendable {
         case "withdrawal_request":
             guard manager else { return .none }
             return value("request_id").map { .request(id: $0) } ?? .requests
-        case "withdrawal_approved", "withdrawal_rejected":
+        case "withdrawal_approved", "withdrawal_rejected", "request_reopened", "request_cancelled":
             return value("request_id").map { .request(id: $0) } ?? .requests
         case "transaction_posted", "transaction_reversed":
             return value("transfer_id").map { .entry(transferId: $0) } ?? .none
@@ -50,6 +50,10 @@ public enum PushDestination: Equatable {
     /// The entry could not be read: open `fallback` and say why. Never "not found".
     case entryUnavailable(fallback: AppSection, error: BankError)
 
+    /// Where an entry of the signed-in person's own account is shown: a member's Transactions tab; a manager has none, and
+    /// their own (house) account's entries are under Customers.
+    public static func entrySection(for role: Role) -> AppSection { role == .manager ? .customers : .transactions }
+
     /// `nil` for `.none`. A request, rate change or customer that no longer exists is not an error: the containing list shows.
     public static func resolve(_ route: PushRoute, identity: Identity, reads: BankReading) async -> PushDestination? {
         let manager = identity.role == .manager
@@ -65,7 +69,7 @@ public enum PushDestination: Equatable {
         case .customer(let uid):
             return manager ? .customer(uid: uid) : nil
         case .entry(let transferId):
-            let list: AppSection = manager ? .home : .transactions
+            let list = entrySection(for: identity.role)
             do {
                 let rows = try await reads.rows(uid: identity.uid, transferId: transferId)
                 if let first = rows.first { return .entry(first) }

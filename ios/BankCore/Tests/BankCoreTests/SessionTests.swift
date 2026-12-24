@@ -15,7 +15,7 @@ final class SessionTests: XCTestCase {
         auth.refreshHook = { callsSeenAtRefresh = calls.calls }
         await s.signIn()
         XCTAssertEqual(auth.events, ["signIn", "refresh"])
-        XCTAssertEqual(callsSeenAtRefresh, [.createAccount])
+        XCTAssertEqual(callsSeenAtRefresh, [.createAccount(signIn: true)])
         guard case .signedIn(let id) = s.state else { return XCTFail("\(s.state)") }
         XCTAssertEqual(id, Identity(uid: "member-1", bankId: "bank-1", role: .member, displayName: "Robin", email: "robin@example.com"))
     }
@@ -63,7 +63,7 @@ final class SessionTests: XCTestCase {
     func test_start_withExistingUser_repairsAndSignsIn() async {
         let (s, auth, calls) = make(uid: "member-1")
         await s.start()
-        XCTAssertEqual(calls.calls, [.createAccount])
+        XCTAssertEqual(calls.calls, [.createAccount(signIn: false)], "relaunch with a saved session is not a fresh sign-in")
         XCTAssertEqual(auth.events, ["refresh"])
         guard case .signedIn = s.state else { return XCTFail("\(s.state)") }
     }
@@ -92,6 +92,86 @@ final class SessionTests: XCTestCase {
         auth.claims = .failure(BankError.offline)
         await s.refreshRole()
         XCTAssertEqual(s.state, before)
+    }
+
+    func test_refreshRole_recordsTheVisit_withoutTheSignInFlag() async {
+        let (s, _, calls) = make()
+        await s.signIn()
+        await s.refreshRole()
+        XCTAssertEqual(calls.calls, [.createAccount(signIn: true), .createAccount(signIn: false)])
+    }
+
+    private final class TestClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var t = Date(timeIntervalSince1970: 1_700_000_000)
+        var now: Date { lock.withLock { t } }
+        func advance(_ seconds: TimeInterval) { lock.withLock { t = t.addingTimeInterval(seconds) } }
+    }
+    private func makeClocked() -> (Session, FakeAuth, FakeBankCalling, TestClock) {
+        let auth = FakeAuth(uid: nil)
+        let calls = FakeBankCalling()
+        let clock = TestClock()
+        return (Session(auth: auth, calls: calls, now: { clock.now }), auth, calls, clock)
+    }
+    private func visits(_ calls: FakeBankCalling) -> Int { calls.calls.filter { $0 == .createAccount(signIn: false) }.count }
+
+    func test_twoForegroundsWithinTheHour_makeOneCheckIn() async {
+        let (s, _, calls, clock) = makeClocked()
+        await s.signIn()
+        await s.refreshRole()
+        clock.advance(59 * 60)
+        await s.refreshRole()
+        XCTAssertEqual(visits(calls), 1)
+    }
+
+    func test_aForegroundAfterAnHour_checksInAgain() async {
+        let (s, _, calls, clock) = makeClocked()
+        await s.signIn()
+        await s.refreshRole()
+        clock.advance(3_600)
+        await s.refreshRole()
+        XCTAssertEqual(visits(calls), 2)
+    }
+
+    func test_afterSignOutAndAnotherUsersSignIn_theNextForegroundChecksIn() async {
+        let (s, auth, calls, _) = makeClocked()
+        await s.signIn()
+        await s.refreshRole()
+        await s.signOut(before: {})
+        auth.signInUid = "member-2"
+        await s.signIn()
+        await s.refreshRole()
+        XCTAssertEqual(visits(calls), 2)
+    }
+
+    func test_aFreshSignIn_isNeverThrottled_andTheRoleStillRefreshesWhenThrottled() async {
+        let (s, auth, calls, _) = makeClocked()
+        await s.signIn()
+        await s.refreshRole()
+        await s.signOut(before: {})
+        await s.signIn()
+        XCTAssertEqual(calls.calls.filter { $0 == .createAccount(signIn: true) }.count, 2)
+        await s.refreshRole()
+        auth.claims = .success((bankId: "bank-1", role: "manager", displayName: "Robin", email: "robin@example.com"))
+        await s.refreshRole()      // throttled check-in, but the role is read every time
+        guard case .signedIn(let id) = s.state else { return XCTFail("\(s.state)") }
+        XCTAssertEqual(id.role, .manager)
+        XCTAssertEqual(visits(calls), 2, "one before the sign-out, one after the new sign-in; the last was throttled")
+    }
+
+    func test_refreshRole_createAccountFailure_keepsIdentity() async {
+        let (s, _, calls) = make()
+        await s.signIn()
+        let before = s.state
+        calls.enqueueError(.createAccount, BankError.registrationClosed)
+        await s.refreshRole()
+        XCTAssertEqual(s.state, before)
+    }
+
+    func test_refreshRole_whenSignedOut_makesNoCall() async {
+        let (s, _, calls) = make()
+        await s.refreshRole()
+        XCTAssertTrue(calls.calls.isEmpty)
     }
 
     func test_refreshRole_claimsLost_fails() async {
@@ -285,7 +365,7 @@ final class SessionTests: XCTestCase {
         await s.start()
         gate.release()
         await t.value
-        XCTAssertEqual(calls.calls.filter { $0 == .createAccount }.count, 1)
+        XCTAssertEqual(calls.calls.filter { $0 == .createAccount(signIn: false) }.count, 1)
     }
 
     // MARK: - Round 2

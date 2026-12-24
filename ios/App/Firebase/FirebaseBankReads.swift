@@ -202,6 +202,22 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         return watchQuery(q, onChange: onChange) { try Decode.request(id: $0, $1) }
     }
 
+    /// Approved, rejected and cancelled requests, most recently changed first. One-shot, from the server, a page at a time.
+    /// Index: status ASC, updated_at DESC. A document without `updated_at` is skipped (counted), never fatal.
+    func decidedRequestsPage(after: RequestCursor?, limit: Int) async throws -> RequestPage {
+        guard limit > 0 else { return RequestPage(requests: [], next: nil) }
+        let decided = [RequestStatus.approved, .rejected, .cancelled].map(\.rawValue)
+        var q = col("withdrawal_tasks").whereField("status", in: decided).order(by: "updated_at", descending: true)
+        if let after {
+            guard let doc = after.token as? DocumentSnapshot else { throw BankError.refused("This page could not be loaded.") }
+            q = q.start(afterDocument: doc)
+        }
+        // The cursor is the last document read, even one that was skipped, so paging never stalls on a bad request.
+        let page = try await fetch(q.limit(to: limit)) { try Decode.decidedRequest(id: $0, $1) }
+        return RequestPage(requests: page.items, next: page.rawCount == limit ? page.last.map { RequestCursor($0) } : nil,
+                           skipped: page.skipped, skippedFailures: page.skippedFailures)
+    }
+
     func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening {
         // index 5: status ASC, created_at DESC
         let q = col("rate_changes").whereField("status", isEqualTo: RateChangeStatus.pending.rawValue)
@@ -227,6 +243,26 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         }
         let page = try await fetch(q.limit(to: limit)) { try Decode.ledgerRow(id: $0, $1) }
         // The cursor is the last document read, even one that was skipped, so paging never stalls on a bad row.
+        let next = page.rawCount == limit ? page.last.map { LedgerCursor($0) } : nil
+        return LedgerPage(rows: page.items, next: next, skipped: page.skipped, skippedFailures: page.skippedFailures)
+    }
+
+    /// Every account's rows: one field, so the automatic single-field index serves it.
+    private func allLedger() -> Query { col("transactions").order(by: "timestamp", descending: true) }
+
+    /// Fetches `limit` times 4 so that a caller that drops the house account's rows still has `limit` left.
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
+        watchQuery(allLedger().limit(to: max(limit, 1) * 4), onChange: onChange) { try Decode.ledgerRow(id: $0, $1) }
+    }
+
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
+        guard limit > 0 else { return LedgerPage(rows: [], next: nil) }
+        var q = allLedger()
+        if let after {
+            guard let doc = after.token as? DocumentSnapshot else { throw BankError.refused("This page could not be loaded.") }
+            q = q.start(afterDocument: doc)
+        }
+        let page = try await fetch(q.limit(to: limit)) { try Decode.ledgerRow(id: $0, $1) }
         let next = page.rawCount == limit ? page.last.map { LedgerCursor($0) } : nil
         return LedgerPage(rows: page.items, next: next, skipped: page.skipped, skippedFailures: page.skippedFailures)
     }

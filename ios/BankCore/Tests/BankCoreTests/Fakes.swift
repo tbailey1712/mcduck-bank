@@ -116,6 +116,7 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     let pendingRequestsListeners = FakeChannel<[WithdrawalRequest]>()
     let pendingRateChangesListeners = FakeChannel<[RateChange]>()
     let recentRowsListeners = FakeChannel<[LedgerRow]>()
+    let recentAllRowsListeners = FakeChannel<[LedgerRow]>()
 
     private let lock = NSLock()
     private var _rowsPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = .success((rows: [], next: nil))
@@ -123,10 +124,18 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     private var _rowsPageGates: [Gate] = []
     private var _rowsPageSkipped = 0
     private var _rowsPageSkippedFailures: [DecodeFailure] = []
+    private var _allPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = .success((rows: [], next: nil))
+    private var _allPageQueue: [(result: Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, skipped: Int)] = []
+    private var _allPageGates: [Gate] = []
+    private var _allPageCalls: [(after: Int?, limit: Int)] = []
     private var _rowsResult: Result<[LedgerRow], Error> = .success([])
     private var _auditPageResult: Result<AuditPage, Error> = .success(AuditPage(entries: [], next: nil))
     private var _auditPageQueue: [Result<AuditPage, Error>] = []
     private var _auditPageGates: [Gate] = []
+    private var _decidedPageResult: Result<RequestPage, Error> = .success(RequestPage(requests: [], next: nil))
+    private var _decidedPageQueue: [Result<RequestPage, Error>] = []
+    private var _decidedPageGates: [Gate] = []
+    private var _decidedPageCalls: [(after: Int?, limit: Int)] = []
     private var _rowsPageCalls: [(uid: String, after: Int?, limit: Int)] = []
     private var _rowsCalls: [(uid: String, transferId: String)] = []
     private var _auditPageCalls: [(archive: Bool, after: Int?, limit: Int)] = []
@@ -153,6 +162,19 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         lock.withLock { _rowsPageGates.append(g) }
         return g
     }
+    /// Pages for `allRowsPage` (managers' whole-bank ledger): same shape as `rowsPageResult` / `enqueueRowsPage` / `holdNextRowsPage`.
+    var allRowsPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> {
+        get { lock.withLock { _allPageResult } } set { lock.withLock { _allPageResult = newValue } }
+    }
+    func enqueueAllRowsPage(_ result: Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, skipped: Int = 0) {
+        lock.withLock { _allPageQueue.append((result, skipped)) }
+    }
+    func holdNextAllRowsPage() -> Gate {
+        let g = Gate()
+        lock.withLock { _allPageGates.append(g) }
+        return g
+    }
+    var allRowsPageCalls: [(after: Int?, limit: Int)] { lock.withLock { _allPageCalls } }
     var rowsResult: Result<[LedgerRow], Error> {
         get { lock.withLock { _rowsResult } } set { lock.withLock { _rowsResult = newValue } }
     }
@@ -167,6 +189,18 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         lock.withLock { _auditPageGates.append(g) }
         return g
     }
+    /// Completed (decided) requests: same shape as the audit pages. `decidedPageResult` answers once the queue is empty.
+    var decidedPageResult: Result<RequestPage, Error> {
+        get { lock.withLock { _decidedPageResult } } set { lock.withLock { _decidedPageResult = newValue } }
+    }
+    func enqueueDecidedPage(_ result: Result<RequestPage, Error>) { lock.withLock { _decidedPageQueue.append(result) } }
+    func holdNextDecidedPage() -> Gate {
+        let g = Gate()
+        lock.withLock { _decidedPageGates.append(g) }
+        return g
+    }
+    var decidedPageCalls: [(after: Int?, limit: Int)] { lock.withLock { _decidedPageCalls } }
+    static func fakeRequestCursor(_ index: Int) -> RequestCursor { RequestCursor(index) }
     var rowsPageCalls: [(uid: String, after: Int?, limit: Int)] { lock.withLock { _rowsPageCalls } }
     var rowsCalls: [(uid: String, transferId: String)] { lock.withLock { _rowsCalls } }
     var auditPageCalls: [(archive: Bool, after: Int?, limit: Int)] { lock.withLock { _auditPageCalls } }
@@ -205,11 +239,35 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         return LedgerPage(rows: page.rows, next: page.next, skipped: skipped,
                           skippedFailures: skipped > 0 ? rowsPageSkippedFailures : [])
     }
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
+        recentAllRowsListeners.start("\(limit)", onChange)
+    }
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
+        let (r, skipped, gate): (Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, Int, Gate?) = lock.withLock {
+            _allPageCalls.append((after?.token as? Int, limit))
+            let gate = _allPageGates.isEmpty ? nil : _allPageGates.removeFirst()
+            if _allPageQueue.isEmpty { return (_allPageResult, 0, gate) }
+            let q = _allPageQueue.removeFirst()
+            return (q.result, q.skipped, gate)
+        }
+        await gate?.wait()
+        let page = try r.get()
+        return LedgerPage(rows: page.rows, next: page.next, skipped: skipped)
+    }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] {
         let r: Result<[LedgerRow], Error> = lock.withLock {
             _rowsCalls.append((uid, transferId))
             return _rowsResult
         }
+        return try r.get()
+    }
+    func decidedRequestsPage(after: RequestCursor?, limit: Int) async throws -> RequestPage {
+        let (r, gate): (Result<RequestPage, Error>, Gate?) = lock.withLock {
+            _decidedPageCalls.append((after?.token as? Int, limit))
+            let gate = _decidedPageGates.isEmpty ? nil : _decidedPageGates.removeFirst()
+            return (_decidedPageQueue.isEmpty ? _decidedPageResult : _decidedPageQueue.removeFirst(), gate)
+        }
+        await gate?.wait()
         return try r.get()
     }
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
@@ -231,10 +289,11 @@ enum FakeMethod: String {
     case createAccount, createWithdrawalRequest, cancelWithdrawalRequest, approveWithdrawalRequest
     case rejectWithdrawalRequest, adminCreateTransaction, reverseTransaction, approveRateChange
     case rejectRateChange, updateBankSettings, sendStatements, setupAdmin
+    case reopenWithdrawalRequest, cancelDecidedWithdrawalRequest
 }
 
 enum FakeCall: Equatable {
-    case createAccount
+    case createAccount(signIn: Bool)
     case createWithdrawalRequest(key: OperationKey, amount: Cents, description: String)
     case cancelWithdrawalRequest(key: OperationKey, requestId: String)
     case approveWithdrawalRequest(key: OperationKey, requestId: String)
@@ -246,6 +305,8 @@ enum FakeCall: Equatable {
     case updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?)
     case sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?)
     case setupAdmin(key: OperationKey, uid: String)
+    case reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String)
+    case cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String)
 
     /// The idempotency key, for every call except createAccount.
     var key: OperationKey? {
@@ -255,7 +316,8 @@ enum FakeCall: Equatable {
              .approveWithdrawalRequest(let k, _), .rejectWithdrawalRequest(let k, _, _),
              .adminCreateTransaction(let k, _, _, _, _, _), .reverseTransaction(let k, _, _),
              .approveRateChange(let k, _), .rejectRateChange(let k, _), .updateBankSettings(let k, _, _),
-             .sendStatements(let k, _, _, _), .setupAdmin(let k, _):
+             .sendStatements(let k, _, _, _), .setupAdmin(let k, _),
+             .reopenWithdrawalRequest(let k, _, _), .cancelDecidedWithdrawalRequest(let k, _, _):
             return k
         }
     }
@@ -307,8 +369,8 @@ final class FakeBankCalling: BankCalling, @unchecked Sendable {
         }
     }
 
-    func createAccount() async throws -> (bankId: String, created: Bool) {
-        try await result(.createAccount, .createAccount, default: (bankId: "bank-1", created: false))
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) {
+        try await result(.createAccount(signIn: signIn), .createAccount, default: (bankId: "bank-1", created: false))
     }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
         try await result(.createWithdrawalRequest(key: key, amount: amount, description: description), .createWithdrawalRequest, default: key.value)
@@ -343,6 +405,12 @@ final class FakeBankCalling: BankCalling, @unchecked Sendable {
     }
     func setupAdmin(key: OperationKey, uid: String) async throws {
         try await result(.setupAdmin(key: key, uid: uid), .setupAdmin, default: ())
+    }
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
+        try await result(.reopenWithdrawalRequest(key: key, requestId: requestId, reason: reason), .reopenWithdrawalRequest, default: ())
+    }
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
+        try await result(.cancelDecidedWithdrawalRequest(key: key, requestId: requestId, reason: reason), .cancelDecidedWithdrawalRequest, default: ())
     }
 }
 
@@ -496,10 +564,10 @@ final class GatedBankCalling: BankCalling, @unchecked Sendable {
     func holdCreateAccount() -> Gate { let g = Gate(); lock.withLock { gate = g }; return g }
     var calls: [FakeCall] { inner.calls }
 
-    func createAccount() async throws -> (bankId: String, created: Bool) {
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) {
         let g = lock.withLock { () -> Gate? in defer { gate = nil }; return gate }
         await g?.wait()
-        return try await inner.createAccount()
+        return try await inner.createAccount(signIn: signIn)
     }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
         try await inner.createWithdrawalRequest(key: key, amount: amount, description: description)
@@ -530,6 +598,12 @@ final class GatedBankCalling: BankCalling, @unchecked Sendable {
     }
     func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult {
         try await inner.sendStatements(key: key, uid: uid, year: year, month: month)
+    }
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
+        try await inner.reopenWithdrawalRequest(key: key, requestId: requestId, reason: reason)
+    }
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
+        try await inner.cancelDecidedWithdrawalRequest(key: key, requestId: requestId, reason: reason)
     }
     func setupAdmin(key: OperationKey, uid: String) async throws {
         try await inner.setupAdmin(key: key, uid: uid)

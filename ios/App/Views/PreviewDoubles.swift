@@ -111,7 +111,49 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
                                      row("h3", .interest, 1_500, .credit, "Interest", "2026-10-03")], next: nil)
         }
     }
+    /// The bank's rows for the manager's summary: Robin's and Sam's, with the house's mirror of Robin's withdrawal.
+    private var bankRows: [LedgerRow] {
+        func entry(_ id: String, _ uid: String, _ type: EntryType, _ cents: Int, _ dir: Direction, _ text: String) -> LedgerRow {
+            LedgerRow(id: id, userId: uid, amount: Cents(value: cents), direction: dir, type: type, rawType: type.rawValue,
+                      description: text, timestamp: Date(), businessDate: "2026-12-01", transferId: "t-\(id)", balanceAfter: nil,
+                      requestId: nil, reverses: nil, reversedBy: nil)
+        }
+        return mode == .empty ? [] : [
+            entry("b6", "member-2", .interest, 143, .credit, "Interest"),
+            entry("b5", "manager-1", .deposit, 1_000, .credit, "Withdrawal"),
+            entry("b4", "member-1", .withdrawal, 1_000, .debit, "Withdrawal"),
+            entry("b3", "member-2", .deposit, 2_500, .credit, "Deposit"),
+            entry("b2", "member-1", .interest, 146, .credit, "Interest"),
+            entry("b1", "member-1", .deposit, 5_000, .credit, "Deposit"),
+        ]
+    }
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
+        deliver(Array(bankRows.prefix(limit * 4)), onChange)
+    }
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
+        switch mode {
+        case .failing: throw BankError.offline
+        case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return LedgerPage(rows: [], next: nil)
+        case .empty, .normal, .history: return LedgerPage(rows: bankRows, next: nil)
+        }
+    }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] { [] }
+    func decidedRequestsPage(after: RequestCursor?, limit: Int) async throws -> RequestPage {
+        switch mode {
+        case .failing: throw BankError.offline
+        case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return RequestPage(requests: [], next: nil)
+        case .empty: return RequestPage(requests: [], next: nil)
+        case .normal, .history:
+            func at(_ hoursAgo: Double) -> Date { Date().addingTimeInterval(-hoursAgo * 3_600) }
+            func done(_ id: String, _ status: RequestStatus, _ transfer: String?, _ hoursAgo: Double) -> WithdrawalRequest {
+                WithdrawalRequest(id: id, userId: "member-1", amount: Cents(value: 2_000), description: "Birthday gift", status: status,
+                                  createdAt: at(hoursAgo + 1), reason: nil, transferId: transfer, reversedByTransferId: nil,
+                                  decidedAt: status == .cancelled ? nil : at(hoursAgo), updatedAt: at(hoursAgo), decidedBy: "manager-1")
+            }
+            return RequestPage(requests: [done("done-1", .approved, "t-1", 2), done("done-2", .rejected, nil, 30), done("done-3", .cancelled, nil, 60)],
+                               next: nil)
+        }
+    }
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
         switch mode {
         case .failing: throw BankError.offline
@@ -137,9 +179,11 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
 
     // Every call succeeds, after a moment so progress states can be seen.
     private func ok() async throws { try await Task.sleep(nanoseconds: 600_000_000) }
-    func createAccount() async throws -> (bankId: String, created: Bool) { ("bank-1", false) }
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) { ("bank-1", false) }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String { try await ok(); return key.value }
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws { try await ok() }
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws { try await ok() }
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws { try await ok() }
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String { try await ok(); return "t-1" }
     func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws { try await ok() }
     func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents { try await ok(); return amount }
@@ -159,12 +203,14 @@ final class FirstCreateTimesOut: BankCalling, @unchecked Sendable {
     private let lock = NSLock()
     private var failed = false
     init(_ inner: BankCalling) { self.inner = inner }
-    func createAccount() async throws -> (bankId: String, created: Bool) { try await inner.createAccount() }
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) { try await inner.createAccount(signIn: signIn) }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
         let first = lock.withLock { () -> Bool in defer { failed = true }; return !failed }
         if first { throw BankError.retryable(code: "deadline-exceeded", message: "The request took too long. Send the same request again.") }
         return try await inner.createWithdrawalRequest(key: key, amount: amount, description: description)
     }
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws { try await inner.reopenWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws { try await inner.cancelDecidedWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws { try await inner.cancelWithdrawalRequest(key: key, requestId: requestId) }
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String { try await inner.approveWithdrawalRequest(key: key, requestId: requestId) }
     func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws { try await inner.rejectWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
@@ -187,8 +233,10 @@ final class FirstCreateTimesOut: BankCalling, @unchecked Sendable {
 final class ApproveFailsInternally: BankCalling, @unchecked Sendable {
     private let inner: BankCalling
     init(_ inner: BankCalling) { self.inner = inner }
-    func createAccount() async throws -> (bankId: String, created: Bool) { try await inner.createAccount() }
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) { try await inner.createAccount(signIn: signIn) }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String { try await inner.createWithdrawalRequest(key: key, amount: amount, description: description) }
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws { try await inner.reopenWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws { try await inner.cancelDecidedWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws { try await inner.cancelWithdrawalRequest(key: key, requestId: requestId) }
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String {
         throw BankError.retryable(code: "internal", message: "The server could not complete this request.")

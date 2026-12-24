@@ -127,6 +127,17 @@ test('error codes reach the client', async () => {
   assert.equal(await codeOf(client('signed-out').call('createWithdrawalRequest', { key: key() })), 'functions/unauthenticated');
 });
 
+test('index.js hands the call data to createAccount: signIn true writes an auth.sign_in entry, no data writes none', async () => {
+  const signIns = async () => (await adminDb().collection(`banks/${BANK}/audit_logs`).get()).docs
+    .map((d) => d.data()).filter((e) => e.action === 'auth.sign_in' && e.actor_uid === member.uid()).length;
+  const before = await signIns();
+  await member.call('createAccount', {});
+  await member.call('createAccount', null);
+  assert.equal(await signIns(), before, 'no data, no entry');
+  await member.call('createAccount', { signIn: true });
+  assert.equal(await signIns(), before + 1, 'signIn: true writes one');
+});
+
 test('createAccount then token refresh gives access', async () => {
   const newcomer = await signUp('newcomer', 'newcomer@example.com');
   const uid = newcomer.uid();

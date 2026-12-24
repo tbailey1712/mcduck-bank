@@ -5,10 +5,11 @@ const { Timestamp, FieldValue } = require('firebase-admin/firestore');
 const { requireManager, requireKey, requireId } = require('./caller');
 const { runOperation } = require('./operation');
 const { writeAudit } = require('./audit');
+const { businessDateOf } = require('./dates');
 const { broken, logFailure } = require('./errors');
 const { strip } = require('./handlers');
 const {
-  bankRef, settingsRef, accountRef, userRef,
+  bankRef, settingsRef, accountRef, userRef, auditCol,
 } = require('./paths');
 
 // Sign-in claims (bank_id, role) decide what every other function allows. Claims
@@ -44,16 +45,59 @@ async function setClaims(auth, uid, bankId, role, listedAsManager) {
   }
 }
 
+const ONE_HOUR_MS = 3600000;
+
+// Records the sign-in after the main transaction. Never throws: it must not change
+// what createAccount returns. last_login_at is rewritten at most once an hour; the
+// auth.sign_in entry is written on every call that asks for it.
+async function recordSignIn(ctx, bankId, uid, signIn, where) {
+  try {
+    const { db } = ctx;
+    const now = ctx.now();
+    await db.runTransaction(async (txn) => {
+      const ref = accountRef(db, bankId, uid);
+      const snap = await txn.get(ref);
+      if (!snap.exists) return;
+      const last = snap.data().last_login_at;
+      const stale = !last || typeof last.toMillis !== 'function' || now.getTime() - last.toMillis() >= ONE_HOUR_MS;
+      if (stale) txn.update(ref, { last_login_at: Timestamp.fromDate(now) });
+      if (signIn) writeAudit(txn, db, bankId, { action: 'auth.sign_in', actorUid: uid, targetUid: uid });
+    });
+  } catch (err) {
+    logFailure(`${where} sign-in record`, err);
+  }
+}
+
+// One refused entry per uid per Central calendar day. Never throws.
+async function recordRefusal(ctx, bankId, uid, email, refusalCode, where) {
+  try {
+    const now = ctx.now();
+    const day = businessDateOf(now).replace(/-/g, '');
+    await auditCol(ctx.db, bankId).doc(`signin_refused_${uid}_${day}`).set({
+      action: 'auth.sign_in_refused',
+      actor_uid: uid,
+      target_uid: uid,
+      ref_id: null,
+      details: { email, code: refusalCode },
+      created_at: FieldValue.serverTimestamp(),
+    });
+  } catch (err) {
+    logFailure(`${where} refused sign-in record`, err);
+  }
+}
+
 // The caller's own account in the app's bank, created while registration is open.
 // The caller is the verified token's uid and nothing in `data`. Closed registration
 // blocks only new accounts: an existing member always gets their claims repaired.
-async function createAccount(ctx, auth) {
+async function createAccount(ctx, auth, data) {
   if (!auth || typeof auth.uid !== 'string' || auth.uid === '') throw new HttpsError('unauthenticated', 'Sign in first.');
   const { uid } = auth;
   const token = auth.token || {};
   const { email } = token;
   const { db } = ctx;
   const where = `createAccount ${uid}`;
+  const signIn = !!data && data.signIn === true;
+  let refusal = null;
 
   const outcome = await db.runTransaction(async (txn) => {
     const userSnap = await txn.get(userRef(db, uid));
@@ -77,8 +121,12 @@ async function createAccount(ctx, auth) {
       return { bankId, role, created: false };
     }
     if (accountSnap.exists) throw broken(`${where}: account without a user record in bank ${bankId}`);
-    if (typeof email !== 'string' || email === '') throw new HttpsError('failed-precondition', 'This sign-in has no email address.');
+    if (typeof email !== 'string' || email === '') {
+      refusal = { bankId, email: null, code: 'no-email' };
+      throw new HttpsError('failed-precondition', 'This sign-in has no email address.');
+    }
     if (bankSnap.data().allow_new_users !== true) {
+      refusal = { bankId, email, code: 'registration-closed' };
       throw new HttpsError('failed-precondition', 'New accounts are not being accepted right now.');
     }
     const name = typeof token.name === 'string' && token.name !== '' ? token.name : email;
@@ -91,10 +139,14 @@ async function createAccount(ctx, auth) {
       createdAt: Timestamp.fromDate(ctx.now()),
       balance_cents: 0,
       held_cents: 0,
+      last_login_at: Timestamp.fromDate(ctx.now()),
     });
     txn.create(userRef(db, uid), { bank_id: bankId, created_at: Timestamp.fromDate(ctx.now()) });
     writeAudit(txn, db, bankId, { action: 'account.create', actorUid: uid, targetUid: uid });
     return { bankId, role, created: true };
+  }).catch(async (err) => {
+    if (refusal) await recordRefusal(ctx, refusal.bankId, uid, refusal.email, refusal.code, where);
+    throw err;
   });
 
   const listedAsManager = outcome.role === 'member' ? async () => {
@@ -102,6 +154,7 @@ async function createAccount(ctx, auth) {
     return managerUidsFrom(snap, `${where} bank ${outcome.bankId}`).includes(uid);
   } : undefined;
   await setClaims(ctx.auth, uid, outcome.bankId, outcome.role, listedAsManager);
+  await recordSignIn(ctx, outcome.bankId, uid, signIn, where);
   return { bankId: outcome.bankId, created: outcome.created };
 }
 

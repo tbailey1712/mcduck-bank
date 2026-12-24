@@ -7,9 +7,9 @@ final class CustomersModelTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
     private func account(_ id: String, _ name: String, balance: Int = 100_000, held: Int = 0, email: String? = nil,
-                         photoURL: URL? = nil) -> Account {
+                         photoURL: URL? = nil, lastLoginAt: Date? = nil) -> Account {
         Account(id: id, displayName: name, email: email ?? "\(id)@example.com", balance: Cents(value: balance), held: Cents(value: held),
-                photoURL: photoURL)
+                photoURL: photoURL, lastLoginAt: lastLoginAt)
     }
     private func request(_ id: String, uid: String, cents: Int = 2_000) -> WithdrawalRequest {
         WithdrawalRequest(id: id, userId: uid, amount: Cents(value: cents), description: "Gift", status: .pending,
@@ -17,7 +17,7 @@ final class CustomersModelTests: XCTestCase {
     }
     private func make() -> (CustomersModel, FakeBankReading) {
         let reads = FakeBankReading()
-        let m = CustomersModel(identity: pat, reads: reads)
+        let m = CustomersModel(identity: pat, reads: reads, timeZone: TimeZone(identifier: "America/Chicago")!)
         m.start()
         return (m, reads)
     }
@@ -137,7 +137,47 @@ final class CustomersModelTests: XCTestCase {
         reads.accountsListeners.push(.loaded([account("member-1", "Robin", balance: 100_000, held: 2_000)]))
         reads.pendingRequestsListeners.push(.loaded([request("a", uid: "member-1")]))
         XCTAssertEqual(rows(m)?.first?.spokenSummary,
-                       "Robin, balance 1,000 dollars, available 980 dollars, 1 waiting")
+                       "Robin, balance 1,000 dollars, available 980 dollars, Last Login: never, 1 waiting")
+    }
+
+    func test_lastLoginText_inTheDevicesZone_orNever() {
+        let (m, reads) = make()
+        // 2026-12-23 12:00 UTC is 6 AM that day in Chicago.
+        let noon = Date(timeIntervalSince1970: 1_798_027_200)
+        // 2026-12-24 03:00 UTC is still the 23rd in Chicago (9 PM).
+        let late = Date(timeIntervalSince1970: 1_798_081_200)
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", lastLoginAt: noon),
+                                              account("member-2", "Sam", lastLoginAt: late),
+                                              account("member-3", "Jo")]))
+        XCTAssertEqual(rows(m)?.map(\.lastLoginText), ["Last Login: never", "Last Login: 12/23/2026", "Last Login: 12/23/2026"])
+    }
+
+    func test_showsBalance_falseOnlyForTheHouseRow() {
+        let (m, reads) = make()
+        reads.accountsListeners.push(.loaded([account("manager-1", "Pat"), account("member-1", "Robin")]))
+        XCTAssertEqual(rows(m)?.map(\.showsBalance), [true, true], "house not known yet")
+        reads.settingsListeners.push(.loaded(BankSettings(houseAccountUid: "manager-1", managerUids: ["manager-1"], pendingRateChangeId: nil,
+                                                          latestBenchmarkPercent: nil, latestBenchmarkDate: nil)))
+        XCTAssertEqual(rows(m)?.map(\.showsBalance), [false, true], "rows follow the house uid arriving later")
+        XCTAssertEqual(rows(m)?.map(\.id), ["manager-1", "member-1"])
+    }
+
+    func test_spokenSummary_houseRowOmitsBalance_andEveryRowSaysLastLogin() {
+        let (m, reads) = make()
+        reads.accountsListeners.push(.loaded([account("manager-1", "Pat", balance: 5_000_000),
+                                              account("member-1", "Robin", balance: 100_000, lastLoginAt: Date(timeIntervalSince1970: 1_798_027_200))]))
+        reads.settingsListeners.push(.loaded(BankSettings(houseAccountUid: "manager-1", managerUids: ["manager-1"], pendingRateChangeId: nil,
+                                                          latestBenchmarkPercent: nil, latestBenchmarkDate: nil)))
+        XCTAssertEqual(rows(m)?.first?.spokenSummary, "Pat, Last Login: never, your account")
+        XCTAssertEqual(rows(m)?.last?.spokenSummary, "Robin, balance 1,000 dollars, Last Login: 12/23/2026")
+    }
+
+    func test_spokenSummary_houseRowWithHeldMoney_omitsAvailableToo() {
+        let (m, reads) = make()
+        reads.accountsListeners.push(.loaded([account("manager-1", "Pat", balance: 5_000_000, held: 2_000)]))
+        reads.settingsListeners.push(.loaded(BankSettings(houseAccountUid: "manager-1", managerUids: ["manager-1"], pendingRateChangeId: nil,
+                                                          latestBenchmarkPercent: nil, latestBenchmarkDate: nil)))
+        XCTAssertEqual(rows(m)?.first?.spokenSummary, "Pat, Last Login: never, your account")
     }
 
     func test_accountsList_andHouseUid_areExposedForTheSheets() {

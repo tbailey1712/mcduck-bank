@@ -65,7 +65,26 @@ struct DebugReads: BankReading {
         case .empty: return LedgerPage(rows: [], next: nil)
         }
     }
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
+        listen("recent", empty: [], real: { inner.recentAllRows(limit: limit, onChange: onChange) }, onChange)
+    }
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
+        guard applies("pages") else { return try await inner.allRowsPage(after: after, limit: limit) }
+        switch mode {
+        case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return LedgerPage(rows: [], next: nil)
+        case .fail: throw Self.failure
+        case .empty: return LedgerPage(rows: [], next: nil)
+        }
+    }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] { try await inner.rows(uid: uid, transferId: transferId) }
+    func decidedRequestsPage(after: RequestCursor?, limit: Int) async throws -> RequestPage {
+        guard applies("requests") else { return try await inner.decidedRequestsPage(after: after, limit: limit) }
+        switch mode {
+        case .loading: try await Task.sleep(nanoseconds: 3_600_000_000_000); return RequestPage(requests: [], next: nil)
+        case .fail: throw Self.failure
+        case .empty: return RequestPage(requests: [], next: nil)
+        }
+    }
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
         guard applies("audit") else { return try await inner.auditPage(archive: archive, after: after, limit: limit) }
         switch mode {
@@ -83,9 +102,11 @@ final class HoldingCalls: BankCalling, @unchecked Sendable {
     private let inner: BankCalling
     init(_ inner: BankCalling) { self.inner = inner }
     private func hold() async throws { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
-    func createAccount() async throws -> (bankId: String, created: Bool) { try await inner.createAccount() }
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) { try await inner.createAccount(signIn: signIn) }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String { try await hold(); return "" }
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws { try await inner.cancelWithdrawalRequest(key: key, requestId: requestId) }
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws { try await inner.reopenWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws { try await inner.cancelDecidedWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String { try await inner.approveWithdrawalRequest(key: key, requestId: requestId) }
     func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws { try await inner.rejectWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
     func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents {

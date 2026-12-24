@@ -54,10 +54,10 @@ test('creates account, user record and member claims while registration is open'
   assert.deepEqual(res, { bankId: BANK, created: true });
   const account = (await accountRef(db, BANK, 'new-1').get()).data();
   assert.deepEqual(
-    { ...account, createdAt: undefined },
+    { ...account, createdAt: undefined, last_login_at: undefined },
     {
       user_id: 'new-1', email: 'new-1@example.com', displayName: 'Name new-1', photoURL: 'https://example.com/new-1.png',
-      createdAt: undefined, balance_cents: 0, held_cents: 0,
+      createdAt: undefined, balance_cents: 0, held_cents: 0, last_login_at: undefined,
     },
   );
   assert.equal(account.createdAt.toDate().getTime(), NOW.getTime());
@@ -237,6 +237,113 @@ test('a sign-in that no longer exists in Auth is not-found, not retryable', asyn
   await userRef(db, 'member-1').set({ bank_id: BANK }); // no Auth user
   await assert.rejects(createAccount(ctx, token('member-1'), {}), code('not-found'));
   await assert.rejects(setupAdmin(ctx, manager(), { key: nextKey(), uid: 'member-1' }), code('not-found'));
+});
+
+// last login and sign-in audit
+
+const lastLogin = async (uid) => (await accountRef(db, BANK, uid).get()).data().last_login_at;
+const later = (minutes) => ({ ...ctx, now: () => new Date(NOW.getTime() + minutes * 60000) });
+const repairable = async (uid = 'member-1') => { await makeMember(uid); };
+// Fails the second transaction of a call: the stamp, which runs after the main one.
+const stampFailingDb = () => {
+  let runs = 0;
+  return new Proxy(db, {
+    get(target, prop) {
+      if (prop === 'runTransaction') {
+        return (...args) => {
+          runs += 1;
+          if (runs === 2) return Promise.reject(Object.assign(new Error('stamp down'), { code: 'unavailable' }));
+          return target.runTransaction(...args);
+        };
+      }
+      const v = target[prop];
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+};
+
+test('existingMember_stampsLastLogin', async () => {
+  await repairable();
+  await createAccount(ctx, token('member-1'));
+  assert.equal((await lastLogin('member-1')).toDate().getTime(), NOW.getTime());
+});
+
+test('existingMember_withinOneHour_doesNotRewrite', async () => {
+  await repairable();
+  await createAccount(ctx, token('member-1'));
+  await createAccount(later(59), token('member-1'));
+  assert.equal((await lastLogin('member-1')).toDate().getTime(), NOW.getTime());
+  await createAccount(later(61), token('member-1'));
+  assert.equal((await lastLogin('member-1')).toDate().getTime(), NOW.getTime() + 61 * 60000);
+});
+
+test('signInTrue_writesOneAuditEntry', async () => {
+  await repairable();
+  await createAccount(ctx, token('member-1'));
+  await createAccount(ctx, token('member-1'), null);
+  await createAccount(ctx, token('member-1'), { signIn: 'true' });
+  assert.equal((await audits('auth.sign_in')).length, 0);
+  await createAccount(ctx, token('member-1'), { signIn: true });
+  const entries = await audits('auth.sign_in');
+  assert.equal(entries.length, 1);
+  assert.deepEqual([entries[0].actor_uid, entries[0].target_uid], ['member-1', 'member-1']);
+});
+
+test('signInTrue_withinOneHour_stillWritesAudit', async () => {
+  await repairable();
+  await createAccount(ctx, token('member-1'), { signIn: true });
+  await createAccount(later(5), token('member-1'), { signIn: true });
+  assert.equal((await audits('auth.sign_in')).length, 2);
+  assert.equal((await lastLogin('member-1')).toDate().getTime(), NOW.getTime());
+});
+
+test('newMember_created_isStamped', async () => {
+  await authUser('new-1');
+  await createAccount(ctx, token('new-1'));
+  assert.equal((await lastLogin('new-1')).toDate().getTime(), NOW.getTime());
+});
+
+test('registrationClosed_writesRefusedAudit', async () => {
+  await authUser('pat-1');
+  await bankRef(db, BANK).update({ allow_new_users: false });
+  const pat = token('pat-1', { email: 'pat@example.com' });
+  await assert.rejects(createAccount(ctx, pat), code('failed-precondition'));
+  await assert.rejects(createAccount(later(30), pat, { signIn: true }), code('failed-precondition'));
+  const entries = await audits('auth.sign_in_refused');
+  assert.equal(entries.length, 1);
+  assert.deepEqual(entries[0].details, { email: 'pat@example.com', code: 'registration-closed' });
+  assert.deepEqual([entries[0].actor_uid, entries[0].target_uid], ['pat-1', 'pat-1']);
+  assert.equal((await auditCol(db, BANK).doc('signin_refused_pat-1_20261225').get()).exists, true);
+  assert.equal((await accountRef(db, BANK, 'pat-1').get()).exists, false);
+});
+
+test('noEmail_writesRefusedAudit', async () => {
+  await authUser('jo-1');
+  await assert.rejects(createAccount(ctx, { uid: 'jo-1', token: {} }), code('failed-precondition'));
+  const [entry] = await audits('auth.sign_in_refused');
+  assert.deepEqual(entry.details, { email: null, code: 'no-email' });
+});
+
+test('brokenInvariant_writesNoRefusedAudit', async () => {
+  await authUser('member-1');
+  await assert.rejects(createAccount(ctx, token('member-1')), code('internal'));
+  assert.equal((await audits('auth.sign_in_refused')).length, 0);
+});
+
+test('stampFailure_doesNotFailCreateAccount', async () => {
+  await repairable();
+  const expected = await createAccount(ctx, token('member-1'), { signIn: true });
+  await accountRef(db, BANK, 'member-1').update({ last_login_at: FieldValue.delete() });
+  const res = await createAccount({ ...ctx, db: stampFailingDb() }, token('member-1'), { signIn: true });
+  assert.deepEqual(res, expected);
+  assert.match(console.error.mock.calls.map((c) => c.arguments.join(' ')).join('\n'), /stamp down/);
+  assert.equal((await audits('auth.sign_in')).length, 1);
+});
+
+test('calledWithNoData_behavesAsBefore', async () => {
+  await authUser('new-1');
+  assert.deepEqual(await createAccount(ctx, token('new-1')), { bankId: BANK, created: true });
+  assert.deepEqual(await createAccount(ctx, token('new-1'), undefined), { bankId: BANK, created: false });
 });
 
 // setupAdmin

@@ -1,6 +1,6 @@
 'use strict';
 
-// The functions the Swift app is built against: twelve callables and four scheduled jobs.
+// The functions the Swift app is built against: fourteen callables and four scheduled jobs.
 // Loading this file needs no credentials, no network and no parameter values.
 
 const { onCall } = require('firebase-functions/v2/https');
@@ -21,6 +21,7 @@ const {
   createWithdrawalRequest, cancelWithdrawalRequest, approveWithdrawalRequest, rejectWithdrawalRequest,
 } = require('./lib/requests');
 const { adminCreateTransaction, reverseTransaction } = require('./lib/adminEntries');
+const { reopenWithdrawalRequest, cancelDecidedWithdrawalRequest } = require('./lib/requestRevisions');
 const {
   runRateCheck, approveRateChange, rejectRateChange, updateBankSettings,
 } = require('./lib/rates');
@@ -84,13 +85,15 @@ exports.createWithdrawalRequest = callable('createWithdrawalRequest', createWith
 exports.cancelWithdrawalRequest = callable('cancelWithdrawalRequest', cancelWithdrawalRequest);
 exports.approveWithdrawalRequest = callable('approveWithdrawalRequest', approveWithdrawalRequest);
 exports.rejectWithdrawalRequest = callable('rejectWithdrawalRequest', rejectWithdrawalRequest);
+exports.reopenWithdrawalRequest = callable('reopenWithdrawalRequest', reopenWithdrawalRequest);
+exports.cancelDecidedWithdrawalRequest = callable('cancelDecidedWithdrawalRequest', cancelDecidedWithdrawalRequest);
 exports.adminCreateTransaction = callable('adminCreateTransaction', adminCreateTransaction);
 exports.reverseTransaction = callable('reverseTransaction', reverseTransaction);
 exports.approveRateChange = callable('approveRateChange', approveRateChange);
 exports.rejectRateChange = callable('rejectRateChange', rejectRateChange);
 exports.updateBankSettings = callable('updateBankSettings', updateBankSettings);
-// Takes nothing from the request data: the caller is the verified token.
-exports.createAccount = callable('createAccount', (ctx, auth) => createAccount(ctx, auth));
+// The caller is the verified token. The request data may carry only { signIn: true }, which asks for an audit entry.
+exports.createAccount = callable('createAccount', (ctx, auth, data) => createAccount(ctx, auth, data));
 exports.sendStatements = callable('sendStatements', sendStatements, { timeoutSeconds: 300, secrets: [SENDGRID_API_KEY] });
 exports.setupAdmin = callable('setupAdmin', setupAdmin);
 

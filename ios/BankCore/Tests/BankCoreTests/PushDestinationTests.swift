@@ -68,7 +68,25 @@ final class PushDestinationTests: XCTestCase {
         let m = await resolve(.entry(transferId: "gone"), robin, reads)
         let p = await resolve(.entry(transferId: "gone"), pat, reads)
         XCTAssertEqual(m, .tab(.transactions))
-        XCTAssertEqual(p, .tab(.home), "a manager has no Transactions tab")
+        XCTAssertEqual(p, .tab(.customers), "a manager has no Transactions tab; their own account's entries are under Customers")
+    }
+
+    func test_entryOnTheManagersOwnAccount_isShownUnderCustomers() async {
+        let reads = FakeBankReading()
+        reads.rowsResult = .success([row("t1")])
+        let d = await resolve(.entry(transferId: "t1"), pat, reads)
+        XCTAssertEqual(d, .entry(row("t1")))
+        XCTAssertEqual(reads.rowsCalls.first?.uid, "manager-1")
+        XCTAssertEqual(PushDestination.entrySection(for: pat.role), .customers)
+        XCTAssertEqual(PushDestination.entrySection(for: robin.role), .transactions, "members are unchanged")
+        XCTAssertTrue(AppSection.sections(for: .manager).contains(.customers))
+    }
+
+    func test_entry_offline_forAManager_fallsBackToCustomers() async {
+        let reads = FakeBankReading()
+        reads.rowsResult = .failure(BankError.offline)
+        let d = await resolve(.entry(transferId: "t1"), pat, reads)
+        XCTAssertEqual(d, .entryUnavailable(fallback: .customers, error: .offline))
     }
 
     func test_entry_offline_isNeverNotFound() async {

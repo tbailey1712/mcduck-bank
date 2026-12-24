@@ -1,12 +1,17 @@
 import Foundation
 
 public protocol BankCalling: Sendable {
-    func createAccount() async throws -> (bankId: String, created: Bool)
+    /// `signIn` is true only right after the person completed the Google sign-in sheet in this run.
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool)
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws
     /// returns the transferId
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String
     func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws
+    /// Puts a decided request back to waiting (managers). `reason` is required.
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws
+    /// Cancels a decided request, reversing its entry if it was approved (managers). `reason` is required.
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws
     /// returns the balance after
     func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents
     /// returns negativeUids

@@ -68,6 +68,14 @@ public enum ActivityText {
             return ": " + t + (".!?".contains(t.last!) ? "" : ".")
         }
 
+        /// "Request reopened: $20.00: Counted wrong" - only the parts the entry has.
+        func managerChange(_ plain: String) -> String {
+            var parts = [plain]
+            if let money { parts.append(money) }
+            if let t = d.reason?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { parts.append(t) }
+            return parts.joined(separator: ": ")
+        }
+
         func rate(_ r: Decimal) -> String { Money.formatPercent(r) + " a year" }
 
         func sentence() -> String {
@@ -116,6 +124,14 @@ public enum ActivityText {
                 case nil: return "\(actor) changed a bank setting."
                 }
             case "statements.send": return statements()
+
+            // MARK: sign-in and a manager's change to a decided request
+            case "auth.sign_in": return "Signed in"
+            case "auth.sign_in_refused":
+                let who = d.email?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return "Sign-in refused" + (who.flatMap { $0.isEmpty ? nil : ": " + $0 } ?? "")
+            case "withdrawal_request.reopen": return managerChange("Request reopened")
+            case "withdrawal_request.cancel_by_manager": return managerChange("Request cancelled by banker")
 
             // MARK: copied from the old bank (event_type)
             case "login_success": return "\(actor) signed in."

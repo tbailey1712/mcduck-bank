@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const CALLABLES = [
   'createWithdrawalRequest', 'cancelWithdrawalRequest', 'approveWithdrawalRequest', 'rejectWithdrawalRequest',
+  'reopenWithdrawalRequest', 'cancelDecidedWithdrawalRequest',
   'adminCreateTransaction', 'reverseTransaction', 'approveRateChange', 'rejectRateChange',
   'updateBankSettings', 'createAccount', 'sendStatements', 'setupAdmin',
 ];
@@ -37,7 +38,7 @@ function loadEndpoints() {
 
 const endpoints = loadEndpoints();
 
-test('exactly the sixteen contract names are exported', () => {
+test('exactly the eighteen contract names are exported', () => {
   assert.deepEqual(Object.keys(endpoints).sort(), [...CALLABLES, ...Object.keys(SCHEDULED)].sort());
 });
 

@@ -42,6 +42,22 @@ public struct AuditPage: Sendable {
     }
 }
 
+public struct RequestCursor: @unchecked Sendable {
+    public let token: Any
+    public init(_ token: Any) { self.token = token }
+}
+
+/// One page of decided requests (approved, rejected, cancelled). `skipped` counts documents that could not be read.
+public struct RequestPage: Sendable {
+    public let requests: [WithdrawalRequest]
+    public let next: RequestCursor?
+    public let skipped: Int
+    public let skippedFailures: [DecodeFailure]
+    public init(requests: [WithdrawalRequest], next: RequestCursor?, skipped: Int = 0, skippedFailures: [DecodeFailure] = []) {
+        self.requests = requests; self.next = next; self.skipped = skipped; self.skippedFailures = skippedFailures
+    }
+}
+
 /// Every `onChange` is called on the main thread; adapters must guarantee it.
 public protocol BankReading: Sendable {
     func account(uid: String, onChange: @escaping (Loadable<Account>) -> Void) -> Listening
@@ -56,7 +72,15 @@ public protocol BankReading: Sendable {
     func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening
     func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening
     func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> LedgerPage
+    /// managers: every account's rows, newest first (the newest `limit` times 4, so that a caller that drops some rows
+    /// still has `limit` left).
+    func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening
+    /// managers: every account's rows, newest first, a page at a time from the server (like `rowsPage`).
+    func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage
     /// equality only
     func rows(uid: String, transferId: String) async throws -> [LedgerRow]
+    /// managers: requests that were decided (approved, rejected or cancelled), the most recently changed first, a page at a
+    /// time from the server.
+    func decidedRequestsPage(after: RequestCursor?, limit: Int) async throws -> RequestPage
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage
 }

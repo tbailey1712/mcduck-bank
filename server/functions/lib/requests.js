@@ -201,5 +201,6 @@ async function rejectWithdrawalRequest(ctx, auth, data) {
 }
 
 module.exports = {
+  readAccount, readRequest,
   createWithdrawalRequest, cancelWithdrawalRequest, approveWithdrawalRequest, rejectWithdrawalRequest,
 };

@@ -17,10 +17,13 @@ public struct Account: Equatable, Sendable {
     public let held: Cents
     /// The Google profile picture (https only); nil when missing or unusable.
     public let photoURL: URL?
+    /// When the person last signed in, as the server recorded it; nil when it never has (older accounts and older servers).
+    public let lastLoginAt: Date?
     public var available: Cents { Cents(value: balance.value - held.value) }
-    public init(id: String, displayName: String, email: String, balance: Cents, held: Cents, photoURL: URL? = nil) {
+    public init(id: String, displayName: String, email: String, balance: Cents, held: Cents, photoURL: URL? = nil,
+                lastLoginAt: Date? = nil) {
         self.id = id; self.displayName = displayName; self.email = email
-        self.balance = balance; self.held = held; self.photoURL = photoURL
+        self.balance = balance; self.held = held; self.photoURL = photoURL; self.lastLoginAt = lastLoginAt
     }
 }
 
@@ -63,11 +66,19 @@ public struct WithdrawalRequest: Equatable, Sendable {
     public let reason: String?
     public let transferId: String?
     public let reversedByTransferId: String?
+    /// When a manager decided it; nil while waiting and for a request its owner cancelled.
+    public let decidedAt: Date?
+    /// The last change to the document. Older documents may lack it: the waiting list then reads `createdAt`; only the
+    /// completed list needs the real value (see `Decode.decidedRequest`).
+    public let updatedAt: Date
+    public let decidedBy: String?
     public init(id: String, userId: String, amount: Cents, description: String, status: RequestStatus,
-                createdAt: Date, reason: String?, transferId: String?, reversedByTransferId: String?) {
+                createdAt: Date, reason: String?, transferId: String?, reversedByTransferId: String?,
+                decidedAt: Date? = nil, updatedAt: Date? = nil, decidedBy: String? = nil) {
         self.id = id; self.userId = userId; self.amount = amount; self.description = description
         self.status = status; self.createdAt = createdAt; self.reason = reason
         self.transferId = transferId; self.reversedByTransferId = reversedByTransferId
+        self.decidedAt = decidedAt; self.updatedAt = updatedAt ?? createdAt; self.decidedBy = decidedBy
     }
 }
 
@@ -141,12 +152,15 @@ public struct AuditDetails: Equatable, Sendable {
     /// `rate_change.supersede`: true when another proposal took its place, false when it was withdrawn (the server
     /// records `superseded_by: null` then); nil when the entry does not say.
     public var hasSuccessor: Bool?
+    /// `auth.sign_in_refused`: the address that was refused, when the entry has one.
+    public var email: String?
     public init(amount: Cents? = nil, entryType: String? = nil, text: String? = nil, reason: String? = nil,
                 rate: Decimal? = nil, previousRate: Decimal? = nil, allowNewUsers: Bool? = nil,
-                year: Int? = nil, month: Int? = nil, functionName: String? = nil, hasSuccessor: Bool? = nil) {
+                year: Int? = nil, month: Int? = nil, functionName: String? = nil, hasSuccessor: Bool? = nil, email: String? = nil) {
         self.amount = amount; self.entryType = entryType; self.text = text; self.reason = reason
         self.rate = rate; self.previousRate = previousRate; self.allowNewUsers = allowNewUsers
         self.year = year; self.month = month; self.functionName = functionName; self.hasSuccessor = hasSuccessor
+        self.email = email
     }
 }
 

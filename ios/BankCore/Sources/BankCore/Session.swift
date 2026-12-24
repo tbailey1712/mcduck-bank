@@ -57,8 +57,15 @@ public final class Session {
     @ObservationIgnored private var signingOut = false
     /// Set when `auth.signOut()` failed: `start()` retries it before anything else.
     @ObservationIgnored private var signOutPending = false
+    @ObservationIgnored private let now: @Sendable () -> Date
+    /// The last foreground check-in ("Last Login") sent for the signed-in user; in memory only, so a cold launch checks in again.
+    @ObservationIgnored private var lastCheckIn: (uid: String, at: Date)?
+    /// At most one foreground check-in per user per hour.
+    static let checkInInterval: TimeInterval = 3_600
 
-    public init(auth: AuthClient, calls: BankCalling, cleanupLimit: Duration = .seconds(5), reporter: ErrorReporting = NoOpReporter()) {
+    public init(auth: AuthClient, calls: BankCalling, cleanupLimit: Duration = .seconds(5), reporter: ErrorReporting = NoOpReporter(),
+                now: @escaping @Sendable () -> Date = { Date() }) {
+        self.now = now
         self.failures = FailureReporter(screen: "session", reporter: reporter)
         self.auth = auth
         self.calls = calls
@@ -78,7 +85,7 @@ public final class Session {
         }
         guard auth.currentUid != nil else { return }
         epoch += 1
-        await establish(epoch)
+        await establish(epoch, freshSignIn: false)
     }
 
     public func signIn() async {
@@ -103,7 +110,8 @@ public final class Session {
             return
         }
         signOutPending = false
-        await establish(e)
+        lastCheckIn = nil
+        await establish(e, freshSignIn: true)
     }
 
     /// On return to foreground: refresh the token and update the identity. Does nothing unless signed in.
@@ -117,6 +125,16 @@ public final class Session {
         case .success(let id): state = .signedIn(id)
         case .failure(let err): noteIdentityFailure(err); state = .failed(err)
         }
+        // Coming back to the app counts as a login for "Last Login", at most once an hour per user. Best effort, after the
+        // claims are settled: every error is ignored and the state is not touched.
+        let at = now()
+        if let last = lastCheckIn, last.uid == current.uid, at.timeIntervalSince(last.at) >= 0,
+           at.timeIntervalSince(last.at) < Self.checkInInterval { return }
+        lastCheckIn = (current.uid, at)
+        do { _ = try await calls.createAccount(signIn: false) } catch {
+            // Not recorded: the next foreground tries again. (Only if no sign-out or other user has replaced the entry.)
+            if let l = lastCheckIn, l.uid == current.uid, l.at == at { lastCheckIn = nil }
+        }
     }
 
     /// Runs `before` (device cleanup) for at most the time limit, then always signs out.
@@ -127,6 +145,7 @@ public final class Session {
         signingOut = true
         defer { signingOut = false }
         epoch += 1
+        lastCheckIn = nil
         state = .working
         await runLimited(before)
         finishSignOut(clean: performAuthSignOut())
@@ -143,17 +162,18 @@ public final class Session {
     }
 
     private func finishSignOut(clean: Bool) {
+        lastCheckIn = nil
         signOutPending = !clean
         if !clean { failures.failed(BankError.retryable(code: "sign-out-failed", message: ""), action: "signOut") }
         state = clean ? .signedOut
             : .failed(.retryable(code: "sign-out-failed", message: "Sign-out did not complete. Try again."))
     }
 
-    private func establish(_ e: Int) async {
+    private func establish(_ e: Int, freshSignIn: Bool) async {
         state = .working
         guard let uid = auth.currentUid else { state = .signedOut; return }
         do {
-            _ = try await calls.createAccount()
+            _ = try await calls.createAccount(signIn: freshSignIn)
         } catch let err as BankError where err == .registrationClosed {
             guard e == epoch else { return }
             finishSignOut(clean: performAuthSignOut())

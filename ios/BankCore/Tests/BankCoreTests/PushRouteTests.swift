@@ -88,4 +88,18 @@ final class PushRouteTests: XCTestCase {
             XCTAssertNotEqual(route(data.merging(["type": type]) { $1 }, .manager), .none, type)
         }
     }
+
+    func test_requestReopenedAndCancelled_routeToTheRequestsScreenOfTheRole() async {
+        for type in ["request_reopened", "request_cancelled"] {
+            XCTAssertEqual(route(["type": type, "request_id": "r1"], .member), .request(id: "r1"), type)
+            XCTAssertEqual(route(["type": type, "request_id": "r1"], .manager), .request(id: "r1"), type)
+            XCTAssertEqual(route(["type": type], .member), .requests, type)
+            let member = Identity(uid: "member-1", bankId: "bank-1", role: .member, displayName: "Robin", email: "robin@example.com")
+            let manager = Identity(uid: "manager-1", bankId: "bank-1", role: .manager, displayName: "Pat", email: "pat@example.com")
+            let m = await PushDestination.resolve(route(["type": type, "request_id": "r1"], .member), identity: member, reads: FakeBankReading())
+            let p = await PushDestination.resolve(route(["type": type, "request_id": "r1"], .manager), identity: manager, reads: FakeBankReading())
+            XCTAssertEqual(m, .tab(.home), type)
+            XCTAssertEqual(p, .tab(.requests), type)
+        }
+    }
 }

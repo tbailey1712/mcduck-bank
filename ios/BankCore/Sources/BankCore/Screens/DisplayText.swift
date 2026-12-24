@@ -4,6 +4,20 @@ import Foundation
 public enum DisplayText {
     private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
+    /// "12/23/2026": two-digit month and day, four-digit year, in the given zone (the device's), whatever the locale.
+    public static func numericDate(_ date: Date, in zone: TimeZone = .current) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = zone
+        let c = cal.dateComponents([.year, .month, .day], from: date)
+        func pad(_ n: Int, _ w: Int) -> String { String(repeating: "0", count: max(0, w - String(n).count)) + String(n) }
+        return pad(c.month ?? 0, 2) + "/" + pad(c.day ?? 0, 2) + "/" + pad(c.year ?? 0, 4)
+    }
+
+    /// "Last Login: 12/23/2026", or "Last Login: never" when the account has no recorded sign-in.
+    public static func lastLogin(_ date: Date?, in zone: TimeZone = .current) -> String {
+        "Last Login: " + (date.map { numericDate($0, in: zone) } ?? "never")
+    }
+
     /// "2026-12-01" -> "Dec 1". Nil when the text is not a calendar date.
     public static func shortDate(businessDate: String) -> String? {
         let parts = businessDate.split(separator: "-")
