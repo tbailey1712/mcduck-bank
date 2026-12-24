@@ -94,6 +94,28 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(s.state, before)
     }
 
+    func test_refreshRole_recordsTheVisit_withoutTheSignInFlag() async {
+        let (s, _, calls) = make()
+        await s.signIn()
+        await s.refreshRole()
+        XCTAssertEqual(calls.calls, [.createAccount(signIn: true), .createAccount(signIn: false)])
+    }
+
+    func test_refreshRole_createAccountFailure_keepsIdentity() async {
+        let (s, _, calls) = make()
+        await s.signIn()
+        let before = s.state
+        calls.enqueueError(.createAccount, BankError.registrationClosed)
+        await s.refreshRole()
+        XCTAssertEqual(s.state, before)
+    }
+
+    func test_refreshRole_whenSignedOut_makesNoCall() async {
+        let (s, _, calls) = make()
+        await s.refreshRole()
+        XCTAssertTrue(calls.calls.isEmpty)
+    }
+
     func test_refreshRole_claimsLost_fails() async {
         let (s, auth, _) = make()
         await s.signIn()

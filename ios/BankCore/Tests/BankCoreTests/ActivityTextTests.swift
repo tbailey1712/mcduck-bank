@@ -14,7 +14,7 @@ final class ActivityTextTests: XCTestCase {
     func test_signInAndRefusalAndManagerReversalsHavePlainWording() {
         XCTAssertEqual(said(e("auth.sign_in", actor: "member-1", target: "member-1")), "Signed in")
         XCTAssertEqual(said(e("auth.sign_in_refused", actor: "member-1", target: nil,
-                              AuditDetails(email: "kim@example.com"))), "Sign-in refused: kim@example.com")
+                              AuditDetails(email: "pat@example.com"))), "Sign-in refused: pat@example.com")
         XCTAssertEqual(said(e("auth.sign_in_refused", actor: nil)), "Sign-in refused")
         XCTAssertEqual(said(e("withdrawal_request.reopen", target: "member-1",
                               AuditDetails(amount: cents(2000), reason: "Counted wrong"))), "Request reopened: $20.00: Counted wrong")
@@ -32,13 +32,16 @@ final class ActivityTextTests: XCTestCase {
         func entry(_ action: String, _ details: [String: Any]) throws -> AuditEntry {
             try Decode.audit(id: "a", ["created_at": Date(timeIntervalSince1970: 1_700_000_000), "action": action, "details": details])
         }
-        XCTAssertEqual(try entry("auth.sign_in_refused", ["email": "kim@example.com", "code": "registration-closed"]).details.email, "kim@example.com")
+        XCTAssertEqual(try entry("auth.sign_in_refused", ["email": "pat@example.com", "code": "registration-closed"]).details.email, "pat@example.com")
         XCTAssertNil(try entry("auth.sign_in_refused", ["email": NSNull(), "code": "no-email"]).details.email)
         let r = try entry("withdrawal_request.cancel_by_manager", ["previous_status": "approved", "amount_cents": 2000, "reason": "Not needed",
                                                                     "reversed_transfer_id": "t1", "reversal_transfer_id": NSNull()])
         XCTAssertEqual(r.details.amount, cents(2000))
         XCTAssertEqual(r.details.reason, "Not needed")
-        XCTAssertEqual(try entry("withdrawal_request.reopen", ["amount_cents": "x", "reason": 5]).details.amount, nil)
+        let odd = try entry("withdrawal_request.reopen", ["amount_cents": "x", "reason": 5, "email": 7])
+        XCTAssertNil(odd.details.amount)
+        XCTAssertNil(odd.details.reason)
+        XCTAssertNil(odd.details.email, "wrong-typed email")
     }
 
     /// Every action in contract 3.9, in every variant the data can take.

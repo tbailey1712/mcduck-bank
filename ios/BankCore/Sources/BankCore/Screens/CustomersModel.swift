@@ -69,7 +69,7 @@ public final class CustomersModel {
     @ObservationIgnored private var started = false
 
     public init(identity: Identity, reads: BankReading, reporter: ErrorReporting = NoOpReporter(),
-                timeZone: TimeZone = .current) {
+                timeZone: TimeZone = .autoupdatingCurrent) {
         self.timeZone = timeZone
         self.failures = FailureReporter(screen: "customers", reporter: reporter)
         self.identity = identity

@@ -117,6 +117,9 @@ public final class Session {
         case .success(let id): state = .signedIn(id)
         case .failure(let err): noteIdentityFailure(err); state = .failed(err)
         }
+        // Coming back to the app counts as a login for "Last Login". Best effort, after the claims are settled: every error
+        // is ignored and the state is not touched.
+        _ = try? await calls.createAccount(signIn: false)
     }
 
     /// Runs `before` (device cleanup) for at most the time limit, then always signs out.

@@ -172,6 +172,14 @@ final class CustomersModelTests: XCTestCase {
         XCTAssertEqual(rows(m)?.last?.spokenSummary, "Robin, balance 1,000 dollars, Last Login: 12/23/2026")
     }
 
+    func test_spokenSummary_houseRowWithHeldMoney_omitsAvailableToo() {
+        let (m, reads) = make()
+        reads.accountsListeners.push(.loaded([account("manager-1", "Pat", balance: 5_000_000, held: 2_000)]))
+        reads.settingsListeners.push(.loaded(BankSettings(houseAccountUid: "manager-1", managerUids: ["manager-1"], pendingRateChangeId: nil,
+                                                          latestBenchmarkPercent: nil, latestBenchmarkDate: nil)))
+        XCTAssertEqual(rows(m)?.first?.spokenSummary, "Pat, Last Login: never, your account")
+    }
+
     func test_accountsList_andHouseUid_areExposedForTheSheets() {
         let (m, reads) = make()
         XCTAssertNil(m.houseUid)
