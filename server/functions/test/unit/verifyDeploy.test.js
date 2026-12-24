@@ -3,8 +3,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const {
-  expectedFunctions, checkFunctions, checkSchedules, isAncestor, probeCallable, verify, jobName,
+  expectedFunctions, checkFunctions, checkSchedules, isAncestor, probeCallable, verify, jobName, main,
 } = require('../../scripts/verify-deploy');
 
 const SOURCE = `
@@ -99,26 +100,30 @@ test('checkSchedules: jobs that are not ours are ignored', () => {
   assert.deepEqual(checkSchedules(['nightly'], [job('nightly', 'PAUSED'), other], 'paused'), { problems: [], toPause: [] });
 });
 
+const SHA_A = 'a'.repeat(40);
+const SHA_B = 'b'.repeat(40);
+const SHA_C = 'c'.repeat(40);
+
 test('isAncestor: true when git says so', () => {
   const calls = [];
   const git = (cmd) => { calls.push(cmd.join(' ')); return ''; };
-  assert.equal(isAncestor('aaaaaaa', 'bbbbbbb', git), true);
-  assert.ok(calls.some((c) => c.includes('merge-base --is-ancestor aaaaaaa bbbbbbb')));
+  assert.equal(isAncestor(SHA_A, SHA_B, git), true);
+  assert.ok(calls.some((c) => c.includes(`merge-base --is-ancestor ${SHA_A} ${SHA_B}`)));
 });
 
 test('isAncestor: false when git says it is not', () => {
   const git = (cmd) => { if (cmd.includes('merge-base')) throw new Error('exit 1'); return ''; };
-  assert.equal(isAncestor('aaaaaaa', 'bbbbbbb', git), false);
+  assert.equal(isAncestor(SHA_A, SHA_B, git), false);
 });
 
 test('isAncestor: an unknown sha is refused', () => {
   const git = (cmd) => { if (cmd.includes('cat-file')) throw new Error('bad object'); return ''; };
-  assert.equal(isAncestor('deadbee', 'bbbbbbb', git), false);
+  assert.equal(isAncestor(SHA_C, SHA_B, git), false);
 });
 
 test('isAncestor: refuses a value that is not a sha', () => {
   const git = () => { throw new Error('must not be called'); };
-  assert.equal(isAncestor('--upload-pack=x', 'bbbbbbb', git), false);
+  assert.equal(isAncestor('--upload-pack=x', SHA_B, git), false);
 });
 
 const reply = (status, body) => async () => ({ status, text: async () => JSON.stringify(body) });
@@ -162,14 +167,15 @@ const ALL_OK = [fn('alpha'), fn('beta'), fn('nightly'), fn('weekly')];
 const unauth = reply(401, { error: { status: 'UNAUTHENTICATED' } });
 
 test('verify on staging pauses a new schedule, re-checks, and passes', async () => {
+  const project = 'proj-stage';
   const run = fakeRunner({
     funcs: ALL_OK,
     jobs: [job('nightly', 'PAUSED'), job('weekly', 'ENABLED')],
     afterPause: [job('nightly', 'PAUSED'), job('weekly', 'PAUSED')],
   });
-  const r = await verify({ project: 'proj', schedules: 'paused', indexSource: SOURCE, run, fetch: unauth });
+  const r = await verify({ project, schedules: 'paused', indexSource: SOURCE, run, fetch: unauth });
   assert.deepEqual(r.problems, []);
-  assert.ok(run.log.every((c) => c.includes('--project proj') || c.includes('--project=proj')));
+  assert.ok(run.log.every((c) => c.includes('--project proj-stage') || false));
   assert.ok(run.log.some((c) => c.includes('scheduler jobs pause') && c.includes(jobName('weekly'))));
 });
 
@@ -185,4 +191,131 @@ test('verify lists every problem, including a failed probe', async () => {
   const r = await verify({ project: 'proj', schedules: 'enabled', indexSource: SOURCE, run, fetch: reply(200, {}) });
   assert.ok(r.problems.some((p) => /beta.*missing/i.test(p)));
   assert.ok(r.problems.some((p) => /alpha/.test(p) && /unauth|probe/i.test(p)));
+});
+
+test('isAncestor: a short sha is refused', () => {
+  const git = () => { throw new Error('must not be called'); };
+  assert.equal(isAncestor('aaaaaaa', SHA_B, git), false);
+  assert.equal(isAncestor(SHA_A, 'bbbbbbb', git), false);
+});
+
+test('probeCallable: sends a 15 second abort signal, and a timeout is a problem naming the function', async () => {
+  let signal;
+  const f = async (url, init) => { signal = init.signal; throw new DOMException('timed out', 'TimeoutError'); };
+  const p = await probeCallable('proj', 'alpha', f);
+  assert.ok(signal instanceof AbortSignal);
+  assert.match(p, /alpha.*timed out/);
+});
+
+test('verify: pausing on a non-stage project is refused before any command runs', async () => {
+  const run = fakeRunner({ funcs: ALL_OK, jobs: [], afterPause: [] });
+  await assert.rejects(verify({ project: 'mcduck-bank-2027', schedules: 'paused', indexSource: SOURCE, run, fetch: unauth }), /refus/i);
+  assert.deepEqual(run.log, []);
+});
+
+test('verify: --allow-pause lets a non-stage project pause', async () => {
+  const run = fakeRunner({ funcs: ALL_OK, jobs: [job('nightly', 'ENABLED'), job('weekly', 'PAUSED')], afterPause: [job('nightly', 'PAUSED'), job('weekly', 'PAUSED')] });
+  const r = await verify({ project: 'other', schedules: 'paused', allowPause: true, indexSource: SOURCE, run, fetch: unauth });
+  assert.deepEqual(r.problems, []);
+});
+
+test('verify: staging announces each job it pauses', async () => {
+  const run = fakeRunner({ funcs: ALL_OK, jobs: [job('nightly', 'PAUSED'), job('weekly', 'ENABLED')], afterPause: [job('nightly', 'PAUSED'), job('weekly', 'PAUSED')] });
+  const lines = [];
+  await verify({ project: 'x-stage', schedules: 'paused', indexSource: SOURCE, run, fetch: unauth, log: (l) => lines.push(l) });
+  assert.deepEqual(lines, [`paused ${jobName('weekly')}`]);
+});
+
+test('verify: production with enabled never pauses', async () => {
+  const run = fakeRunner({ funcs: ALL_OK, jobs: [job('nightly', 'ENABLED'), job('weekly', 'ENABLED')], afterPause: [] });
+  await verify({ project: 'mcduck-bank-2027', schedules: 'enabled', indexSource: SOURCE, run, fetch: unauth });
+  assert.ok(!run.log.some((c) => c.includes('pause')));
+});
+
+// The text parser must agree with what index.js really exports.
+function loadEndpoints() {
+  const script = `
+    const m = require('./index.js');
+    const out = {};
+    for (const [k, v] of Object.entries(m)) out[k] = v.__endpoint;
+    process.stdout.write(JSON.stringify(out));`;
+  const env = {
+    PATH: process.env.PATH,
+    GOOGLE_APPLICATION_CREDENTIALS: '/nonexistent/credentials.json',
+    HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9',
+  };
+  const res = spawnSync(process.execPath, ['-e', script], { cwd: path.join(__dirname, '..', '..'), env, encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+test('expectedFunctions agrees with the real exports by name and kind', () => {
+  const endpoints = loadEndpoints();
+  const callables = Object.keys(endpoints).filter((k) => endpoints[k].callableTrigger).sort();
+  const schedules = Object.keys(endpoints).filter((k) => endpoints[k].scheduleTrigger).sort();
+  assert.equal(callables.length + schedules.length, Object.keys(endpoints).length, 'every export is one of the two kinds');
+  const real = fs.readFileSync(path.join(__dirname, '..', '..', 'index.js'), 'utf8');
+  const parsed = expectedFunctions(real);
+  assert.deepEqual([...parsed.callables].sort(), callables);
+  assert.deepEqual([...parsed.schedules].sort(), schedules);
+});
+
+function cli(argv, { run, fetch: fetchFn = unauth } = {}) {
+  const out = [];
+  const err = [];
+  const r = run || fakeRunner({ funcs: ALL_OK, jobs: [job('nightly', 'ENABLED'), job('weekly', 'ENABLED')], afterPause: [] });
+  return main(argv, {
+    run: r, fetch: fetchFn, indexSource: SOURCE, stdout: (l) => out.push(l), stderr: (l) => err.push(l),
+  }).then((code) => ({ code, out, err, run: r }));
+}
+
+test('main: a clean check exits 0', async () => {
+  const r = await cli(['--project', 'proj', '--schedules', 'enabled']);
+  assert.equal(r.code, 0);
+});
+
+test('main: warnings alone are not fatal but are printed', async () => {
+  const run = fakeRunner({ funcs: [...ALL_OK, fn('stray')], jobs: [job('nightly', 'ENABLED'), job('weekly', 'ENABLED')], afterPause: [] });
+  const r = await cli(['--project', 'proj', '--schedules', 'enabled'], { run });
+  assert.equal(r.code, 0);
+  assert.ok(r.out.some((l) => /warning:.*stray/.test(l)));
+});
+
+test('main: any problem exits non-zero and lists all of them', async () => {
+  const run = fakeRunner({ funcs: [fn('alpha'), fn('nightly')], jobs: [job('nightly', 'PAUSED')], afterPause: [] });
+  const r = await cli(['--project', 'proj', '--schedules', 'enabled'], { run });
+  assert.notEqual(r.code, 0);
+  const text = r.out.join('\n');
+  assert.match(text, /beta.*missing/);
+  assert.match(text, /weekly/);
+  assert.match(text, /nightly.*PAUSED/);
+});
+
+test('main: usage errors exit non-zero before any command', async () => {
+  for (const argv of [[], ['--project', 'p'], ['--project', 'p', '--schedules', 'sometimes']]) {
+    const r = await cli(argv);
+    assert.notEqual(r.code, 0);
+    assert.deepEqual(r.run.log, []);
+  }
+});
+
+test('main: pausing a production project is refused with no command run', async () => {
+  const r = await cli(['--project', 'mcduck-bank-2027', '--schedules', 'paused']);
+  assert.notEqual(r.code, 0);
+  assert.deepEqual(r.run.log, []);
+});
+
+test('main: a half-given ancestor check is refused', async () => {
+  for (const argv of [['--last-deployed', SHA_A], ['--this', SHA_A], ['--last-deployed', '', '--this', SHA_A], ['--last-deployed', 'abc', '--this', SHA_B]]) {
+    const r = await cli(['--project', 'proj', '--schedules', 'enabled', ...argv]);
+    assert.notEqual(r.code, 0, argv.join(' '));
+    assert.deepEqual(r.run.log, []);
+  }
+});
+
+test('main: an ancestor check that git answers true proceeds', async () => {
+  const base = fakeRunner({ funcs: ALL_OK, jobs: [job('nightly', 'ENABLED'), job('weekly', 'ENABLED')], afterPause: [] });
+  const run = (cmd) => (cmd[0] === 'git' ? '' : base(cmd));
+  const r = await cli(['--project', 'proj', '--schedules', 'enabled', '--last-deployed', SHA_A, '--this', SHA_B], { run });
+  assert.equal(r.code, 0);
 });

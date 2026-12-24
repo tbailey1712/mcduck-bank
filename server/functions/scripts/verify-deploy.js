@@ -4,11 +4,13 @@
 // Cloud Scheduler job is in the wanted state, and every callable refuses an unauthenticated call.
 //
 //   node scripts/verify-deploy.js --project <id> --schedules <paused|enabled>
-//        [--last-deployed <sha> --this <sha>]
+//        [--allow-pause] [--last-deployed <sha> --this <sha>]
 //
 // --schedules paused (staging): jobs found enabled are paused and re-checked.
 // --schedules enabled (production): a paused job is a problem; nothing is changed.
-// With --last-deployed and --this, the run is refused unless the former is an ancestor of the latter.
+// --schedules paused is refused unless the project id ends in -stage or --allow-pause is given.
+// With --last-deployed and --this (both full 40-character shas, both required together), the run is refused
+// unless the former is an ancestor of the latter. The checkout needs full history (fetch-depth: 0).
 // Prints names and states only. Exits non-zero, listing every problem.
 // Not deployed: server/firebase.json ignores scripts/**.
 const fs = require('node:fs');
@@ -17,6 +19,8 @@ const { execFileSync } = require('node:child_process');
 
 const REGION = 'us-central1';
 const WARNING = 'warning: ';
+const PROBE_TIMEOUT_MS = 15000;
+const FULL_SHA = /^[0-9a-f]{40}$/i;
 
 // Parses index.js as text (requiring it would initialise Firebase). Recognises both a direct
 // `exports.x = onCall(` / `onSchedule(` and the file's own wrappers `callable(` / `scheduled(`.
@@ -71,8 +75,7 @@ function checkSchedules(expectedNames, jobs, want) {
 
 // gitRunner: (cmd: string[]) => string, throwing on a non-zero exit. An unknown sha is refused (false).
 function isAncestor(lastDeployedSha, thisSha, gitRunner) {
-  const sha = /^[0-9a-f]{7,64}$/i;
-  if (!sha.test(String(lastDeployedSha)) || !sha.test(String(thisSha))) return false;
+  if (!FULL_SHA.test(String(lastDeployedSha)) || !FULL_SHA.test(String(thisSha))) return false;
   try { gitRunner(['git', 'cat-file', '-e', `${lastDeployedSha}^{commit}`]); } catch (e) { return false; }
   try { gitRunner(['git', 'merge-base', '--is-ancestor', lastDeployedSha, thisSha]); return true; } catch (e) { return false; }
 }
@@ -83,10 +86,13 @@ async function probeCallable(project, name, fetchFn) {
   let status;
   let body;
   try {
-    const res = await fetchFn(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"data":{}}' });
+    const res = await fetchFn(url, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"data":{}}', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
     status = res.status;
     body = await res.text();
   } catch (e) {
+    if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) return `callable ${name}: unauth probe timed out after ${PROBE_TIMEOUT_MS / 1000}s`;
     return `callable ${name}: unauth probe failed to connect`;
   }
   let code = null;
@@ -96,7 +102,14 @@ async function probeCallable(project, name, fetchFn) {
 
 const gcloudJson = (run, args) => JSON.parse(run(['gcloud', ...args]) || '[]');
 
-async function verify({ project, schedules, indexSource, run, fetch: fetchFn }) {
+const pauseAllowed = (project, allowPause) => allowPause === true || String(project).endsWith('-stage');
+
+async function verify({
+  project, schedules, allowPause = false, indexSource, run, fetch: fetchFn, log = () => {},
+}) {
+  if (schedules === 'paused' && !pauseAllowed(project, allowPause)) {
+    throw new Error(`refused: --schedules paused only runs on a project ending in -stage (or with --allow-pause); got ${project}`);
+  }
   const expected = expectedFunctions(indexSource);
   const problems = [];
   problems.push(...checkFunctions(expected, gcloudJson(run, ['functions', 'list', '--v2', '--project', project, '--format=json'])));
@@ -106,6 +119,7 @@ async function verify({ project, schedules, indexSource, run, fetch: fetchFn }) 
   if (schedules === 'paused' && result.toPause.length) {
     for (const name of result.toPause) {
       run(['gcloud', 'scheduler', 'jobs', 'pause', name, '--project', project, '--location', REGION]);
+      log(`paused ${name}`);
     }
     result = checkSchedules(expected.schedules, listJobs(), schedules);
   }
@@ -116,39 +130,57 @@ async function verify({ project, schedules, indexSource, run, fetch: fetchFn }) 
   return { problems, expected };
 }
 
+const FLAGS = new Set(['allow-pause']);
+
 function parseArgs(argv) {
   const out = {};
-  for (let i = 0; i < argv.length; i += 2) out[argv[i].replace(/^--/, '')] = argv[i + 1];
+  for (let i = 0; i < argv.length; i += 1) {
+    const key = argv[i].replace(/^--/, '');
+    if (FLAGS.has(key)) out[key] = true;
+    else { out[key] = argv[i + 1] === undefined ? '' : argv[i + 1]; i += 1; }
+  }
   return out;
 }
 
-async function main(argv) {
+const USAGE = 'usage: verify-deploy.js --project <id> --schedules <paused|enabled> [--allow-pause] [--last-deployed <40-hex sha> --this <40-hex sha>] (the ancestor check needs full git history)';
+
+// io: { run, fetch, indexSource, stdout, stderr }, all injectable. Returns the exit code.
+async function main(argv, io) {
+  const { run, fetch: fetchFn, indexSource, stdout, stderr } = io;
   const args = parseArgs(argv);
   if (!args.project || !['paused', 'enabled'].includes(args.schedules)) {
-    console.error('usage: verify-deploy.js --project <id> --schedules <paused|enabled> [--last-deployed <sha> --this <sha>]');
+    stderr(USAGE);
     return 2;
   }
-  const run = (cmd) => execFileSync(cmd[0], cmd.slice(1), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  if (args['last-deployed'] || args.this) {
-    if (!isAncestor(args['last-deployed'], args.this, run)) {
-      console.error('refused: the last deployed commit is not an ancestor of this one (or is unknown)');
+  const hasLast = 'last-deployed' in args;
+  const hasThis = 'this' in args;
+  if (hasLast || hasThis) {
+    if (!hasLast || !hasThis || !isAncestor(args['last-deployed'], args.this, run)) {
+      stderr('refused: the last deployed commit is not a valid ancestor of this one (both full shas are required; unknown or unrelated shas are refused)');
       return 1;
     }
   }
-  const indexSource = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
   let result;
   try {
-    result = await verify({ project: args.project, schedules: args.schedules, indexSource, run, fetch });
+    result = await verify({
+      project: args.project, schedules: args.schedules, allowPause: args['allow-pause'] === true, indexSource, run, fetch: fetchFn, log: stdout,
+    });
   } catch (e) {
-    console.error(`verify failed: ${String(e.message).split('\n')[0]}`);
+    stderr(String(e.message).split('\n')[0]);
     return 1;
   }
   const fatal = result.problems.filter((p) => !p.startsWith(WARNING));
-  for (const p of result.problems) console.log(p);
-  console.log(`${result.expected.callables.length} callables, ${result.expected.schedules.length} schedules checked: ${fatal.length} problem(s)`);
+  for (const p of result.problems) stdout(p);
+  stdout(`${result.expected.callables.length} callables, ${result.expected.schedules.length} schedules checked: ${fatal.length} problem(s)`);
   return fatal.length ? 1 : 0;
 }
 
-module.exports = { expectedFunctions, checkFunctions, checkSchedules, isAncestor, probeCallable, verify, jobName };
+module.exports = { expectedFunctions, checkFunctions, checkSchedules, isAncestor, probeCallable, verify, jobName, main };
 
-if (require.main === module) main(process.argv.slice(2)).then((code) => process.exit(code));
+if (require.main === module) {
+  const run = (cmd) => execFileSync(cmd[0], cmd.slice(1), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const indexSource = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+  main(process.argv.slice(2), {
+    run, fetch, indexSource, stdout: (l) => console.log(l), stderr: (l) => console.error(l),
+  }).then((code) => process.exit(code));
+}
