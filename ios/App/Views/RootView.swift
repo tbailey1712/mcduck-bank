@@ -177,6 +177,8 @@ struct SignedInView: View {
     @State private var sidebarPick: AppSection?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var home: HomeModel
+    /// A manager's own history pushed from Home's "See all" (tab layout only).
+    @State private var showOwnHistory = false
     @State private var transactions: TransactionsModel
     /// Managers only: the queue's listeners also feed the tab's badge, so it runs while any tab is showing.
     @State private var requests: RequestsModel?
@@ -264,7 +266,7 @@ struct SignedInView: View {
         .tint(Theme.gold)
         .environment(gate)
         // The Mac app-menu Sign Out: offered only with nobody mid-send, and it asks the same question the Profile button asks.
-        .focusedSceneValue(\.signOutAction, profile.canSignOut && gate.mayOfferSignOut ? { confirmingSignOut = true } : nil)
+        .focusedSceneValue(\.signOutAction, profile.canSignOut && (settings?.canSignOut ?? true) && gate.mayOfferSignOut ? { confirmingSignOut = true } : nil)
         .confirmationDialog("Sign out of McDuck Bank?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { Task { await profile.signOut() } }
             Button("Cancel", role: .cancel) {}
@@ -359,13 +361,33 @@ struct SignedInView: View {
             selection = fallback
             pushNotice = ErrorStateView.message(for: error)
         }
+        if destination != nil, selection == .home { showOwnHistory = false }   // land on Home itself, not a pushed history
         if destination != nil { sidebarPick = selection }     // in a collapsed split view this also shows the section the route chose
     }
 
     @ViewBuilder private func content(for section: AppSection) -> some View {
         switch section {
         case .home:
-            HomeView(model: home, photoURL: photoURL, onSeeAll: { selection = .transactions })
+            switch AppSection.seeAllDestination(role: identity.role, usesSidebar: usesSidebar) {
+            case .selectTransactions:
+                HomeView(model: home, photoURL: photoURL, onSeeAll: { selection = .transactions })
+            case .pushHistory:
+                NavigationStack {
+                    HomeView(model: home, photoURL: photoURL, onSeeAll: { showOwnHistory = true })
+                        #if os(iOS)
+                        .toolbar(.hidden, for: .navigationBar)
+                        #endif
+                        .navigationDestination(isPresented: $showOwnHistory) {
+                            // The page's own large "Transactions" header is the one title (and the one VoiceOver header).
+                            // Only this pushed path stops the model on pop: the sidebar layout never builds it.
+                            TransactionsView(model: transactions)
+                                #if os(iOS)
+                                .navigationBarTitleDisplayMode(.inline)
+                                #endif
+                                .onDisappear { transactions.stop() }
+                        }
+                }
+            }
         case .transactions:
             TransactionsView(model: transactions)
         case .profile:

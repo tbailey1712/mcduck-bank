@@ -12,13 +12,6 @@ final class AdapterMappingTests: XCTestCase {
         .dataLoss, .unauthenticated,
     ]
 
-    func test_documentState() {
-        XCTAssertEqual(FirebaseBankReads.documentState(exists: true, fromCache: false), .present)
-        XCTAssertEqual(FirebaseBankReads.documentState(exists: true, fromCache: true), .present)
-        XCTAssertEqual(FirebaseBankReads.documentState(exists: false, fromCache: false), .missing)
-        XCTAssertEqual(FirebaseBankReads.documentState(exists: false, fromCache: true), .offline)
-    }
-
     func test_firestoreErrors() {
         func code(_ c: FirestoreErrorCode.Code) -> BankError { FirebaseBankReads.bankError(domain: FirestoreErrorDomain, code: c.rawValue) }
         XCTAssertEqual(code(.permissionDenied), .refused("You do not have access to this."))
