@@ -76,7 +76,7 @@ redact() {
     -e 's/com\.googleusercontent\.apps\.[^ "\\]+/<redacted-google-scheme>/g' \
     -e 's/([Tt]eam ?(ID|Id|id)?[ :=]*)"[^"]*"/\1"<redacted>"/g' \
     -e 's/(Apple (Development|Distribution): )[^(]*\(/\1<redacted> (/g' \
-    -e 's/(Apple (Development|Distribution): )[^(")]+("|$)/\1<redacted>\3/g' \
+    -e 's/(Apple (Development|Distribution): )[^()"]+("|\)|$)/\1<redacted>\3/g' \
     -e 's/(Apple (Development|Distribution)[^()]*)\([A-Z0-9]{10}\)/\1(<redacted>)/g' \
     -e 's/(teamID[ =:]+)[A-Za-z0-9]+/\1<redacted>/g' \
     -e 's#https://[^ ]*@[^ ]*sentry[^ ]*#<redacted-dsn>#g'

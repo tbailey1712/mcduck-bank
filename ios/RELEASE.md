@@ -3,7 +3,7 @@
 Pushing a version tag builds the app on GitHub and uploads it to TestFlight (`.github/workflows/app-release.yml`):
 
 1. Job `stage` (environment `app-release`) uploads the **Stage** app (`com.mcducklabs.mcduckbank.stage`) at once.
-2. Job `production` (environment `app-release-production`) waits for your approval, then uploads the **Production** app (`com.mcducklabs.mcduckbank`) from the same tag.
+2. Job `production` (environment `app-release-production`) waits for your approval, then uploads the **Production** app (`com.mcducklabs.mcduckbank`) from the same tag. A newer tag's Production job waits behind an older run that is still waiting for Production approval, so approve or reject the older run first.
 
 ## Cut a release
 

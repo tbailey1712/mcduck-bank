@@ -9,18 +9,18 @@ This is the one order for everything that is not live yet. The other runbooks gi
 **Merging this branch is itself the first pipeline deploy.** `deploy.yml` lists its own path, and this branch changes it, so the merge starts a deploy. If you merge before setup, nothing in Google is reached, but GitHub creates an unprotected `staging` environment on its own, and the run ends with a `failure` record. So do the steps in this order.
 
 1. **Push the branch and open a pull request.** You push. CI runs. If it fails: nothing is live, fix and push again.
-2. **Terraform on staging, then on production** (`server/terraform/README.md`, sections 1 to 4). You do each project: the plan is shown to you, you give the go-ahead, then apply, then the second change (point-in-time recovery). If it fails: the apps and functions are untouched. Terraform has added only some of the identity and settings. Run the plan again. Never apply a plan you have not been shown. This step also creates the `functions-runtime` account that the functions run as; it must exist before the first deploy to that project (see "Functions run as `functions-runtime`").
+2. **Terraform on staging, then on production** (`server/terraform/README.md`, sections 1 to 4). You do each project: the plan is shown to you, you give the go-ahead, then apply, then the second change (point-in-time recovery). That change edits the tracked `staging.tfvars` and `production.tfvars`: commit those edits to the same pull request before the merge, so the repository describes what is applied and a later plan does not undo it. If it fails: the apps and functions are untouched. Terraform has added only some of the identity and settings. Run the plan again. Never apply a plan you have not been shown. This step also creates the `functions-runtime` account that the functions run as; it must exist before the first deploy to that project (see "Functions run as `functions-runtime`").
 3. **`scripts/github-settings.sh`**: the dry run, then `--apply`, then `--verify` (see "One-time setup", section 1). You run it as the repository admin. If it fails: environments are protected first, so a failure leaves them protected. It is safe to run again. Nothing is deployed.
 4. **Environment secrets and variables** (see "One-time setup", section 2; the values come from Terraform, `server/terraform/README.md` section 5). You set them. Only after step 3 shows "all protections in place". If it fails: nothing is live. A deploy would stop at sign-in to Google.
 5. **First-run checklist on both projects** (below). You do it. If it fails: nothing is live. The only change is the cleanup policy, which is harmless.
 6. **Merge the pull request.** You merge. This starts the first deploy (see the paragraph above).
-7. **Staging deploy.** It runs by itself; verify fails until the four job tokens are updated by hand ("Functions run as `functions-runtime`"). After it, Tony signs in, makes and confirms one request on the Stage app; a staging schedule is run on demand only if he agrees. If it fails: staging only. The production job does not start.
-8. **You approve production**, after reading the staging result and not within an hour of a scheduled run; update the four job tokens straight after its functions step. If it fails: see "When a deploy fails twice" and "The deploy step passed but the check failed".
+7. **Staging deploy.** It runs by itself; the align step makes the four job tokens follow their functions. After it, Tony signs in, makes and confirms one request on the Stage app; a staging schedule is run on demand only if he agrees. If it fails: staging only. The production job does not start.
+8. **You approve production**, after reading the staging result and not within an hour of a scheduled run. If it fails: see "When a deploy fails twice" and "The deploy step passed but the check failed".
 9. **Make `app` a required check**, once it has passed on a hosted runner (see "Making the app check required"). You change one line and run `--apply`. If you skip it: `app` is not required, and nothing else changes.
 10. **Apple setup and the app-release secrets** (`ios/RELEASE.md`, "One-time setup"). You do it. If it fails: nothing is live. No tag exists yet.
 11. **The first tag** (`ios/RELEASE.md`, "Cut a release"). You push it and approve its production job. If it fails: nothing in Google changes. TestFlight may have no new build.
 
-**If a hosted-runner change breaks `server` or `terraform`.** Both are required checks. If a change to a runner label or image makes one of them fail, even a pull request that reverts it cannot merge. Only you can unblock it. In GitHub: Settings, Rules, Rulesets, `main-requires-pull-request-and-checks`, Edit. Remove the failing check from "Require status checks" (or set Enforcement to Disabled). Merge the revert. Then restore the ruleset: run `scripts/github-settings.sh --apply`, then `--verify`. Do not leave the ruleset weakened.
+**If a hosted-runner change breaks `server` or `terraform`.** Both are required checks. If a change to a runner label or image makes one of them fail, a pull request runs its own version of the workflow, so first try the fix in a pull request (a change to the runner label or image in that pull request is what its checks will run). Only if the break is on GitHub's side and no repository change can fix it (for example the runner label no longer exists for anyone), you unblock it by hand. In GitHub: Settings, Rules, Rulesets, `main-requires-pull-request-and-checks`, Edit. Remove the failing check from "Require status checks" (or set Enforcement to Disabled). Merge the fix. Then restore the ruleset: run `scripts/github-settings.sh --apply`, then `--verify`. Do not leave the ruleset weakened.
 
 ## Who the production gate is
 
@@ -43,6 +43,10 @@ Confirm on the first runs: how a production run that is waiting for approval int
 ### The guard
 
 Before anything is deployed, `.github/scripts/last-deployed.js` reads GitHub's deployment record of that environment, newest first, and stops at the newest deployment whose latest status is `success`: that one was itself guarded, so it already descends from everything before it. Every `failure` or `error` record newer than it also counts as "may be live" (a failed run can still have changed the project). The commit being deployed must descend from that success and from each of those failures, or the job stops. Records still waiting or in progress, or marked `inactive`, are not counted. If the newest 500 records contain no success and the list does not end there (a long run of stale non-success records), or the API fails, the job fails: it never deploys blind. In that case see "Recovery when the guard cannot see the window". On the first deploy of a project that was set up first, there is no record and the log says so. If the merge came before setup, the first run left a `failure` record: every later commit descends from it, so the guard passes.
+
+### The align step
+
+Between the deploy step and verify, `server/functions/scripts/align-schedules.js` makes each scheduled job's token follow its function's deployed account (see "Functions run as `functions-runtime`"). It does not run if the deploy step failed.
 
 ### What the verify step checks
 
@@ -94,7 +98,7 @@ That is the hand step: run those commands (staging has already deleted the funct
 
 ### The precheck cannot tell the codebase
 
-The precheck fails closed. A function labelled `server` that `index.js` does not export is a removed function. A deployed function whose name matches an export, but whose `firebase-functions-codebase` label is missing or names another codebase, is ambiguous. The same holds if no function carries the label although some names match. The check then refuses with "cannot tell which codebase these functions belong to" and the names, and deploys nothing. First action: look at one function's labels (`gcloud functions describe <name> --v2 --region us-central1 --project mcduck-bank-2027 --format="value(labels)"`). If the label is genuinely absent on every function (for example the project was never deployed with a current CLI), deploy once by hand with `firebase deploy --only functions --project mcduck-bank-2027` after reviewing by eye that no function is missing from `index.js`: that deploy labels the functions, and the next pipeline run passes. Do not remove the check.
+The precheck fails closed. A function labelled `server` that `index.js` does not export is a removed function. A deployed function whose name matches an export, but whose `firebase-functions-codebase` label is missing or names another codebase, is ambiguous. The same holds if no function carries the label although some names match. The check then refuses with "cannot tell which codebase these functions belong to" and the names, and deploys nothing. First action: if the label names ANOTHER codebase, stop: that function was deployed by someone or something else, so find out who deployed it and why before any deploy; do not redeploy over it. If the label is merely absent, look at one function's labels (`gcloud functions describe <name> --v2 --region us-central1 --project mcduck-bank-2027 --format="value(labels)"`). If the label is genuinely absent on every function (for example the project was never deployed with a current CLI), deploy once by hand with `firebase deploy --only functions --project mcduck-bank-2027` after reviewing by eye that no function is missing from `index.js`: that deploy labels the functions, and the next pipeline run passes. Do not remove the check.
 
 The retry-policy and `minInstances` aborts happen before anything is released, so they cannot half-update. A declarative-security change is the one other prompt the CLI refuses without `--force` in the release phase, so it can leave the same half-update. It is not checked beforehand (no function here uses it). First action if production shows it: run the verify script as in "The deploy step passed but the check failed", compare the live functions with `index.js`, and fix forward by a new pull request or the emergency rollback. The pre-deploy check does not look for these; only the removed-function case is covered.
 
@@ -142,12 +146,13 @@ You need `server/functions/.env.<project-id>` with `FROM_EMAIL` and `DEFAULT_BAN
 firebase deploy --only firestore:indexes --project mcduck-bank-2027-stage
 firebase deploy --only functions --project mcduck-bank-2027-stage
 firebase deploy --only firestore:rules --project mcduck-bank-2027-stage
+(cd functions && node scripts/align-schedules.js --project mcduck-bank-2027-stage)
 (cd functions && node scripts/verify-deploy.js --project mcduck-bank-2027-stage --schedules paused)
 ```
 
 Why this order: an index takes time to build and a function that runs a new query fails until it exists, so indexes go first. Rules take effect immediately and may assume the new function behaviour, and a function never depends on a rule (it uses the Admin SDK, which ignores rules), so rules go last. The pipeline's single command does not control this order; the hand order is the safe one.
 
-Do staging first, then the same with `mcduck-bank-2027` and `--schedules enabled`. A hand deploy leaves no GitHub record. After any hand deploy, nothing older than that commit may be approved in the pipeline (see the rollback section).
+The align line moves each scheduled job's token to its function's account (see "Functions run as `functions-runtime`"); run it after the functions deploy and before verify. Do staging first, then the same with `mcduck-bank-2027` and `--schedules enabled`. A hand deploy leaves no GitHub record. After any hand deploy, nothing older than that commit may be approved in the pipeline (see the rollback section).
 
 ## Functions run as `functions-runtime`
 
@@ -155,22 +160,17 @@ The 18 functions run as their own least-privilege account, not the default compu
 
 **It must exist before any deploy that names it.** Apply Terraform on a project before the first deploy from this commit to it (step 2 of "Rollout from today"), by hand or by pipeline.
 
-**One-time step on the first deploy to each project: the four job tokens.** On an update the CLI replaces each scheduled function's invoker with the new account but does NOT change an existing Cloud Scheduler job's token (it compares only schedule, time zone, deadline and retry settings). Until the token is changed, the job calls the function as the old account and is refused (403), silently, because `retryCount` is 0. So straight after the functions step of the first deploy to a project, and not within an hour of a scheduled run (daily `reconcile` runs at 04:00 Chicago time; the others monthly), run for each of `rateCheck`, `payInterest`, `sendMonthlyStatements`, `reconcile`:
+**The job tokens follow the functions automatically.** On an update the CLI sets each scheduled function's invoker to the new account but does NOT change the token account of an existing Cloud Scheduler job (it compares only schedule, time zone, deadline and retry settings). So after the functions deploy, `server/functions/scripts/align-schedules.js --project <project-id>` makes each of the four jobs (`rateCheck`, `payInterest`, `sendMonthlyStatements`, `reconcile`) call its function as the account the function actually runs as. It changes nothing but a job's token account, is safe to run any number of times, keeps a paused job paused and never resumes or pauses an enabled one, and prints job names only. The pipeline runs it after the deploy step and before verify, in both jobs; by hand see "Deploy by hand" and the emergency rollback.
 
-```sh
-gcloud scheduler jobs update http firebase-schedule-<function>-us-central1 --location=us-central1 --project=<project-id> \
-  --oidc-service-account-email=functions-runtime@<project-id>.iam.gserviceaccount.com
-```
-
-The verify step reports a job whose token is not the account; on the first deploy it fails until this is done, and passing it afterwards is the proof. (Jobs the CLI creates new already carry the right token.) On staging the jobs are paused; the command works the same.
+Why it matters: while the default compute account holds Editor (which includes `run.routes.invoke`), a job still on the old token keeps working, so a missed run does not stop the schedules today. It would break silently if Editor is ever removed from the default account, and in the REVERSE direction it breaks at once: after a rollback to a commit without the option, a job left on `functions-runtime` is refused, because `functions-runtime` has no project-wide invoke right (only the per-function invoker the CLI sets, which the rollback points back at the default account). Do not run production within an hour of a scheduled run (daily `reconcile` runs at 04:00 Chicago time; the others monthly).
 
 **Failures and the first action for each:**
 - *"account does not exist"* (or "service account ... not found") in the functions step: Terraform was not applied on that project. Nothing was changed for that function. Apply Terraform (plan shown to the owner first), then re-run the job.
 - *Verify: `function X: runs as ... want functions-runtime@...`:* the deploy did not move that function. Read the functions step's log for X; re-run the job once.
-- *Verify: `schedule X: job ... calls the function as ... (its token)`:* the job token step above was missed or is stale. Run the `gcloud scheduler jobs update http` command for X. Money-moving schedules are not running correctly until then.
+- *Verify: `schedule X: job ... calls the function as ... (its token)`:* the align step did not run or failed. Read its log, then run `node scripts/align-schedules.js --project <project-id>` from `server/functions/` and re-run verify. Left alone this is harmless only while Editor stays on the default account (see above).
 - *Permission denied at run time* (a callable fails with `PERMISSION_DENIED` in the logs, for example on a user lookup, a claims update, a push send, a Firestore access or a secret): the account lacks a permission. First action: roll back (below) if production, then add that one permission in `server/terraform/identity.tf` (custom role `functionsRuntime`), never a broad role, and apply with the owner's go-ahead. Do not grant the default account's roles to it.
 
-**Rollback (redeploy without the option):** remove `serviceAccount` from the shared options in `index.js` (or roll back to an older commit) and deploy. The functions return to the default compute account and the CLI re-points each invoker to it, but, as above, it leaves the four job tokens on `functions-runtime`. Straight after, run the same `gcloud scheduler jobs update http` command for each job with `--oidc-service-account-email` set to the default compute account's address. That address contains the project number, so read it from your private tfvars file (`runtime_service_account_email`) into a shell variable; never type it into a tracked file or an issue. The verify step run with the older `index.js` reports a job token that differs from its function's account, so a missed job shows up. The account and its grants can stay.
+**Rollback (redeploy without the option):** remove `serviceAccount` from the shared options in `index.js` (or roll back to an older commit) and deploy. The functions return to the default compute account and the CLI re-points each invoker to it. Then `align-schedules.js` moves the four job tokens back to the account their functions run as (the pipeline does it; by hand and in the emergency rollback it is part of the steps). The verify step run with the older `index.js` reports a job token that differs from its function's account, so a missed job shows up. The account and its grants can stay.
 
 ## Roll back
 
@@ -182,39 +182,50 @@ When production is broken now and the pipeline is too slow. The danger after a h
 
 1. **Decide which commit to roll back to.** Look at `main`'s history (`git log --oneline origin/main`). If the bad change was the newest merge, the last good commit is the one before it. If other commits were merged after the bad one, they are in production too: rolling back to the commit before the bad one removes them as well. Either pick the newest commit that does not contain the bad change and is known good (a commit before the bad one is always safe), accepting that the later merges are removed for now; or, if the later merges must stay, do not roll back by hand: revert only the bad commit through the normal pipeline instead.
 2. **Stop approvals.** Open each waiting "Deploy server" run and reject its production deployment. Any waiting run that contains the bad change would put it back.
-3. **Deploy it by hand to production** from a clean checkout of that commit (it must be on `main`). Do it in two blocks, in one terminal, from the repository root. The first block only checks. The second deploys.
+3. **Deploy it by hand to production** from a fresh copy of the repository at that exact commit, in a temporary directory, never in your own checkout (so your working changes cannot end up in production and nothing of yours is switched or cleaned). It must be on `main`. Do it in three blocks, in one terminal, started from the repository root. Block 1 only builds the copy and checks it. Block 2 deploys. Block 3 removes the copy.
 
-   **Block 1, the checks.** Every line prints OK, CLEAN or STOP. If any line prints STOP, do not paste block 2. Replace `<last-good-commit>` first.
-
-```sh
-git fetch origin main
-git switch --detach <last-good-commit>
-test -z "$(git status --short)" && echo "CLEAN" || echo "STOP: working tree not clean"
-git merge-base --is-ancestor HEAD origin/main && echo "ON MAIN: OK" || echo "STOP: not on main"
-npm ci --prefix server/functions >/dev/null && echo "DEPENDENCIES: OK" || echo "STOP: dependencies did not install"
-test -f server/functions/.env.mcduck-bank-2027 && echo "ENV FILE: OK" || echo "STOP: server/functions/.env.mcduck-bank-2027 is missing"
-CHECK="$(mktemp -d)/verify-deploy.js"
-git show origin/main:server/functions/scripts/verify-deploy.js > "$CHECK" && echo "SCRIPT COPY: OK" || echo "STOP: could not read the script from origin/main"
-node "$CHECK" --project mcduck-bank-2027 --precheck-removed --index server/functions/index.js && echo "PRECHECK: OK" || echo "STOP: do not deploy"
-```
-
-   **Block 2, the deploy.** Paste it only if block 1 printed no STOP, in the same terminal (it uses `$CHECK`). It stops at the first deploy that fails.
+   **Block 1, the copy and the checks.** Replace `<last-good-commit>` with the commit's full 40 characters (copy it from `git log --format=%H origin/main`). Each line prints OK or STOP. After the first STOP the later checks are skipped, and the last line says whether block 2 may be pasted. The only thing copied in from your checkout is the production env file (`server/functions/.env.mcduck-bank-2027`, git-ignored; it is not printed).
 
 ```sh
-(cd server && firebase deploy --only firestore:indexes --project mcduck-bank-2027) \
-  && (cd server && firebase deploy --only functions --project mcduck-bank-2027) \
-  && (cd server && firebase deploy --only firestore:rules --project mcduck-bank-2027) \
-  || echo "STOP: a deploy step failed. Find out what is live before anything else."
-node "$CHECK" --project mcduck-bank-2027 --schedules enabled --index server/functions/index.js && echo "VERIFY: OK" || echo "STOP: the verify failed, production may be half-updated"
+R=<last-good-commit>; ROOT="$(pwd)"; ALLOK=1
+git fetch origin main && echo "FETCH: OK" || { echo "STOP: fetch failed"; ALLOK=0; }
+WT="$(mktemp -d)/rollback"
+[ "$ALLOK" = 1 ] && { git worktree add --detach "$WT" "$R" >/dev/null 2>&1 && echo "WORKTREE: OK" || { echo "STOP: could not create the copy at that commit"; ALLOK=0; }; }
+[ "$ALLOK" = 1 ] && { [ "$(cd "$WT" && git rev-parse HEAD)" = "$R" ] && echo "COMMIT: OK" || { echo "STOP: the copy is not at the commit you gave (use all 40 characters)"; ALLOK=0; }; }
+[ "$ALLOK" = 1 ] && { git merge-base --is-ancestor "$R" origin/main && echo "ON MAIN: OK" || { echo "STOP: that commit is not on main"; ALLOK=0; }; }
+[ "$ALLOK" = 1 ] && { cp "$ROOT/server/functions/.env.mcduck-bank-2027" "$WT/server/functions/.env.mcduck-bank-2027" 2>/dev/null && echo "ENV FILE: OK" || { echo "STOP: server/functions/.env.mcduck-bank-2027 is missing in your checkout"; ALLOK=0; }; }
+[ "$ALLOK" = 1 ] && { (cd "$WT" && npm ci --prefix server/functions >/dev/null) && echo "DEPENDENCIES: OK" || { echo "STOP: dependencies did not install"; ALLOK=0; }; }
+SCRIPTS="$(mktemp -d)"; CHECK="$SCRIPTS/verify-deploy.js"; ALIGN="$SCRIPTS/align-schedules.js"
+[ "$ALLOK" = 1 ] && { git show origin/main:server/functions/scripts/verify-deploy.js > "$CHECK" && [ -s "$CHECK" ] && echo "VERIFY SCRIPT COPY: OK" || { echo "STOP: could not read verify-deploy.js from origin/main"; ALLOK=0; }; }
+[ "$ALLOK" = 1 ] && { git show origin/main:server/functions/scripts/align-schedules.js > "$ALIGN" && [ -s "$ALIGN" ] && echo "ALIGN SCRIPT COPY: OK" || { echo "STOP: could not read align-schedules.js from origin/main"; ALLOK=0; }; }
+[ "$ALLOK" = 1 ] && { (cd "$WT" && node "$CHECK" --project mcduck-bank-2027 --precheck-removed --index server/functions/index.js) && echo "PRECHECK: OK" || { echo "STOP: do not deploy"; ALLOK=0; }; }
+[ "$ALLOK" = 1 ] && cd "$WT" && echo "ALL CHECKS: OK. Block 2 may be pasted (you are now inside the copy)." || echo "STOP: a check failed. Do not paste block 2. Run block 3 to remove the copy."
 ```
 
-   The pre-deploy check runs from the copy of the script on `origin/main`, because an older commit's script may not have `--precheck-removed`: it would print its usage text and exit, and you could carry on. The copy uses only Node built-ins and needs nothing beside it. `--index` tells it which `index.js` holds the wanted functions: the rollback target's own. Without `--index` it reads the `index.js` beside itself, which a copy in a temporary folder does not have.
+   **Block 2, the deploy.** Paste it only if block 1 ended with "ALL CHECKS: OK". It refuses to start anywhere but inside the copy, and stops at the first deploy step that fails. The align step moves each scheduled job's token to the account its function now runs as.
 
-   `server/functions/.env.mcduck-bank-2027` must exist, as in "Deploy by hand".
+```sh
+if [ "$ALLOK" = 1 ] && [ "$(pwd -P)" = "$(cd "$WT" && pwd -P)" ]; then
+  (cd server && firebase deploy --only firestore:indexes --project mcduck-bank-2027) \
+    && (cd server && firebase deploy --only functions --project mcduck-bank-2027) \
+    && (cd server && firebase deploy --only firestore:rules --project mcduck-bank-2027) \
+    && node "$ALIGN" --project mcduck-bank-2027 --index server/functions/index.js \
+    || echo "STOP: a deploy step failed. Find out what is live before anything else."
+  node "$CHECK" --project mcduck-bank-2027 --schedules enabled --index server/functions/index.js && echo "VERIFY: OK" || echo "STOP: the verify failed, production may be half-updated"
+else
+  echo "STOP: not inside the copy made by block 1 (or block 1 did not pass). Nothing was deployed."
+fi
+```
 
-   **Rolling back to a commit from before this branch.** There, `server/functions/.env.<project>` was not yet ignored by git. The CLEAN line then prints `STOP: working tree not clean` and `git status --short` shows `?? server/functions/.env.mcduck-bank-2027`. That one line is expected: you need that file. Run `git status --short`. If that is the only line, carry on. If there is any other line, it is a real STOP: do not deploy. Do not delete the file, and never commit it.
+   **Block 3, remove the copy.** Always, when you are done or when block 1 stopped. The copy holds the production env file, so it must not be left in a temporary directory; `--force` is needed because that file is untracked.
 
-   If the precheck prints delete commands, a function that exists in production but not in the older commit (added by the bad change) is live. Run the printed command, with `--project mcduck-bank-2027`, then start block 1 again from the precheck line. It is a stop, not a warning: without `--force` the CLI would otherwise abort half way. If it says it cannot tell which codebase the functions belong to, see "The precheck cannot tell the codebase".
+```sh
+cd "$ROOT" && { [ -e "$WT" ] || { echo "NO COPY TO REMOVE: OK"; false; }; } && { git worktree remove --force "$WT" && echo "COPY REMOVED: OK" || echo "STOP: the copy is still there: $WT"; }
+```
+
+   The pre-deploy check and the align step run from the copies of the scripts on `origin/main`, because an older commit's scripts may not have `--precheck-removed` or may not exist: an old `verify-deploy.js` would print its usage text and exit, and you could carry on. The copies use only Node built-ins and need nothing beside them. `--index` tells them which `index.js` holds the wanted functions: the rollback target's own. Without `--index` they read the `index.js` beside themselves, which a copy in a temporary folder does not have.
+
+   If the precheck prints delete commands, a function that exists in production but not in the older commit (added by the bad change) is live. Run the printed command, with `--project mcduck-bank-2027`, then paste block 1 again from the precheck line. It is a stop, not a warning: without `--force` the CLI would otherwise abort half way. If it says it cannot tell which codebase the functions belong to, see "The precheck cannot tell the codebase".
 
 4. **Merge the revert** of the bad commit through a pull request, then approve only that run's production deployment. The pipeline's record only knows about pipeline deploys; until the revert has gone through, the record says the bad commit is the newest that may be live, and the guard correctly refuses anything older than it. The revert descends from the bad commit, so it passes. **The revert-based deploy is a no-op only if the bad commit was the newest merge.** If later commits were merged after it, the hand rollback removed them too, and the revert-based deploy brings them back; that is intended, because they do not contain the bad change, but check that before approving.
 5. **Never cancel a deploy job while it is running.** A cancelled deploy can leave the project half-updated. If one was cancelled, treat the project as possibly on that commit: run the verify script by hand (`node scripts/verify-deploy.js --project <project-id> --schedules <paused|enabled>` from `server/functions/`) and compare the live functions with `index.js` before approving anything.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploys rules, indexes and functions from server/ to $GCP_PROJECT_ID.
 #   DEPLOY_FORCE=true   adds --force (staging): the CLI then also deletes functions removed from source and indexes
-#                       missing from the index file, and sets the artifact cleanup policy without asking.
+#                       missing from the index file.
 #   DEPLOY_FORCE=false  no --force (production): the CLI deletes nothing unattended. See server/DEPLOY.md.
 # There is deliberately no default: the caller must choose.
 # Runs the deploy at most twice. The output is filtered because the Actions logs are public: URLs are removed and any
