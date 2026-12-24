@@ -246,6 +246,13 @@ public final class RequestsModel {
         return owner.displayName
     }
 
+    /// The display name of an account the accounts listener holds (for example the manager who decided a request), or nil.
+    public func accountName(for uid: String) -> String? {
+        guard case .loaded(let accts) = accounts, let a = accts.first(where: { $0.id == uid }) else { return nil }
+        let n = a.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return n.isEmpty ? nil : n
+    }
+
     /// "Available $980.00 · Balance $1,000.00", or nil when the owner's account is not known.
     nonisolated public static func ownerAmountsText(_ owner: Account?) -> String? {
         guard let owner else { return nil }

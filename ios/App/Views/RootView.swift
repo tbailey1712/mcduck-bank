@@ -381,7 +381,7 @@ struct SignedInView: View {
         case .profile:
             ProfileView(model: profile, photoURL: photoURL)
         case .requests:
-            if let requests { RequestsView(model: requests) } else { PlaceholderSectionView(section: section) }
+            if let requests { RequestsView(model: requests, reads: reads) } else { PlaceholderSectionView(section: section) }
         case .customers:
             if let customers { CustomersView(model: customers, identity: identity, reads: reads, calls: calls, openUid: $openCustomer) }
             else { PlaceholderSectionView(section: section) }

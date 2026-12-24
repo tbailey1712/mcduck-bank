@@ -4,43 +4,13 @@ import BankCore
 /// The manager's Requests tab (design: manager_requests_mobile and its empty, loading and error states).
 struct RequestsView: View {
     let model: RequestsModel
-    @State private var approving: Approval?
-    @State private var rejecting: RejectTarget?
+    let reads: BankReading
+    @State private var sheet: RequestActionSheetModel?
     @State private var releasing: String?
     #if DEBUG
     @State private var debugTriedApprove = false
     #endif
     @Environment(\.horizontalSizeClass) private var sizeClass
-
-    private struct RejectTarget: Identifiable {
-        let request: WithdrawalRequest
-        let owner: Account?
-        var id: String { request.id }
-    }
-
-    /// What the confirmation names: a withdrawal (person and amount) or a rate change.
-    private enum Approval: Identifiable {
-        case withdrawal(WithdrawalRequest, Account?)
-        case rate(RateChange)
-        var id: String {
-            switch self {
-            case .withdrawal(let r, _): return r.id
-            case .rate(let c): return c.id
-            }
-        }
-        var question: String {
-            switch self {
-            case .withdrawal(let r, let o): return RequestsModel.approveQuestion(r, owner: o)
-            case .rate(let c): return RequestsModel.approveRateQuestion(c)
-            }
-        }
-        var detail: String {
-            switch self {
-            case .withdrawal: return "The money moves now."
-            case .rate: return RequestsModel.rateTakesEffectText
-            }
-        }
-    }
 
     var body: some View {
         ScrollView {
@@ -66,6 +36,11 @@ struct RequestsView: View {
                         ForEach(items, id: \.id) { item in card(item) }
                     }
                 }
+                if model.identity.role == .manager {
+                    CompletedRequestsSection(model: model, onAction: { item, action in
+                        open(action, request: item.request, owner: item.owner)
+                    })
+                }
             }
             .padding(.horizontal, Theme.Spacing.pageMargin)
             .padding(.vertical, Theme.Spacing.gutterLg)
@@ -73,27 +48,14 @@ struct RequestsView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Theme.surface)
-        .alert(approving?.question ?? "", isPresented: approvingBinding, presenting: approving) { approval in
-            Button("Approve") { confirm(approval) }
-            Button("Cancel", role: .cancel) {}
-        } message: { approval in
-            Text(approval.detail)
-        }
         .alert("Decide differently?", isPresented: releasingBinding) {
             Button("Decide differently") { if let id = releasing { model.releaseDecision(id) } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(RequestsModel.releaseWarning)
         }
-        .sheet(item: $rejecting) { target in
-            let request = target.request
-            RejectNoteSheet(request: request, owner: target.owner,
-                            onReject: { note in
-                                rejecting = nil
-                                let model = self.model
-                                Task { await model.reject(request, reason: note) }
-                            },
-                            onClose: { rejecting = nil })
+        .sheet(item: $sheet) { model in
+            RequestActionSheet(model: model)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Theme.surfaceContainer)
@@ -102,10 +64,6 @@ struct RequestsView: View {
         #if DEBUG
         .onChange(of: model.items) { _, value in debugActions(value) }
         #endif
-    }
-
-    private var approvingBinding: Binding<Bool> {
-        Binding(get: { approving != nil }, set: { if !$0 { approving = nil } })
     }
 
     private var releasingBinding: Binding<Bool> {
@@ -131,29 +89,29 @@ struct RequestsView: View {
         switch item {
         case .withdrawal(let request, let owner):
             RequestCard(request: request, owner: owner, model: model,
-                        onApprove: { approving = .withdrawal(request, owner) },
-                        onReject: { rejecting = RejectTarget(request: request, owner: owner) },
+                        onApprove: { open(.approve, request: request, owner: owner) },
+                        onReject: { open(.reject, request: request, owner: owner) },
                         onRelease: { releasing = request.id })
         case .rateChange(let change):
             RateChangeCard(change: change, model: model,
-                           onApprove: { approving = .rate(change) },
-                           onReject: { let m = model; Task { await m.rejectRate(change) } },
+                           onApprove: { openRate(.approveRate, change) },
+                           onReject: { openRate(.rejectRate, change) },
                            onRelease: { releasing = change.id })
         }
     }
 
-    private func confirm(_ approval: Approval) {
-        let model = self.model
-        switch approval {
-        case .withdrawal(let r, _): Task { await model.approve(r) }
-        case .rate(let c): Task { await model.approveRate(c) }
-        }
+    private func open(_ action: RequestActionSheetModel.Action, request: WithdrawalRequest, owner: Account?) {
+        sheet = RequestActionSheetModel(action: action, request: request, owner: owner, requests: model, reads: reads)
+    }
+
+    private func openRate(_ action: RequestActionSheetModel.Action, _ change: RateChange) {
+        sheet = RequestActionSheetModel(action: action, change: change, requests: model, reads: reads)
     }
 
     #if DEBUG
-    /// `-requestsApprove` / `-requestsReject` (screenshots only): open the confirmation or the note sheet for the first request.
+    /// `-requestsApprove` / `-requestsReject` (screenshots only): open the approve or reject sheet for the first request.
     private func debugActions(_ value: Loadable<[RequestsModel.Item]>) {
-        guard case .loaded(let all) = value, approving == nil, rejecting == nil, releasing == nil else { return }
+        guard case .loaded(let all) = value, sheet == nil, releasing == nil else { return }
         let args = DebugLaunch.arguments
         if args.contains("-requestsFailApprove") {      // the wrapped calls fail Approve with `internal`: show the kept decision
             if !debugTriedApprove, let first = all.first(where: { if case .withdrawal = $0 { return true } else { return false } }),
@@ -166,81 +124,12 @@ struct RequestsView: View {
         }
         for item in all {
             guard case .withdrawal(let r, let o) = item else { continue }
-            if args.contains("-requestsApprove") { approving = .withdrawal(r, o) }
-            if args.contains("-requestsReject") { rejecting = RejectTarget(request: r, owner: o) }
+            if args.contains("-requestsApprove") { open(.approve, request: r, owner: o) }
+            if args.contains("-requestsReject") { open(.reject, request: r, owner: o) }
             break
         }
     }
     #endif
-}
-
-/// The reject sheet: the layout of the reverse sheet, with an optional note.
-struct RejectNoteSheet: View {
-    let request: WithdrawalRequest
-    let owner: Account?
-    let onReject: (String?) -> Void
-    let onClose: () -> Void
-    @State private var note = ""
-    @FocusState private var focused: Bool
-
-    private var problem: String? { RequestsModel.reasonProblem(note) }
-
-    var body: some View {
-        rejectBody
-            // A typed note must survive a notification tap: the gate holds the route while this sheet is open.
-            .registersAsSendingSheet()
-    }
-
-    private var rejectBody: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.gutterLg) {
-            HStack {
-                Text("Reject request").textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.onSurfaceVariant)
-                        .frame(width: 44, height: 44)
-                        .background(Circle().fill(Theme.surfaceContainerHigh).frame(width: 32, height: 32))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close")
-            }
-            Text("Rejecting: \(Money.format(request.amount)) for \(RequestsModel.ownerName(owner))")
-                .textStyle(Theme.Typography.bodyLg).foregroundStyle(Theme.onSurfaceVariant)
-                .accessibilityLabel("Rejecting \(DisplayText.spoken(request.amount)) for \(RequestsModel.ownerName(owner))")
-            VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) {
-                Text("Add a note (optional)").textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.onSurface)
-                    .accessibilityHidden(true)
-                TextField("", text: $note, prompt: Text("Enter a note").foregroundStyle(Theme.onSurfaceVariant.opacity(0.6)))
-                    .textStyle(Theme.Typography.bodyLg)
-                    .foregroundStyle(Theme.onSurface)
-                    .focused($focused)
-                    .submitLabel(.done)
-                    .onSubmit { focused = false }
-                    .padding(.horizontal, Theme.Spacing.gutterLg)
-                    .frame(minHeight: 50)
-                    .background(Theme.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
-                    .accessibilityLabel("Add a note (optional)")
-                Text(problem ?? "The note is saved with the request and sent to the person who asked.")
-                    .textStyle(Theme.Typography.labelSm)
-                    .foregroundStyle(problem == nil ? Theme.onSurfaceVariant : Theme.softRed)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Button { onReject(note) } label: { Text("Reject request") }
-                .buttonStyle(DestructiveButtonStyle())
-                .disabled(problem != nil)
-                .accessibilityLabel("Reject \(DisplayText.spoken(request.amount)) for \(RequestsModel.ownerName(owner))")
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, Theme.Spacing.pageMargin)
-        .padding(.top, Theme.Spacing.gutterMd)
-        .padding(.bottom, Theme.Spacing.gutterLg)
-        #if os(macOS)
-        .frame(width: 440, height: 360)
-        #endif
-    }
 }
 
 /// Soft red action (design: the reverse sheet's button).
@@ -261,13 +150,13 @@ struct DestructiveButtonStyle: ButtonStyle {
 
 #if DEBUG
 #Preview("Queue") {
-    RequestsView(model: previewModel(.normal))
+    RequestsView(model: previewModel(.normal), reads: PreviewBank(.normal))
 }
 #Preview("Loading") {
-    RequestsView(model: previewModel(.loading))
+    RequestsView(model: previewModel(.loading), reads: PreviewBank(.loading))
 }
 #Preview("Error") {
-    RequestsView(model: previewModel(.failing))
+    RequestsView(model: previewModel(.failing), reads: PreviewBank(.failing))
 }
 @MainActor private func previewModel(_ mode: PreviewBank.Mode) -> RequestsModel {
     let bank = PreviewBank(mode)
