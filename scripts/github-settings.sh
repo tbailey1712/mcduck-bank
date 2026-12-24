@@ -2,7 +2,12 @@
 # Applies the repository's GitHub settings with the `gh` CLI of whoever runs it.
 #
 #   scripts/github-settings.sh            dry run (default): reads settings, prints every change it would make
-#   scripts/github-settings.sh --apply    makes the changes
+#   scripts/github-settings.sh --apply    makes the changes, then reads them back (summary below)
+#   scripts/github-settings.sh --verify   reads the settings back and checks them; changes nothing
+#
+# Order matters: environments (with their branch/tag policies and reviewers) are protected FIRST, then the Actions
+# settings, then the rulesets. A failure at a later call therefore leaves the environments already protected.
+# Nothing in server/DEPLOY.md's secrets step may be run before --apply has succeeded and the summary shows OK.
 #
 # Idempotent: every write is a PUT of the wanted state, or a create-if-missing / update-by-id.
 # Prints the name of each API call. Sets no secrets and no variables (see server/DEPLOY.md).
@@ -19,10 +24,14 @@ case "${1:-}" in
   "") ;;
   --apply) APPLY=1 ;;
   --dry-run) ;;
-  *) echo "usage: $0 [--apply]" >&2; exit 2 ;;
+  --verify) VERIFY_ONLY=1 ;;
+  *) echo "usage: $0 [--apply | --verify]" >&2; exit 2 ;;
 esac
+VERIFY_ONLY="${VERIFY_ONLY:-0}"
 
-if [ "$APPLY" -eq 1 ]; then echo "== APPLYING to $REPO =="; else echo "== DRY RUN for $REPO (reads only; pass --apply to change anything) =="; fi
+if [ "$VERIFY_ONLY" -eq 1 ]; then echo "== VERIFY $REPO (reads only) =="
+elif [ "$APPLY" -eq 1 ]; then echo "== APPLYING to $REPO =="
+else echo "== DRY RUN for $REPO (reads only; pass --apply to change anything) =="; fi
 
 # read PATH [gh api args...]: always performed.
 read_api() {
@@ -46,11 +55,98 @@ write_api() {
   return 0
 }
 
+# api_exists PATH: 0 if it exists, 1 on HTTP 404, anything else aborts the script.
+api_exists() {
+  local out
+  echo "API read   GET $1 (existence check)" >&2
+  if out=$(gh api "$1" 2>&1 >/dev/null); then return 0; fi
+  case "$out" in
+    *"HTTP 404"*) return 1 ;;
+    *) echo "error: unexpected failure reading $1: $out" >&2; exit 1 ;;
+  esac
+}
+
+# env_setup NAME KIND PATTERN REVIEWER(yes|no)
+# The environment PUT REPLACES the reviewer list, by design: re-running the script restores exactly the wanted
+# reviewers (none, or the authenticated user) and removes any other.
+env_setup() {
+  local name=$1 kind=$2 pattern=$3 reviewer=$4 reviewers='[]'
+  [ "$reviewer" = yes ] && reviewers="[{\"type\":\"User\",\"id\":$USER_ID}]"
+  echo "-- Environment $name: $kind $pattern only, reviewer: $reviewer"
+  write_api PUT "/repos/$REPO/environments/$name" <<JSON
+{"wait_timer": 0, "prevent_self_review": false, "reviewers": $reviewers,
+ "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+JSON
+  local existing="" found=0 pid ptype pname
+  if api_exists "/repos/$REPO/environments/$name"; then
+    existing=$(read_api "/repos/$REPO/environments/$name/deployment-branch-policies" \
+      --jq '.branch_policies[] | "\(.id)\t\(.type // "branch")\t\(.name)"')
+  else
+    echo "   (environment does not exist yet; its policy list would start empty)"
+  fi
+  while IFS=$'\t' read -r pid ptype pname; do
+    [ -z "$pid" ] && continue
+    if [ "$ptype" = "$kind" ] && [ "$pname" = "$pattern" ]; then found=1
+    else write_api DELETE "/repos/$REPO/environments/$name/deployment-branch-policies/$pid" </dev/null; fi
+  done <<<"$existing"
+  if [ "$found" -eq 0 ]; then
+    write_api POST "/repos/$REPO/environments/$name/deployment-branch-policies" <<JSON
+{"name": "$pattern", "type": "$kind"}
+JSON
+  fi
+}
+
+# verify_env NAME KIND PATTERN REVIEWER_COUNT: reads back and prints one line; sets BAD=1 on a mismatch.
+verify_env() {
+  local name=$1 kind=$2 pattern=$3 want=$4 got policies
+  got=$(read_api "/repos/$REPO/environments/$name" \
+    --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers | length] | add // 0')
+  policies=$(read_api "/repos/$REPO/environments/$name/deployment-branch-policies" \
+    --jq '[.branch_policies[] | "\(.type // "branch"):\(.name)"] | sort | join(",")')
+  if [ "$got" = "$want" ] && [ "$policies" = "$kind:$pattern" ]; then
+    echo "OK        environment $name: policies [$policies], reviewers $got"
+  else
+    echo "MISMATCH  environment $name: policies [$policies] (want $kind:$pattern), reviewers $got (want $want)"; BAD=1
+  fi
+}
+
+verify_ruleset() { # name
+  local line
+  line=$(read_api "/repos/$REPO/rulesets" --jq ".[] | select(.name == \"$1\") | \"\(.name) enforcement=\(.enforcement)\"")
+  if [ "$line" = "$1 enforcement=active" ]; then echo "OK        ruleset $line"
+  else echo "MISMATCH  ruleset $1: ${line:-missing}"; BAD=1; fi
+}
+
+verify_all() {
+  BAD=0
+  echo "== Read-back =="
+  verify_env staging branch main 0
+  verify_env production branch main 1
+  verify_env app-release tag 'v*' 0
+  verify_env app-release-production tag 'v*' 1
+  local tok
+  tok=$(read_api "/repos/$REPO/actions/permissions/workflow" \
+    --jq '"default_workflow_permissions=\(.default_workflow_permissions) can_approve_pull_request_reviews=\(.can_approve_pull_request_reviews)"')
+  if [ "$tok" = "default_workflow_permissions=read can_approve_pull_request_reviews=false" ]; then echo "OK        $tok"
+  else echo "MISMATCH  $tok"; BAD=1; fi
+  verify_ruleset "$MAIN_RULESET"
+  verify_ruleset "$TAG_RULESET"
+  if [ "$BAD" -eq 0 ]; then echo "== all protections in place =="; else echo "== NOT SAFE: fix the MISMATCH lines, then re-run --apply =="; return 1; fi
+}
+
 # --- the authenticated user (required reviewer), looked up now, never hard-coded
 USER_ID=$(read_api /user --jq .id)
 case "$USER_ID" in ''|*[!0-9]*) echo "could not read the authenticated user id" >&2; exit 1 ;; esac
 
-# --- Actions settings
+if [ "$VERIFY_ONLY" -eq 1 ]; then verify_all; exit $?; fi
+
+# --- 1. environments first
+env_setup staging branch main no
+env_setup production branch main yes
+env_setup app-release tag 'v*' no
+env_setup app-release-production tag 'v*' yes
+
+# --- 2. Actions settings
 echo "-- Actions: read-only workflow token, Actions cannot approve pull requests"
 write_api PUT "/repos/$REPO/actions/permissions/workflow" <<'JSON'
 {"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}
@@ -61,7 +157,7 @@ write_api PUT "/repos/$REPO/actions/permissions/fork-pr-contributor-approval" <<
 {"approval_policy":"all_external_contributors"}
 JSON
 
-# --- rulesets (created or updated by name; ProtectBranch is never listed in the lookup below)
+# --- 3. rulesets (created or updated by name; ProtectBranch is never listed in the lookup below)
 ruleset_id() { # name -> id or empty
   read_api "/repos/$REPO/rulesets" --jq ".[] | select(.name == \"$1\") | .id"
 }
@@ -77,7 +173,7 @@ upsert_ruleset() { # name, JSON on stdin
   fi
 }
 
-echo "-- Ruleset $MAIN_RULESET: pull request (no required approvals) and checks server, app, terraform on main"
+echo "-- Ruleset $MAIN_RULESET: pull request (no required approvals) and checks server, terraform on main"
 upsert_ruleset "$MAIN_RULESET" <<JSON
 {
   "name": "$MAIN_RULESET",
@@ -96,7 +192,6 @@ upsert_ruleset "$MAIN_RULESET" <<JSON
       "strict_required_status_checks_policy": false,
       "required_status_checks": [
         {"context": "server"},
-        {"context": "app"},
         {"context": "terraform"}]}}
   ]
 }
@@ -115,40 +210,8 @@ upsert_ruleset "$TAG_RULESET" <<JSON
 }
 JSON
 
-# --- environments
-# env_setup NAME KIND PATTERN REVIEWER(yes|no)
-env_setup() {
-  local name=$1 kind=$2 pattern=$3 reviewer=$4 reviewers='[]'
-  [ "$reviewer" = yes ] && reviewers="[{\"type\":\"User\",\"id\":$USER_ID}]"
-  echo "-- Environment $name: $kind $pattern only, reviewer: $reviewer"
-  write_api PUT "/repos/$REPO/environments/$name" <<JSON
-{"wait_timer": 0, "prevent_self_review": false, "reviewers": $reviewers,
- "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
-JSON
-  local existing found=0 pid ptype pname
-  echo "API read   GET /repos/$REPO/environments/$name (existence check)" >&2
-  if [ "$APPLY" -eq 0 ] && ! gh api "/repos/$REPO/environments/$name" >/dev/null 2>&1; then
-    echo "   (environment does not exist yet; its policy list would start empty)"
-    existing=""
-  else
-    existing=$(read_api "/repos/$REPO/environments/$name/deployment-branch-policies" \
-      --jq '.branch_policies[] | "\(.id)\t\(.type // "branch")\t\(.name)"')
-  fi
-  while IFS=$'\t' read -r pid ptype pname; do
-    [ -z "$pid" ] && continue
-    if [ "$ptype" = "$kind" ] && [ "$pname" = "$pattern" ]; then found=1
-    else write_api DELETE "/repos/$REPO/environments/$name/deployment-branch-policies/$pid" </dev/null; fi
-  done <<<"$existing"
-  if [ "$found" -eq 0 ]; then
-    write_api POST "/repos/$REPO/environments/$name/deployment-branch-policies" <<JSON
-{"name": "$pattern", "type": "$kind"}
-JSON
-  fi
-}
-
-env_setup staging branch main no
-env_setup production branch main yes
-env_setup app-release tag 'v*' no
-env_setup app-release-production tag 'v*' yes
-
-echo "== done ($([ "$APPLY" -eq 1 ] && echo applied || echo "dry run: nothing was changed")) =="
+if [ "$APPLY" -eq 1 ]; then
+  verify_all
+else
+  echo "== dry run: nothing was changed =="
+fi

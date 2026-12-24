@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# Deploys rules, indexes and functions from server/ to $GCP_PROJECT_ID. Runs the deploy at most twice: the
-# Firebase CLI can exit non-zero when it cannot set the artifact cleanup policy although every function deployed.
-# The output is filtered because the Actions logs are public: URLs are removed and any run of 10 or more digits
-# (project numbers) is masked. Every other line, including all success, warning and error lines, is kept.
-# No `set -x`, and the parameter file is never printed.
+# Deploys rules, indexes and functions from server/ to $GCP_PROJECT_ID.
+#   DEPLOY_FORCE=true   adds --force (staging): the CLI then also deletes functions removed from source and indexes
+#                       missing from the index file, and sets the artifact cleanup policy without asking.
+#   DEPLOY_FORCE=false  no --force (production): the CLI deletes nothing unattended. See server/DEPLOY.md.
+# There is deliberately no default: the caller must choose.
+# Runs the deploy at most twice. The output is filtered because the Actions logs are public: URLs are removed and any
+# run of 10 or more digits (project numbers) is masked. Every other line, including all success, warning and error
+# lines, is kept. No `set -x`, and the parameter file is never printed.
 set -uo pipefail
 : "${GCP_PROJECT_ID:?}"
+case "${DEPLOY_FORCE:-}" in
+  true) force_args=(--force) ;;
+  false) force_args=() ;;
+  *) echo "DEPLOY_FORCE must be true or false" >&2; exit 2 ;;
+esac
 
 filter() {
   sed -E -u \
@@ -17,7 +25,7 @@ deploy_once() {
   (
     cd server || exit 1
     firebase deploy --only firestore:rules,firestore:indexes,functions \
-      --project "$GCP_PROJECT_ID" --non-interactive --force 2>&1 | filter
+      --project "$GCP_PROJECT_ID" --non-interactive ${force_args[@]+"${force_args[@]}"} 2>&1 | filter
     exit "${PIPESTATUS[0]}"
   )
 }

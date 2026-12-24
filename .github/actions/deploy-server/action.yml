@@ -1,0 +1,87 @@
+name: Deploy server
+description: >-
+  Deploys server/ (Firestore rules, indexes and functions) to one project and verifies it. Used by the staging and
+  production jobs of deploy.yml. The job, not this action, owns the environment, the permissions and the concurrency
+  group. Secrets arrive as inputs and are masked in the logs because the values are secrets.
+
+inputs:
+  environment:
+    description: GitHub environment name (staging or production); selects which deployment record the guard reads.
+    required: true
+  schedules:
+    description: paused (staging) or enabled (production), for verify-deploy.js.
+    required: true
+  force:
+    description: "true passes --force to firebase deploy (staging); false does not (production)."
+    required: true
+  project-id:
+    required: true
+  workload-identity-provider:
+    required: true
+  service-account:
+    required: true
+  from-email:
+    required: true
+  default-bank-id:
+    required: true
+  github-token:
+    description: The job token (needs deployments read) for the deployment-record lookup.
+    required: true
+  firebase-tools-version:
+    description: Exact firebase-tools version; keep equal to ci.yml.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: "22"
+    # Dependencies are installed before any credential exists, so install scripts never run with the deployer identity.
+    - name: Install tools and dependencies
+      shell: bash
+      env:
+        FIREBASE_TOOLS_VERSION: ${{ inputs.firebase-tools-version }}
+      run: |
+        set -euo pipefail
+        npm install -g "firebase-tools@${FIREBASE_TOOLS_VERSION}"
+        npm ci --prefix server/functions
+    - name: Find the deployed commits and refuse an older one
+      id: last
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+      run: node .github/scripts/last-deployed.js
+    - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+      with:
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+    - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+    - name: Write the functions parameter file
+      shell: bash
+      env:
+        GCP_PROJECT_ID: ${{ inputs.project-id }}
+        FROM_EMAIL: ${{ inputs.from-email }}
+        DEFAULT_BANK_ID: ${{ inputs.default-bank-id }}
+      run: bash .github/scripts/write-env-file.sh
+    - name: Deploy rules, indexes and functions
+      shell: bash
+      env:
+        GCP_PROJECT_ID: ${{ inputs.project-id }}
+        DEPLOY_FORCE: ${{ inputs.force }}
+      run: bash .github/scripts/deploy-server.sh
+    - name: Verify the deploy
+      shell: bash
+      working-directory: server/functions
+      env:
+        GCP_PROJECT_ID: ${{ inputs.project-id }}
+        SCHEDULES: ${{ inputs.schedules }}
+        LAST_DEPLOYED: ${{ steps.last.outputs.sha }}
+      run: bash ../../.github/scripts/verify-server.sh
+    - name: Delete the functions parameter file
+      if: always()
+      shell: bash
+      env:
+        GCP_PROJECT_ID: ${{ inputs.project-id }}
+      run: rm -f "server/functions/.env.${GCP_PROJECT_ID}"

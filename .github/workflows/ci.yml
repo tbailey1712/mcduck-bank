@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
   workflow_call:
+    inputs:
+      # deploy.yml passes false: the app build does not gate a server deploy. Pull requests and pushes
+      # (where `inputs` is empty) always run the app job.
+      include_app:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -51,6 +57,8 @@ jobs:
         run: npm run test:e2e
 
   app:
+    # format() turns false into 'false' and an absent input into '', so only an explicit false skips the job.
+    if: ${{ format('{0}', inputs.include_app) != 'false' }}
     # The README requires Xcode 27.2. Hosted images may not carry it yet: if the select step
     # fails, change XCODE_VERSION (and the runner label) to what the image offers.
     runs-on: macos-26

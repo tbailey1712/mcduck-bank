@@ -2,3 +2,5 @@ node_modules/
 *.log
 .secret.local
 migration-reports/
+functions/.env.*
+!functions/.env.demo-mcduck
