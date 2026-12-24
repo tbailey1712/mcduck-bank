@@ -19,7 +19,7 @@
 // --schedules paused is refused unless the project id ends in -stage or --allow-pause is given.
 // With --last-deployed and --this (both full 40-character shas, both required together), the run is refused
 // unless the former is an ancestor of the latter. The checkout needs full history (fetch-depth: 0).
-// Runtime account: when the given index.js names the functions-runtime account (code lines only), every function must run
+// Runtime account: when the given index.js uses a serviceAccount option in its shared options (BASE), every function must run
 // as functions-runtime@<project> and every schedule's job token must be that account. When it does not (an emergency
 // rollback to an older commit, whose functions legitimately run as the default account) the account is not required,
 // but a job token that differs from its own function's account is still reported.
@@ -50,8 +50,21 @@ function expectedFunctions(indexSource) {
 
 const RUNTIME_ACCOUNT_ID = 'functions-runtime';
 const runtimeAccountEmail = (project) => `${RUNTIME_ACCOUNT_ID}@${project}.iam.gserviceaccount.com`;
-// True when a code line (not a // comment) of index.js names the account.
-const expectsRuntimeAccount = (indexSource) => new RegExp(`^(?!\\s*//).*${RUNTIME_ACCOUNT_ID}@`, 'm').test(indexSource);
+// True when the shared options of index.js (the `const BASE = { ... };` object) name a serviceAccount, i.e. the functions
+// really are asked to run as the dedicated account. Judged by that use, not by a constant that may be left behind:
+// removing the option alone is a rollback. Comments are ignored.
+function expectsRuntimeAccount(indexSource) {
+  const code = String(indexSource).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
+  const m = /\bconst\s+BASE\s*=\s*\{([\s\S]*?)\}\s*;/.exec(code);
+  return m ? /\bserviceAccount\b\s*[:,}]|\bserviceAccount\s*$/.test(m[1]) : false;
+}
+// Names an account for a message. Messages never carry an address (it can contain a project number).
+const accountLabel = (email) => {
+  if (!email) return 'no account';
+  if (String(email).startsWith(`${RUNTIME_ACCOUNT_ID}@`)) return RUNTIME_ACCOUNT_ID;
+  if (/compute@[^@]*gserviceaccount\.com$/.test(email)) return 'the default account';
+  return 'another account';
+};
 const functionAccount = (f) => (f && f.serviceConfig && f.serviceConfig.serviceAccountEmail) || null;
 
 const shortName = (resource) => String(resource.name || '').split('/').pop();
@@ -68,7 +81,7 @@ function checkFunctions(expected, listed, account) {
     if (!f) problems.push(`function ${name}: missing`);
     else if (f.state !== 'ACTIVE') problems.push(`function ${name}: state ${f.state}, want ACTIVE`);
     else if (account && functionAccount(f) !== account) {
-      problems.push(`function ${name}: runs as ${functionAccount(f) || '(no service account reported)'}, want ${account}`);
+      problems.push(`function ${name}: runs as ${functionAccount(f) ? accountLabel(functionAccount(f)) : '(no service account reported)'}, want ${accountLabel(account)}`);
     }
   }
   const known = new Set(wanted.map((n) => n.toLowerCase()));
@@ -98,7 +111,7 @@ function checkSchedules(expectedNames, jobs, want, opts = {}) {
     const token = j.httpTarget && j.httpTarget.oidcToken && j.httpTarget.oidcToken.serviceAccountEmail;
     const wantToken = account || functionAccount(fnByName.get(fnName.toLowerCase()));
     if (token && wantToken && token !== wantToken) {
-      problems.push(`schedule ${fnName}: job ${name} calls the function as ${token} (its token), want ${wantToken}`);
+      problems.push(`schedule ${fnName}: job ${name} calls the function as ${accountLabel(token)} (its token), want ${accountLabel(wantToken)}`);
     }
   }
   return { problems, toPause };

@@ -473,10 +473,14 @@ test('a copy in a temporary directory runs with --index and needs no index.js be
 
 // ---- runtime account (functions-runtime) ----
 const ACCOUNT = 'functions-runtime@proj-x.iam.gserviceaccount.com';
-const DEFAULT_ACCOUNT = 'default-compute@proj-x.iam.gserviceaccount.com'; // made up; stands for the project's default account
+const DEFAULT_ACCOUNT = 'compute@developer.gserviceaccount.com'; // made up (no project number); stands for the project's default account
+const OTHER_ACCOUNT = 'someone-else@proj-x.iam.gserviceaccount.com';
 const fnAs = (name, email, state = 'ACTIVE') => ({ ...fn(name, state), serviceConfig: email === undefined ? {} : { serviceAccountEmail: email } });
 const jobAs = (name, email, state = 'ENABLED') => ({ ...job(name, state), httpTarget: { oidcToken: { serviceAccountEmail: email } } });
-const NEW_SOURCE = `${SOURCE}\nconst BASE = { serviceAccount: expr\`functions-runtime@\${projectID}.iam.gserviceaccount.com\` };\n`;
+// The shape of the real index.js: a constant for the address, used in the shared options.
+const RUNTIME_LINE = 'const RUNTIME_ACCOUNT = expr`functions-runtime@${projectID}.iam.gserviceaccount.com`;';
+const NEW_SOURCE = `${SOURCE}\n${RUNTIME_LINE}\nconst BASE = { region: 'us-central1', memory: '256MiB', serviceAccount: RUNTIME_ACCOUNT };\n`;
+const NO_ADDRESS = (text) => !text.includes('@') && !text.includes('iam.gserviceaccount');
 
 test('runtimeAccountEmail builds the address for the project', () => {
   assert.equal(runtimeAccountEmail('proj-x'), ACCOUNT);
@@ -486,23 +490,41 @@ test('expectsRuntimeAccount: true only when the index.js names the account in co
   assert.equal(expectsRuntimeAccount(NEW_SOURCE), true);
   assert.equal(expectsRuntimeAccount(SOURCE), false);
   assert.equal(expectsRuntimeAccount("// serviceAccount: 'functions-runtime@'\nconst a = 1;"), false);
+  assert.equal(expectsRuntimeAccount("const BASE = { region: 'us-central1',\n  // serviceAccount: RUNTIME_ACCOUNT,\n};"), false);
+});
+
+test('expectsRuntimeAccount: removing the serviceAccount option alone is a rollback, though the constant is left behind', () => {
+  const removed = `${SOURCE}\n${RUNTIME_LINE}\nconst BASE = { region: 'us-central1', memory: '256MiB' };\n`;
+  assert.equal(expectsRuntimeAccount(removed), false);
+  assert.equal(expectsRuntimeAccount(`${SOURCE}\n${RUNTIME_LINE}\nconst BASE = {\n  region: 'us-central1',\n  serviceAccount: RUNTIME_ACCOUNT,\n  memory: '256MiB',\n};\n`), true);
+  assert.equal(expectsRuntimeAccount(`${SOURCE}\nconst BASE = { serviceAccount: expr\`functions-runtime@\${projectID}.iam.gserviceaccount.com\`, region: 'x' };\n`), true);
+});
+
+test('verify: an index.js whose option was removed (constant left behind) passes with functions on the default account', async () => {
+  const removed = `${SOURCE}\n${RUNTIME_LINE}\nconst BASE = { region: 'us-central1' };\n`;
+  const funcs = [fnAs('alpha', DEFAULT_ACCOUNT), fnAs('beta', DEFAULT_ACCOUNT), fnAs('nightly', DEFAULT_ACCOUNT), fnAs('weekly', DEFAULT_ACCOUNT)];
+  const jobs = [jobAs('nightly', DEFAULT_ACCOUNT), jobAs('weekly', DEFAULT_ACCOUNT)];
+  const r = await verify({ project: 'proj-x', schedules: 'enabled', indexSource: removed, run: fakeRunner({ funcs, jobs, afterPause: [] }), fetch: unauth });
+  assert.deepEqual(r.problems, []);
 });
 
 test('expectsRuntimeAccount: the real index.js names it', () => {
   assert.equal(expectsRuntimeAccount(fs.readFileSync(path.join(__dirname, '..', '..', 'index.js'), 'utf8')), true);
 });
 
-test('checkFunctions: a function on another account fails, naming the function and both accounts', () => {
-  const p = checkFunctions(EXPECTED, [fnAs('alpha', ACCOUNT), fnAs('beta', DEFAULT_ACCOUNT), fnAs('nightly', ACCOUNT)], ACCOUNT);
-  assert.equal(p.length, 1);
-  assert.match(p[0], /function beta/);
-  assert.ok(p[0].includes(DEFAULT_ACCOUNT) && p[0].includes(ACCOUNT));
+test('checkFunctions: a function on another account fails, naming the function and the accounts without an address', () => {
+  const p = checkFunctions(EXPECTED, [fnAs('alpha', ACCOUNT), fnAs('beta', DEFAULT_ACCOUNT), fnAs('nightly', OTHER_ACCOUNT)], ACCOUNT);
+  assert.equal(p.length, 2);
+  assert.equal(p[0], 'function beta: runs as the default account, want functions-runtime');
+  assert.equal(p[1], 'function nightly: runs as another account, want functions-runtime');
+  assert.ok(NO_ADDRESS(p.join('\n')));
 });
 
 test('checkFunctions: a function with no account reported fails, naming the function', () => {
   const p = checkFunctions(EXPECTED, [fnAs('alpha', ACCOUNT), fnAs('beta', undefined), fnAs('nightly', ACCOUNT)], ACCOUNT);
   assert.equal(p.length, 1);
   assert.match(p[0], /function beta.*no service account/);
+  assert.ok(NO_ADDRESS(p[0]));
 });
 
 test('checkFunctions: all on the account is ok', () => {
@@ -518,6 +540,8 @@ test('checkSchedules: with the account expected, a job whose token is another ac
   const r = checkSchedules(['nightly'], [jobAs('nightly', DEFAULT_ACCOUNT)], 'enabled', { account: ACCOUNT, functions: [fnAs('nightly', ACCOUNT)] });
   assert.equal(r.problems.length, 1);
   assert.match(r.problems[0], /schedule nightly.*token/);
+  assert.ok(NO_ADDRESS(r.problems[0]), r.problems[0]);
+  assert.equal(r.problems[0], 'schedule nightly: job firebase-schedule-nightly-us-central1 calls the function as the default account (its token), want functions-runtime');
   assert.deepEqual(checkSchedules(['nightly'], [jobAs('nightly', ACCOUNT)], 'enabled', { account: ACCOUNT, functions: [fnAs('nightly', ACCOUNT)] }).problems, []);
 });
 
@@ -525,6 +549,8 @@ test('checkSchedules: with no account expected, a job token that differs from it
   const r = checkSchedules(['nightly'], [jobAs('nightly', ACCOUNT)], 'enabled', { account: null, functions: [fnAs('nightly', DEFAULT_ACCOUNT)] });
   assert.equal(r.problems.length, 1);
   assert.match(r.problems[0], /schedule nightly.*token/);
+  assert.ok(NO_ADDRESS(r.problems[0]), r.problems[0]);
+  assert.match(r.problems[0], /as functions-runtime \(its token\), want the default account/);
 });
 
 test('checkSchedules: with no account expected and a matching or unreadable token, nothing is reported', () => {
