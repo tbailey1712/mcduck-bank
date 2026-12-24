@@ -808,4 +808,58 @@ final class SettingsModelTests: XCTestCase {
         XCTAssertEqual(reads.accountsListeners.activeCount, 0)
         XCTAssertEqual(reads.pendingRateChangesListeners.activeCount, 0)
     }
+
+    // MARK: Sign out waits for a send
+
+    func test_signOut_isAllowedWhenNothingIsOut() {
+        let (m, _, _) = loaded()
+        XCTAssertTrue(m.canSignOut)
+        XCTAssertFalse(m.hasSendInFlight)
+        XCTAssertNil(m.signOutBlockedHint)
+    }
+
+    func test_signOut_disabledWhileStatementsSend_thenEnabledOnSuccess() async {
+        let (m, _, calls) = loaded()
+        let held = calls.enqueuePending(.sendStatements)
+        let t = Task { await m.sendStatements() }
+        await held.waitUntilEntered()
+        XCTAssertFalse(m.canSignOut)
+        XCTAssertTrue(m.hasSendInFlight)
+        XCTAssertEqual(m.signOutBlockedHint, SettingsModel.signOutBlockedText)
+        held.succeed(StatementsResult(year: 2026, month: 12, sent: 0, skipped: 0))
+        await t.value
+        XCTAssertTrue(m.canSignOut)
+        XCTAssertNil(m.signOutBlockedHint)
+    }
+
+    func test_signOut_enabledAgainWhenStatementsSendFails() async {
+        let (m, _, calls) = loaded()
+        let held = calls.enqueuePending(.sendStatements)
+        let t = Task { await m.sendStatements() }
+        await held.waitUntilEntered()
+        XCTAssertFalse(m.canSignOut)
+        held.fail(BankError.refused("No."))
+        await t.value
+        XCTAssertTrue(m.canSignOut)
+    }
+
+    func test_signOut_disabledWhileProposingAndWhileChangingRegistration() async {
+        let (m, _, calls) = loaded()
+        let held = calls.enqueuePending(.updateBankSettings)
+        m.premiumText = "-1.89"
+        let p = Task { await m.proposePremium() }
+        await held.waitUntilEntered()
+        XCTAssertFalse(m.canSignOut)
+        held.succeed("rc-1" as String?)
+        _ = await p.value
+        XCTAssertTrue(m.canSignOut)
+
+        let held2 = calls.enqueuePending(.updateBankSettings)
+        let r = Task { await m.setRegistration(true) }
+        await held2.waitUntilEntered()
+        XCTAssertFalse(m.canSignOut)
+        held2.succeed(String?.none as Any)
+        await r.value
+        XCTAssertTrue(m.canSignOut)
+    }
 }

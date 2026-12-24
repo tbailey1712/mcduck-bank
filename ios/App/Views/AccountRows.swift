@@ -144,9 +144,11 @@ struct EnvironmentRow: View {
     }
 }
 
-/// Sign out, with a confirmation, progress while it runs, and no second tap while it does.
+/// Sign out, with a confirmation, progress while it runs, and no second tap while it does. `blockedHint` is non-nil while
+/// something else (a Settings send) forbids signing out: the button is disabled and VoiceOver says why.
 struct SignOutButton: View {
     let isRunning: Bool
+    var blockedHint: String? = nil
     let action: () -> Void
     @State private var confirming = false
 
@@ -162,8 +164,9 @@ struct SignOutButton: View {
             }
         }
         .buttonStyle(SecondaryButtonStyle(tint: Theme.softRed))
-        .disabled(isRunning)
+        .disabled(isRunning || blockedHint != nil)
         .accessibilityLabel(isRunning ? "Signing out" : "Sign out")
+        .accessibilityHint(blockedHint ?? "")
         .confirmationDialog("Sign out of McDuck Bank?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Sign out", role: .destructive, action: action)
             Button("Cancel", role: .cancel) {}

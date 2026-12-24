@@ -272,7 +272,7 @@ struct SignedInView: View {
         .tint(Theme.gold)
         .environment(gate)
         // The Mac app-menu Sign Out: offered only with nobody mid-send, and it asks the same question the Profile button asks.
-        .focusedSceneValue(\.signOutAction, profile.canSignOut && gate.mayOfferSignOut ? { confirmingSignOut = true } : nil)
+        .focusedSceneValue(\.signOutAction, profile.canSignOut && (settings?.canSignOut ?? true) && gate.mayOfferSignOut ? { confirmingSignOut = true } : nil)
         .confirmationDialog("Sign out of McDuck Bank?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { Task { await profile.signOut() } }
             Button("Cancel", role: .cancel) {}

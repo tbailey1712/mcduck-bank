@@ -84,6 +84,15 @@ public final class SettingsModel {
     public private(set) var registrationFailure: BankError?
 
     public private(set) var isSendingStatements = false
+    /// Why Sign out is disabled while a send is out (the accessibility hint).
+    public static let signOutBlockedText = "Available when the send finishes."
+
+    /// True while a premium proposal, a registration change or a statements send is waiting for the server.
+    public var hasSendInFlight: Bool { isProposing || isChangingRegistration || isSendingStatements }
+    /// Signing out mid-send would discard the kept key and the result, so Sign out waits for the send to finish or fail.
+    public var canSignOut: Bool { !hasSendInFlight }
+    public var signOutBlockedHint: String? { canSignOut ? nil : Self.signOutBlockedText }
+
     public private(set) var statementsResult: StatementsResult?
     public private(set) var statementsFailure: BankError?
     private var resultFollowedUnknown = false

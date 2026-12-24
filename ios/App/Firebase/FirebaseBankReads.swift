@@ -38,6 +38,8 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         private let lock = NSLock()
         private var registration: ListenerRegistration?
         private var stopped = false
+        /// Runs once, when the listener is stopped (cancels the gate's pending wait).
+        var onStop: (() -> Void)?
         func set(_ r: ListenerRegistration) {
             lock.lock(); defer { lock.unlock() }
             if stopped { r.remove() } else { registration = r }
@@ -48,6 +50,9 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
             stopped = true
             registration?.remove()
             registration = nil
+            let hook = onStop
+            onStop = nil
+            hook?()
         }
     }
 
@@ -60,13 +65,6 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         if let d = v as? [String: Any] { return plain(d) }
         if let a = v as? [Any] { return a.map(plainValue) }
         return v
-    }
-
-    enum DocumentState: Equatable { case present, missing, offline }
-
-    /// A document that is not there but was answered from the cache means "no connection", not "does not exist".
-    static func documentState(exists: Bool, fromCache: Bool) -> DocumentState {
-        exists ? .present : (fromCache ? .offline : .missing)
     }
 
     /// Pure mapping of a Firestore error code (raw value) to what the person sees.
@@ -97,56 +95,67 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
     }
 
-    private func decodeAll<T>(_ snap: QuerySnapshot, _ one: (String, [String: Any]) throws -> T) -> [T] {
-        decodeDocs(snap.documents, one)
-    }
+    /// Which skipped documents were already logged and reported on this listener, so the repeat delivery that follows a
+    /// cache-to-server change (same documents) does not report them again. Used on the main thread only.
+    private final class SeenSkips: @unchecked Sendable { var keys = Set<String>() }
 
-    private func decodeDocs<T>(_ docs: [QueryDocumentSnapshot], _ one: (String, [String: Any]) throws -> T) -> [T] {
+    private func decodeDocs<T>(_ docs: [QueryDocumentSnapshot], seen: SeenSkips,
+                               _ one: (String, [String: Any]) throws -> T) -> [T] {
         let result = Decode.list(docs.map { (id: $0.documentID, data: Self.plain($0.data())) }, one)
-        for s in result.skipped {
+        for s in result.skipped where seen.keys.insert("\(s.path)|\(s.field)").inserted {
             log.error("skipped a document that did not decode: \(s.path, privacy: .private) field \(s.field, privacy: .public)")
             reportDecode(s, action: "listener")
         }
         return result.items
     }
 
-    private func watchDoc<T>(_ ref: DocumentReference, missing: String, onChange: @escaping (Loadable<T>) -> Void,
-                             decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
+    /// Every listener goes through a `ListenGate` (BankCore), which decides what the screen sees from the snapshot facts:
+    /// an empty or missing answer from the cache is "not known yet" (see `ListenGate`). Listeners are added with
+    /// `includeMetadataChanges: true` so the later server confirmation of an empty list or missing document is delivered.
+    private func gated<V: Equatable>(whenAbsent: Loadable<V>, handle: Registration,
+                                     onChange: @escaping (Loadable<V>) -> Void) -> ListenGate<V> {
+        let gate = ListenGate<V>(whenAbsent: whenAbsent, scheduler: DispatchGateScheduler()) { value in
+            Self.deliver(handle) { onChange(value) }
+        }
+        handle.onStop = { gate.stop() }
+        return gate
+    }
+
+    /// `missing` is what a document that the server says is absent means; every call site below passes a message, so each
+    /// of them treats an absent document as an error (none is optional; see the table in the F2 report).
+    private func watchDoc<T: Equatable>(_ ref: DocumentReference, missing: String, onChange: @escaping (Loadable<T>) -> Void,
+                                        decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
         let handle = Registration()
         let log = self.log
-        handle.set(ref.addSnapshotListener { [weak self] snap, error in
-            let value: Loadable<T>
-            if let error { value = .failed(self?.failed(error, action: "document") ?? Self.map(error)) }
-            else if let snap {
-                switch Self.documentState(exists: snap.exists, fromCache: snap.metadata.isFromCache) {
-                case .offline: value = .failed(.offline)
-                case .missing: value = .failed(.refused(missing))
-                case .present:
-                    do { value = .loaded(try decode(snap.documentID, Self.plain(snap.data() ?? [:]))) }
-                    catch let e as DecodeError {
-                        log.error("a document did not decode: \(e.path, privacy: .private) field \(e.field, privacy: .public)")
-                        self?.reportDecode(e, action: "document")
-                        value = .failed(.refused("This could not be read."))
-                    } catch { value = .failed(.refused("This could not be read.")) }
-                }
-            } else { return }
-            Self.deliver(handle) { onChange(value) }
+        let gate = gated(whenAbsent: .failed(.refused(missing)), handle: handle, onChange: onChange)
+        handle.set(ref.addSnapshotListener(includeMetadataChanges: true) { [weak self] snap, error in
+            if let error { gate.receive(.failure(self?.failed(error, action: "document") ?? Self.map(error))); return }
+            guard let snap else { return }
+            let fromCache = snap.metadata.isFromCache
+            guard snap.exists else { gate.receive(.absent(fromCache: fromCache)); return }
+            do { gate.receive(.present(try decode(snap.documentID, Self.plain(snap.data() ?? [:])), fromCache: fromCache)) }
+            catch let e as DecodeError {
+                log.error("a document did not decode: \(e.path, privacy: .private) field \(e.field, privacy: .public)")
+                self?.reportDecode(e, action: "document")
+                gate.receive(.failure(.refused("This could not be read.")))
+            } catch { gate.receive(.failure(.refused("This could not be read."))) }
         })
         return handle
     }
 
-    private func watchQuery<T>(_ query: Query, onChange: @escaping (Loadable<[T]>) -> Void,
-                               decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
+    private func watchQuery<T: Equatable>(_ query: Query, onChange: @escaping (Loadable<[T]>) -> Void,
+                                          decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
         let handle = Registration()
-        handle.set(query.addSnapshotListener { snap, error in
-            let value: Loadable<[T]>
-            if let error { value = .failed(self.failed(error, action: "listener")) }
-            // An empty from-cache snapshot is deliberately NOT treated as offline (unlike a missing document): with the
-            // persistent cache a genuinely empty list gets an empty from-cache snapshot on every listen after the first, and
-            // the server's confirmation is a metadata-only change this listener never receives, so the error would never clear.
-            else if let snap { value = .loaded(self.decodeAll(snap, decode)) }
-            else { return }
-            Self.deliver(handle) { onChange(value) }
+        let gate = gated(whenAbsent: .loaded([]), handle: handle, onChange: onChange)
+        let seen = SeenSkips()
+        handle.set(query.addSnapshotListener(includeMetadataChanges: true) { [weak self] snap, error in
+            guard let self else { return }
+            if let error { gate.receive(.failure(self.failed(error, action: "listener"))); return }
+            guard let snap else { return }
+            let fromCache = snap.metadata.isFromCache
+            // Judged on the documents the server sent, not on how many decoded: a list of only unreadable rows is not empty.
+            if snap.documents.isEmpty { gate.receive(.absent(fromCache: fromCache)); return }
+            gate.receive(.present(self.decodeDocs(snap.documents, seen: seen, decode), fromCache: fromCache))
         })
         return handle
     }
