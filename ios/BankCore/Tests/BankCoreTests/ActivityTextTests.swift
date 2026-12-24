@@ -16,15 +16,24 @@ final class ActivityTextTests: XCTestCase {
         XCTAssertEqual(said(e("auth.sign_in_refused", actor: "member-1", target: nil,
                               AuditDetails(email: "pat@example.com"))), "Sign-in refused: pat@example.com")
         XCTAssertEqual(said(e("auth.sign_in_refused", actor: nil)), "Sign-in refused")
-        XCTAssertEqual(said(e("withdrawal_request.reopen", target: "member-1",
+        XCTAssertEqual(said(e("withdrawal_request.reopen", target: "member-9",
                               AuditDetails(amount: cents(2000), reason: "Counted wrong"))), "Request reopened: $20.00: Counted wrong")
-        XCTAssertEqual(said(e("withdrawal_request.reopen", target: "member-1")), "Request reopened")
-        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-1",
+        XCTAssertEqual(said(e("withdrawal_request.reopen", target: "member-9")), "Request reopened")
+        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-9",
                               AuditDetails(amount: cents(2000), reason: "Not needed"))), "Request cancelled by banker: $20.00: Not needed")
-        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-1",
+        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-9",
                               AuditDetails(amount: cents(2000)))), "Request cancelled by banker: $20.00")
-        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-1",
+        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-9",
                               AuditDetails(reason: "Not needed"))), "Request cancelled by banker: Not needed")
+        // The target's name is known: the line says whose request.
+        XCTAssertEqual(said(e("withdrawal_request.reopen", target: "member-1",
+                              AuditDetails(amount: cents(2000), reason: "Counted wrong"))), "Robin's request reopened: $20.00: Counted wrong")
+        XCTAssertEqual(said(e("withdrawal_request.reopen", target: "member-1")), "Robin's request reopened")
+        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-1",
+                              AuditDetails(amount: cents(2000), reason: "Not needed"))), "Robin's request cancelled by banker: $20.00: Not needed")
+        XCTAssertEqual(said(e("withdrawal_request.cancel_by_manager", target: "member-1")), "Robin's request cancelled by banker")
+        // No target at all: unchanged.
+        XCTAssertEqual(said(e("withdrawal_request.reopen", target: nil)), "Request reopened")
         XCTAssertFalse(said(e("withdrawal_request.reopen", target: "member-1")).contains("nil"))
     }
 

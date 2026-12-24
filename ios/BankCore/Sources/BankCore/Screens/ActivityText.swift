@@ -69,8 +69,9 @@ public enum ActivityText {
         }
 
         /// "Request reopened: $20.00: Counted wrong" - only the parts the entry has.
-        func managerChange(_ plain: String) -> String {
-            var parts = [plain]
+        /// With the target's name known: "Robin's request reopened: ..." (`what` is "reopened" / "cancelled by banker").
+        func managerChange(_ what: String) -> String {
+            var parts = [targetName.map { "\($0)'s request \(what)" } ?? "Request \(what)"]
             if let money { parts.append(money) }
             if let t = d.reason?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { parts.append(t) }
             return parts.joined(separator: ": ")
@@ -130,8 +131,8 @@ public enum ActivityText {
             case "auth.sign_in_refused":
                 let who = d.email?.trimmingCharacters(in: .whitespacesAndNewlines)
                 return "Sign-in refused" + (who.flatMap { $0.isEmpty ? nil : ": " + $0 } ?? "")
-            case "withdrawal_request.reopen": return managerChange("Request reopened")
-            case "withdrawal_request.cancel_by_manager": return managerChange("Request cancelled by banker")
+            case "withdrawal_request.reopen": return managerChange("reopened")
+            case "withdrawal_request.cancel_by_manager": return managerChange("cancelled by banker")
 
             // MARK: copied from the old bank (event_type)
             case "login_success": return "\(actor) signed in."

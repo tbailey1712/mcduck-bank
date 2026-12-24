@@ -74,12 +74,13 @@ async function revise(ctx, auth, data, mode) {
         if (!own || own.transaction_type !== 'withdrawal' || own.direction !== 'debit'
           || own.amount_cents !== request.amount_cents
           || (typeof own.request_id === 'string' && own.request_id !== '' && own.request_id !== requestId)) throw missing;
-        const reversedRows = found.docs.some((d) => d.data().reversed_by !== null && d.data().reversed_by !== undefined);
         const ownReversed = own.reversed_by !== null && own.reversed_by !== undefined;
         // A recorded reversal is believed only when the member's row is itself reversed.
         if (isSet && !ownReversed) throw missing;
-        // Rows already reversed while the request does not say so: no money moves again.
-        mustReverse = !isSet && !reversedRows;
+        // The member's own row decides: reversed already (the request just does not say so) moves no money again.
+        // A row of the transfer reversed while the member's is not is a half-reversed transfer: the shared reversal
+        // below refuses it ("This entry has already been reversed.") before anything is written.
+        mustReverse = !isSet && !ownReversed;
       }
     }
 
