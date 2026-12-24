@@ -417,6 +417,7 @@ private struct NoNewAuditEntries: BankReading {
     func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening { inner.recentAllRows(limit: limit, onChange: onChange) }
     func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage { try await inner.allRowsPage(after: after, limit: limit) }
     func rows(uid: String, transferId: String) async throws -> [LedgerRow] { try await inner.rows(uid: uid, transferId: transferId) }
+    func decidedRequestsPage(after: RequestCursor?, limit: Int) async throws -> RequestPage { try await inner.decidedRequestsPage(after: after, limit: limit) }
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
         archive ? try await inner.auditPage(archive: true, after: after, limit: limit) : AuditPage(entries: [], next: nil)
     }

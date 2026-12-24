@@ -22,7 +22,7 @@ public enum PushRoute: Equatable, Sendable {
         case "withdrawal_request":
             guard manager else { return .none }
             return value("request_id").map { .request(id: $0) } ?? .requests
-        case "withdrawal_approved", "withdrawal_rejected":
+        case "withdrawal_approved", "withdrawal_rejected", "request_reopened", "request_cancelled":
             return value("request_id").map { .request(id: $0) } ?? .requests
         case "transaction_posted", "transaction_reversed":
             return value("transfer_id").map { .entry(transferId: $0) } ?? .none

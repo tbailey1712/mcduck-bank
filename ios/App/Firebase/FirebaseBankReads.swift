@@ -193,6 +193,22 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         return watchQuery(q, onChange: onChange) { try Decode.request(id: $0, $1) }
     }
 
+    /// Approved, rejected and cancelled requests, most recently changed first. One-shot, from the server, a page at a time.
+    /// Index: status ASC, updated_at DESC. A document without `updated_at` is skipped (counted), never fatal.
+    func decidedRequestsPage(after: RequestCursor?, limit: Int) async throws -> RequestPage {
+        guard limit > 0 else { return RequestPage(requests: [], next: nil) }
+        let decided = [RequestStatus.approved, .rejected, .cancelled].map(\.rawValue)
+        var q = col("withdrawal_tasks").whereField("status", in: decided).order(by: "updated_at", descending: true)
+        if let after {
+            guard let doc = after.token as? DocumentSnapshot else { throw BankError.refused("This page could not be loaded.") }
+            q = q.start(afterDocument: doc)
+        }
+        // The cursor is the last document read, even one that was skipped, so paging never stalls on a bad request.
+        let page = try await fetch(q.limit(to: limit)) { try Decode.decidedRequest(id: $0, $1) }
+        return RequestPage(requests: page.items, next: page.rawCount == limit ? page.last.map { RequestCursor($0) } : nil,
+                           skipped: page.skipped, skippedFailures: page.skippedFailures)
+    }
+
     func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening {
         // index 5: status ASC, created_at DESC
         let q = col("rate_changes").whereField("status", isEqualTo: RateChangeStatus.pending.rawValue)

@@ -243,6 +243,131 @@ final class EmulatorTests: XCTestCase {
         XCTAssertEqual(rows.first?.amount, Cents(value: 123))
     }
 
+    // MARK: completed requests, undo and cancel
+
+    /// Every decided request the manager can read, a page at a time.
+    private func allDecided(limit: Int) async throws -> [WithdrawalRequest] {
+        var cursor: RequestCursor?
+        var all: [WithdrawalRequest] = []
+        var pages = 0
+        repeat {
+            let page = try await reads.decidedRequestsPage(after: cursor, limit: limit)
+            XCTAssertEqual(page.skipped, 0)
+            all += page.requests
+            cursor = page.next
+            pages += 1
+        } while cursor != nil && pages < 50
+        XCTAssertNil(cursor)
+        return all
+    }
+
+    func test_decidedRequestsPage_newestChangeFirst_pagesWithoutDuplicates() async throws {
+        try await signIn("member-2")
+        var mine: [String] = []
+        for cents in [31, 32, 33] {
+            mine.append(try await calls.createWithdrawalRequest(key: .new(), amount: Cents(value: cents), description: "Page \(cents)"))
+        }
+        try signOutNow()
+        try await signIn("manager-1")
+        for id in mine {   // rejected one after the other, so the last one rejected changed last
+            try await calls.rejectWithdrawalRequest(key: .new(), requestId: id, reason: "Paging test")
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        let first = try await reads.decidedRequestsPage(after: nil, limit: 2)
+        XCTAssertEqual(first.requests.count, 2)
+        XCTAssertNotNil(first.next, "a full page may be followed by more")
+        XCTAssertEqual(first.requests.map(\.id), [mine[2], mine[1]], "the most recently changed first")
+
+        let all = try await allDecided(limit: 2)
+        XCTAssertEqual(Set(all.map(\.id)).count, all.count, "no request appears on two pages")
+        XCTAssertEqual(all.map(\.updatedAt), all.map(\.updatedAt).sorted(by: >), "updated_at descending across pages")
+        XCTAssertTrue(all.allSatisfy { [.approved, .rejected, .cancelled].contains($0.status) })
+        let order = all.map(\.id).filter(mine.contains)
+        XCTAssertEqual(order, [mine[2], mine[1], mine[0]])
+        let rejected = try XCTUnwrap(all.first { $0.id == mine[0] })
+        XCTAssertEqual(rejected.status, .rejected)
+        XCTAssertEqual(rejected.reason, "Paging test")
+        XCTAssertNotNil(rejected.decidedAt)
+        XCTAssertEqual(rejected.decidedBy, "manager-1")
+        XCTAssertFalse(all.contains { $0.id == "seed-request-member-1-0001" }, "a waiting request is not completed")
+    }
+
+    func test_managerReopensApprovedRequest_backToWaitingAndHeld() async throws {
+        try await signIn("member-2")
+        let id = try await calls.createWithdrawalRequest(key: .new(), amount: Cents(value: 141), description: "Reopen me")
+        try signOutNow()
+        try await signIn("manager-1")
+        let queue = watch { self.reads.pendingRequests(onChange: $0) }
+        _ = await waitUntil(queue) { if case .loaded(let r) = $0 { return r.contains { $0.id == id } } else { return false } }
+        let held = await account("member-2") { $0.held.value >= 141 }
+        let houseBefore = await account("manager-1")
+        guard let before = held, let house = houseBefore else { return XCTFail("Accounts not loaded") }
+
+        _ = try await calls.approveWithdrawalRequest(key: .new(), requestId: id)
+        let approved = await account("member-2") { $0.balance == Cents(value: before.balance.value - 141) }
+        XCTAssertEqual(approved?.held, Cents(value: before.held.value - 141))
+        let decided = try await allDecided(limit: 10)
+        let done = try XCTUnwrap(decided.first { $0.id == id })
+        XCTAssertEqual(done.status, .approved)
+        XCTAssertNotNil(done.transferId)
+
+        try await calls.reopenWithdrawalRequest(key: .new(), requestId: id, reason: "Approved by mistake")
+        let back = await account("member-2") { $0.balance == before.balance && $0.held == before.held }
+        XCTAssertEqual(back?.balance, before.balance, "the withdrawal was reversed")
+        XCTAssertEqual(back?.held, before.held, "and the amount is held again")
+        let houseBack = await account("manager-1") { $0.balance == house.balance }
+        XCTAssertEqual(houseBack?.balance, house.balance)
+        let result = await waitUntil(queue) { if case .loaded(let r) = $0 { return r.contains { $0.id == id && $0.status == .pending } } else { return false } }
+        guard case .loaded(let waiting) = result, let again = waiting.first(where: { $0.id == id }) else { return XCTFail("Not waiting again") }
+        XCTAssertEqual(again.status, .pending)
+        XCTAssertNil(again.decidedAt)
+        XCTAssertNil(again.decidedBy)
+        XCTAssertNil(again.transferId)
+        let after = try await allDecided(limit: 10)
+        XCTAssertFalse(after.contains { $0.id == id }, "no longer completed")
+
+        // A reason is required, and an empty one never reaches the server through the model; the server also refuses it.
+        do {
+            try await calls.reopenWithdrawalRequest(key: .new(), requestId: id, reason: "  ")
+            XCTFail("Expected a refusal: this request is still waiting or the reason is blank")
+        } catch let error as BankError {
+            XCTAssertTrue(error.message.count > 0)
+        }
+        try await calls.rejectWithdrawalRequest(key: .new(), requestId: id, reason: nil)   // leave nothing waiting
+    }
+
+    func test_managerCancelsApprovedRequest_cancelledAndBalanceRestored() async throws {
+        try await signIn("member-2")
+        let id = try await calls.createWithdrawalRequest(key: .new(), amount: Cents(value: 151), description: "Cancel me later")
+        try signOutNow()
+        try await signIn("manager-1")
+        let held = await account("member-2") { $0.held.value >= 151 }
+        let houseBefore = await account("manager-1")
+        guard let before = held, let house = houseBefore else { return XCTFail("Accounts not loaded") }
+
+        _ = try await calls.approveWithdrawalRequest(key: .new(), requestId: id)
+        _ = await account("member-2") { $0.balance == Cents(value: before.balance.value - 151) }
+
+        try await calls.cancelDecidedWithdrawalRequest(key: .new(), requestId: id, reason: "Not allowed")
+        let after = await account("member-2") { $0.balance == before.balance }
+        XCTAssertEqual(after?.balance, before.balance, "the withdrawal was reversed")
+        XCTAssertEqual(after?.held, Cents(value: before.held.value - 151), "a cancelled request holds nothing")
+        let houseAfter = await account("manager-1") { $0.balance == house.balance }
+        XCTAssertEqual(houseAfter?.balance, house.balance)
+        let decided = try await allDecided(limit: 10)
+        let done = try XCTUnwrap(decided.first { $0.id == id })
+        XCTAssertEqual(done.status, .cancelled)
+        XCTAssertNotNil(done.reversedByTransferId)
+        XCTAssertEqual(done.reason, "Not allowed")
+        // the request is cancelled, so cancelling again is refused with the server's sentence
+        do {
+            try await calls.cancelDecidedWithdrawalRequest(key: .new(), requestId: id, reason: "Again")
+            XCTFail("Expected a refusal")
+        } catch let error as BankError {
+            XCTAssertEqual(error.message, "This request is not approved.")
+        }
+    }
+
     func test_recentRows_newestFirst_andPaging() async throws {
         try await signIn("member-1")
         let box = watch { self.reads.recentRows(uid: "member-1", limit: 10, onChange: $0) }

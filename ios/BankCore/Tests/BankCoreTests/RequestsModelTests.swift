@@ -662,4 +662,330 @@ final class RequestsModelTests: XCTestCase {
         XCTAssertEqual(keys.count, 2)
         XCTAssertNotEqual(keys[0], keys[1])
     }
+
+    // MARK: completed requests, undo and cancel
+
+    private func done(_ id: String, _ status: RequestStatus, transfer: String? = "t-1", reversedBy: String? = nil,
+                      decidedAt: TimeInterval? = nil, updatedAt: TimeInterval = 100, uid: String = "member-1") -> WithdrawalRequest {
+        WithdrawalRequest(id: id, userId: uid, amount: Cents(value: 2_500), description: "Birthday gift", status: status,
+                          createdAt: t0, reason: nil, transferId: transfer, reversedByTransferId: reversedBy,
+                          decidedAt: decidedAt.map { t0.addingTimeInterval($0) }, updatedAt: t0.addingTimeInterval(updatedAt),
+                          decidedBy: "manager-1")
+    }
+    private func page(_ rs: [WithdrawalRequest], next: Int? = nil, skipped: Int = 0) -> Result<RequestPage, Error> {
+        .success(RequestPage(requests: rs, next: next.map { FakeBankReading.fakeRequestCursor($0) }, skipped: skipped))
+    }
+    /// Started, the three listeners delivered, the first completed page answered and applied.
+    private func withCompleted(_ rs: [WithdrawalRequest], pending: [WithdrawalRequest] = [], next: Int? = nil)
+        async -> (RequestsModel, FakeBankReading, FakeBankCalling) {
+        let reads = FakeBankReading()
+        let calls = FakeBankCalling()
+        reads.decidedPageResult = page(rs, next: next)
+        let m = RequestsModel(identity: pat, reads: reads, calls: calls, now: { Date(timeIntervalSince1970: 1_700_000_000 + 86_400 * 30) })
+        m.start()
+        reads.pendingRequestsListeners.push(.loaded(pending))
+        reads.accountsListeners.push(.loaded([account()]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        await m.waitForCompleted()
+        return (m, reads, calls)
+    }
+    private func completedItems(_ m: RequestsModel) -> [RequestsModel.CompletedItem] {
+        if case .loaded(let all) = m.completed { return all }
+        return []
+    }
+
+    func test_completed_ordersAndLabels() async {
+        let rows = [
+            done("a", .approved, transfer: "t-1", decidedAt: 500, updatedAt: 600),
+            done("b", .approved, transfer: "t-2", reversedBy: "t-3", decidedAt: 400, updatedAt: 450),
+            done("c", .rejected, transfer: nil, decidedAt: nil, updatedAt: 300),
+            done("d", .cancelled, transfer: nil, decidedAt: nil, updatedAt: 200),
+        ]
+        let (m, reads, _) = await withCompleted(rows)
+        let items = completedItems(m)
+        XCTAssertEqual(items.map(\.id), ["a", "b", "c", "d"], "the server's order (newest change first) is kept")
+        XCTAssertEqual(items.map(\.statusText), ["Approved", "Approved, reversed", "Rejected", "Cancelled"])
+        XCTAssertEqual(items.map(\.ownerName), Array(repeating: "Robin", count: 4))
+        XCTAssertEqual(reads.decidedPageCalls.count, 1)
+        XCTAssertNil(reads.decidedPageCalls[0].after)
+        XCTAssertEqual(reads.decidedPageCalls[0].limit, RequestsModel.completedPageSize)
+        // now is 30 days after t0 (2023-11-14 Central): the date comes from decidedAt, else updatedAt.
+        let day: (TimeInterval) -> String = { DisplayText.shortDate(businessDate: CentralDate.string(from: self.t0.addingTimeInterval($0))) ?? "?" }
+        XCTAssertEqual(items[0].dateText, day(500))
+        XCTAssertEqual(items[2].dateText, day(300))
+        // and "today" for a change made today
+        let today = RequestsModel.completedDateText(done("x", .approved, decidedAt: 10), now: t0.addingTimeInterval(20))
+        XCTAssertEqual(today, "Today")
+        let fallback = RequestsModel.completedDateText(done("y", .cancelled, transfer: nil, decidedAt: nil, updatedAt: 86_400 * 5), now: t0.addingTimeInterval(86_400 * 5))
+        XCTAssertEqual(fallback, "Today", "no decidedAt: updatedAt")
+    }
+
+    func test_actionsOffered() async {
+        let rows = [
+            done("with-transfer", .approved, transfer: "t-1"),
+            done("reversed", .approved, transfer: nil, reversedBy: "t-9"),
+            done("reversed-with-transfer", .approved, transfer: "t-1", reversedBy: "t-9"),
+            done("rejected", .rejected, transfer: nil),
+            done("cancelled", .cancelled, transfer: nil),
+            done("no-entry", .approved, transfer: nil),
+        ]
+        let (m, _, _) = await withCompleted(rows)
+        let by = Dictionary(uniqueKeysWithValues: completedItems(m).map { ($0.id, $0) })
+        XCTAssertEqual([by["with-transfer"]!.canUndo, by["with-transfer"]!.canCancel], [true, true])
+        XCTAssertEqual([by["reversed"]!.canUndo, by["reversed"]!.canCancel], [true, true])
+        XCTAssertEqual(by["reversed"]!.statusText, "Approved, reversed")
+        XCTAssertEqual([by["reversed-with-transfer"]!.canUndo, by["reversed-with-transfer"]!.canCancel], [true, true])
+        XCTAssertEqual([by["rejected"]!.canUndo, by["rejected"]!.canCancel], [true, false])
+        XCTAssertEqual([by["cancelled"]!.canUndo, by["cancelled"]!.canCancel], [true, false])
+        XCTAssertEqual([by["no-entry"]!.canUndo, by["no-entry"]!.canCancel], [false, false])
+        XCTAssertEqual(by["no-entry"]!.statusText, "Approved")
+    }
+
+    func test_undo_sendsKeyAndReason_thenReloadsCompletedAndWaiting() async {
+        let (m, reads, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        XCTAssertEqual(reads.decidedPageCalls.count, 1)
+        reads.decidedPageResult = page([])           // after the undo the request is no longer completed
+        await m.undo("req-1", reason: "  Wrong amount \n")
+        guard case .reopenWithdrawalRequest(let key, let id, let reason)? = calls.calls.first else { return XCTFail("no call") }
+        XCTAssertFalse(key.value.isEmpty)
+        XCTAssertEqual(id, "req-1")
+        XCTAssertEqual(reason, "Wrong amount")
+        XCTAssertEqual(reads.decidedPageCalls.count, 2, "reloaded from the first page")
+        XCTAssertNil(reads.decidedPageCalls[1].after)
+        XCTAssertEqual(completedItems(m).map(\.id), [])
+        XCTAssertNil(m.completedErrors["req-1"])
+        XCTAssertFalse(m.isWorking("req-1"))
+        // it appears in the waiting list through the pending listener, not by hand
+        XCTAssertEqual(ids(m), [])
+        reads.pendingRequestsListeners.push(.loaded([request("req-1")]))
+        XCTAssertEqual(ids(m), ["req-1"])
+    }
+
+    func test_cancelDecided_sendsKeyAndReason_andReloads() async {
+        let (m, reads, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        reads.decidedPageResult = page([done("req-1", .cancelled, transfer: "t-1", reversedBy: "t-2")])
+        await m.cancelDecided("req-1", reason: "Not allowed")
+        guard case .cancelDecidedWithdrawalRequest(_, "req-1", "Not allowed")? = calls.calls.first else { return XCTFail("no call") }
+        XCTAssertEqual(reads.decidedPageCalls.count, 2)
+        XCTAssertEqual(completedItems(m).map(\.statusText), ["Cancelled"])
+    }
+
+    func test_approveAndReject_reloadCompleted() async {
+        let (m, reads, _) = await withCompleted([], pending: [request(), request("req-2", at: 1)])
+        await m.approve(request())
+        XCTAssertEqual(reads.decidedPageCalls.count, 2)
+        await m.reject(request("req-2", at: 1), reason: nil)
+        XCTAssertEqual(reads.decidedPageCalls.count, 3)
+    }
+
+    func test_undo_unknownOutcome_keepsKey_onlySameActionRetries() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.retryable(code: "deadline-exceeded", message: "The request took too long. Send the same request again."))
+        await m.undo("req-1", reason: "Wrong")
+        XCTAssertNotNil(m.completedErrors["req-1"])
+        XCTAssertEqual(m.keptCompletedAction(for: "req-1"), .undo)
+        XCTAssertEqual(m.keptCompletedReason(for: "req-1"), "Wrong")
+        XCTAssertTrue(m.canUndo("req-1"))
+        XCTAssertFalse(m.canCancelDecided("req-1"), "the undo may have landed")
+        await m.cancelDecided("req-1", reason: "Wrong")
+        XCTAssertEqual(calls.calls.count, 1, "refused locally")
+        await m.undo("req-1", reason: "Wrong")
+        let keys = calls.calls.compactMap { $0.key }
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(keys[0], keys[1])
+        XCTAssertNil(m.keptCompletedAction(for: "req-1"), "nothing kept after success")
+        XCTAssertNil(m.completedErrors["req-1"])
+    }
+
+    func test_undo_changingTheReasonAfterUnknownOutcome_isANewAction() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.offline)
+        await m.undo("req-1", reason: "First")
+        await m.undo("req-1", reason: "Second")
+        let keys = calls.calls.compactMap { $0.key }
+        XCTAssertNotEqual(keys[0], keys[1])
+    }
+
+    func test_undo_refusedByServer_showsMessage_andClearsKey() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        let msg = "Robin has only $5.00 available; this request needs $25.00."
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.refused(msg))
+        await m.undo("req-1", reason: "Wrong")
+        XCTAssertEqual(m.completedErrors["req-1"], .refused(msg))
+        XCTAssertEqual(m.completedErrors["req-1"]?.message, msg, "verbatim")
+        XCTAssertNil(m.keptCompletedAction(for: "req-1"))
+        XCTAssertTrue(m.canCancelDecided("req-1"), "a definite refusal frees the other action")
+        await m.undo("req-1", reason: "Wrong")
+        let keys = calls.calls.compactMap { $0.key }
+        XCTAssertNotEqual(keys[0], keys[1], "a new key")
+    }
+
+    func test_cancelDecided_refusedMessageForANoEntryRequest_isShownAsIs() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: nil)])
+        let msg = "This request's entry cannot be found. Correct it with an ordinary entry."
+        calls.enqueueError(.cancelDecidedWithdrawalRequest, BankError.refused(msg))
+        await m.cancelDecided("req-1", reason: "Mistake")
+        XCTAssertEqual(m.completedErrors["req-1"]?.message, msg)
+        XCTAssertEqual(calls.calls.count, 1, "the model does not second-guess; the server refused")
+    }
+
+    func test_emptyReason_notSent() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        await m.undo("req-1", reason: "")
+        await m.undo("req-1", reason: "  \n ")
+        await m.cancelDecided("req-1", reason: "   ")
+        XCTAssertEqual(calls.calls, [])
+        XCTAssertNil(m.keptCompletedAction(for: "req-1"))
+    }
+
+    func test_reasonTooLong_notSent_andShown() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        await m.undo("req-1", reason: String(repeating: "a", count: 501))
+        XCTAssertEqual(calls.calls, [])
+        XCTAssertEqual(m.completedErrors["req-1"], .refused("Text must be at most 500 characters."))
+    }
+
+    func test_secondTap_whileInFlight_makesNoSecondCall_andOtherActionIsRefused() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        let held = calls.enqueuePending(.reopenWithdrawalRequest)
+        let first = Task { @MainActor in await m.undo("req-1", reason: "Wrong") }
+        await held.waitUntilEntered()
+        XCTAssertTrue(m.isWorking("req-1"))
+        XCTAssertFalse(m.canUndo("req-1"))
+        XCTAssertFalse(m.canCancelDecided("req-1"))
+        await assertReturnsAtOnce("second undo") { await m.undo("req-1", reason: "Wrong") }
+        await assertReturnsAtOnce("cancel while undo is out") { await m.cancelDecided("req-1", reason: "Wrong") }
+        XCTAssertEqual(calls.calls.count, 1)
+        held.succeed()
+        await first.value
+        XCTAssertFalse(m.isWorking("req-1"))
+    }
+
+    func test_pendingApproveKeptKey_blocksUndoOnTheSameRequest() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")], pending: [request()])
+        calls.enqueueError(.approveWithdrawalRequest, BankError.offline)
+        await m.approve(request())
+        XCTAssertFalse(m.canUndo("req-1"))
+        await m.undo("req-1", reason: "Wrong")
+        await m.cancelDecided("req-1", reason: "Wrong")
+        XCTAssertEqual(calls.calls.count, 1)
+    }
+
+    func test_undoKeptKey_blocksApproveOnTheSameRequest() async {
+        let (m, reads, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.offline)
+        await m.undo("req-1", reason: "Wrong")
+        reads.pendingRequestsListeners.push(.loaded([request()]))     // it came back as waiting
+        XCTAssertFalse(m.canApprove("req-1"))
+        XCTAssertFalse(m.canReject("req-1"))
+        await m.approve(request())
+        XCTAssertEqual(calls.calls.count, 1)
+    }
+
+    func test_completedErrorSurvivesWaitingListChanges() async {
+        let (m, reads, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")], pending: [request("other")])
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.refused("This request is still waiting."))
+        await m.undo("req-1", reason: "Wrong")
+        reads.pendingRequestsListeners.push(.loaded([]))
+        XCTAssertEqual(m.completedErrors["req-1"]?.message, "This request is still waiting.")
+    }
+
+    func test_memberNeverLoadsOrActs() async {
+        let reads = FakeBankReading()
+        let calls = FakeBankCalling()
+        let m = RequestsModel(identity: robin, reads: reads, calls: calls)
+        m.start()
+        await m.waitForCompleted()
+        XCTAssertEqual(reads.decidedPageCalls.count, 0)
+        await m.undo("req-1", reason: "x")
+        XCTAssertEqual(calls.calls, [])
+    }
+
+    func test_completedPageFails_showsRetry_withoutHidingWaiting() async {
+        let reads = FakeBankReading()
+        reads.decidedPageResult = .failure(BankError.offline)
+        let m = RequestsModel(identity: pat, reads: reads, calls: FakeBankCalling())
+        m.start()
+        reads.pendingRequestsListeners.push(.loaded([request()]))
+        reads.accountsListeners.push(.loaded([account()]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        await m.waitForCompleted()
+        XCTAssertEqual(m.completed, .failed(.offline))
+        XCTAssertEqual(ids(m), ["req-1"], "the waiting list is unaffected")
+        // the reverse: a waiting-list failure does not touch completed
+        reads.decidedPageResult = page([done("a", .rejected, transfer: nil)])
+        m.retry()
+        reads.pendingRequestsListeners.push(.loaded([request()]))
+        reads.accountsListeners.push(.loaded([account()]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        await m.waitForCompleted()
+        XCTAssertEqual(completedItems(m).map(\.id), ["a"])
+        reads.pendingRateChangesListeners.push(.failed(.offline))
+        XCTAssertEqual(m.items, .failed(.offline))
+        XCTAssertEqual(completedItems(m).map(\.id), ["a"])
+    }
+
+    func test_completedSkippedRow_showsNotice() async {
+        let reads = FakeBankReading()
+        reads.decidedPageResult = page([done("a", .rejected, transfer: nil)], skipped: 1)
+        let m = RequestsModel(identity: pat, reads: reads, calls: FakeBankCalling())
+        m.start()
+        await m.waitForCompleted()
+        XCTAssertTrue(m.hasSkippedEntries)
+        XCTAssertEqual(RequestsModel.skippedNotice, "Some entries could not be shown.")
+        XCTAssertEqual(completedItems(m).count, 1)
+    }
+
+    func test_loadMoreCompleted_pagesWithTheCursor_andDoesNotDuplicate() async {
+        let (m, reads, _) = await withCompleted([done("a", .rejected, transfer: nil), done("b", .rejected, transfer: nil)], next: 7)
+        XCTAssertTrue(m.canLoadMoreCompleted)
+        reads.enqueueDecidedPage(page([done("b", .rejected, transfer: nil), done("c", .cancelled, transfer: nil)]))
+        await m.loadMoreCompleted()
+        XCTAssertEqual(reads.decidedPageCalls.last?.after, 7)
+        XCTAssertEqual(completedItems(m).map(\.id), ["a", "b", "c"])
+        XCTAssertFalse(m.canLoadMoreCompleted, "no cursor: the end")
+    }
+
+    func test_loadMoreCompleted_failureKeepsTheListAndAllowsRetry() async {
+        let (m, reads, _) = await withCompleted([done("a", .rejected, transfer: nil)], next: 3)
+        reads.enqueueDecidedPage(.failure(BankError.offline))
+        await m.loadMoreCompleted()
+        XCTAssertEqual(completedItems(m).map(\.id), ["a"])
+        XCTAssertEqual(m.completedLoadMoreError, .offline)
+        XCTAssertTrue(m.canLoadMoreCompleted)
+        reads.enqueueDecidedPage(page([done("b", .rejected, transfer: nil)]))
+        await m.loadMoreCompleted()
+        XCTAssertNil(m.completedLoadMoreError)
+        XCTAssertEqual(completedItems(m).map(\.id), ["a", "b"])
+    }
+
+    func test_stopStart_reloadsCompleted() async {
+        let (m, reads, _) = await withCompleted([done("a", .rejected, transfer: nil)])
+        m.stop()
+        reads.decidedPageResult = page([done("z", .cancelled, transfer: nil)])
+        m.start()
+        await m.waitForCompleted()
+        XCTAssertEqual(reads.decidedPageCalls.count, 2)
+        XCTAssertEqual(completedItems(m).map(\.id), ["z"])
+    }
+
+    func test_staleCompletedPage_afterStop_isIgnored() async {
+        let reads = FakeBankReading()
+        let gate = reads.holdNextDecidedPage()
+        reads.decidedPageResult = page([done("old", .rejected, transfer: nil)])
+        let m = RequestsModel(identity: pat, reads: reads, calls: FakeBankCalling())
+        m.start()
+        for _ in 0..<20 { await Task.yield() }
+        m.stop()
+        gate.release()
+        await m.waitForCompleted()
+        XCTAssertEqual(m.completed, .loading)
+    }
+
+    func test_ownerNameFollowsTheAccountsListener() async {
+        let (m, reads, _) = await withCompleted([done("a", .rejected, transfer: nil, uid: "member-2")])
+        XCTAssertEqual(completedItems(m).first?.ownerName, "Unknown account")
+        reads.accountsListeners.push(.loaded([account("member-2", "Sam")]))
+        XCTAssertEqual(completedItems(m).first?.ownerName, "Sam")
+    }
 }

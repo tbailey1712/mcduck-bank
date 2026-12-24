@@ -7,6 +7,11 @@ import Observation
 /// list that looks complete). Approving moves money, so every decision is one `BankOperation` per item that keeps its
 /// key until the call finishes, an item only leaves the list when a listener says so, and Approve and Reject on one item
 /// can never both be sent.
+///
+/// Managers also get the completed (decided) requests: a paged one-shot read from the server, never a listener and
+/// never part of `items`, so a failure of either list leaves the other alone. It is read again from the first page after
+/// every approve, reject, undo and cancel made here, on `retry()` and whenever the model is started again. Undo (back to
+/// waiting) and Cancel (reverses the entry) each need a reason and follow the kept-key rules of approve and reject.
 @MainActor
 @Observable
 public final class RequestsModel {
@@ -41,6 +46,28 @@ public final class RequestsModel {
         }
     }
 
+    /// What can be done to a completed request.
+    public enum CompletedAction: Equatable, Sendable { case undo, cancel }
+
+    /// One row of the completed list.
+    public struct CompletedItem: Equatable, Identifiable, Sendable {
+        public let request: WithdrawalRequest
+        public let owner: Account?
+        public var id: String { request.id }
+        public var ownerName: String { RequestsModel.ownerName(owner) }
+        /// "Approved", "Approved, reversed", "Rejected" or "Cancelled".
+        public let statusText: String
+        /// When it was decided (when it was last changed, for one its owner cancelled): "Today" or "Dec 14".
+        public let dateText: String
+        /// Undo puts it back to waiting; offered for every completed request that has an entry to reverse or none to need.
+        public let canUndo: Bool
+        /// Cancel is for an approved request.
+        public let canCancel: Bool
+    }
+
+    public static let completedPageSize = 20
+    public static let skippedNotice = "Some entries could not be shown."
+
     /// The server counts UTF-16 code units of the trimmed note (contract 2.1).
     public static let reasonLimit = 500
     public static let reasonTooLongMessage = "Text must be at most 500 characters."
@@ -56,7 +83,23 @@ public final class RequestsModel {
     /// Items the listener removed while a decision for them was in flight; they stay so the server's answer can be shown.
     private var retained: [String: Item] = [:]
 
+    // The completed list: separate from the waiting list in every way (own state, errors, busy set and keys).
+    private var completedRequests: Loadable<[WithdrawalRequest]> = .loading
+    /// More completed requests may exist.
+    private var completedNext: RequestCursor?
+    /// A completed page had documents that could not be read.
+    public private(set) var hasSkippedEntries = false
+    public private(set) var isLoadingMoreCompleted = false
+    /// The failure of the latest `loadMoreCompleted()`; the list stays.
+    public private(set) var completedLoadMoreError: BankError?
+    /// What the server (or the model) said about the latest undo or cancel of a request: shown on its row.
+    public private(set) var completedErrors: [String: BankError] = [:]
+    private var completedWorking: Set<String> = []
+
     public let identity: Identity
+    @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored private var completedTask: Task<Void, Never>?
+    @ObservationIgnored private var completedGeneration = 0
     @ObservationIgnored private let reads: BankReading
     @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private let calls: BankCalling
@@ -72,7 +115,17 @@ public final class RequestsModel {
     /// One per item id, kept from the first send until the call finishes with a known outcome.
     @ObservationIgnored private var attempts: [String: Attempt] = [:]
 
-    public init(identity: Identity, reads: BankReading, calls: BankCalling, reporter: ErrorReporting = NoOpReporter()) {
+    private struct CompletedAttempt {
+        let action: CompletedAction
+        let reason: String
+        let operation: BankOperation<Void>
+    }
+    /// One per request id, kept after an unknown outcome; only the same action with the same reason retries with it.
+    @ObservationIgnored private var completedAttempts: [String: CompletedAttempt] = [:]
+
+    public init(identity: Identity, reads: BankReading, calls: BankCalling, reporter: ErrorReporting = NoOpReporter(),
+                now: @escaping @Sendable () -> Date = { Date() }) {
+        self.now = now
         self.failures = FailureReporter(screen: "requests", reporter: reporter)
         self.identity = identity
         self.reads = reads
@@ -89,6 +142,7 @@ public final class RequestsModel {
         requests = .loading
         accounts = .loading
         rateChanges = .loading
+        reloadCompleted(showLoading: true)
         let gen = generation
         listeners = [
             reads.pendingRequests { [weak self] v in
@@ -107,6 +161,9 @@ public final class RequestsModel {
         guard started else { return }
         started = false
         generation += 1
+        completedGeneration += 1
+        completedTask?.cancel()
+        isLoadingMoreCompleted = false
         listeners.forEach { $0.stop() }
         listeners = []
     }
@@ -244,7 +301,7 @@ public final class RequestsModel {
 
     // MARK: - Decisions
 
-    public func isWorking(_ id: String) -> Bool { working.contains(id) }
+    public func isWorking(_ id: String) -> Bool { working.contains(id) || completedWorking.contains(id) }
 
     /// The decision a card must show instead of buttons ("Approved"/"Rejected"), if one was accepted.
     public func decision(for id: String) -> Decision? { decided[id] }
@@ -259,6 +316,7 @@ public final class RequestsModel {
     /// Both buttons share this: nothing is sent while a call is out, after an accepted decision, or on a stale card.
     public func canDecide(_ id: String) -> Bool {
         identity.role == .manager && !working.contains(id) && decided[id] == nil && !isStale(id)
+            && !completedWorking.contains(id) && completedAttempts[id] == nil
     }
 
     public func canApprove(_ id: String) -> Bool { canDecide(id) && (lockedDecision(for: id) ?? .approved) == .approved }
@@ -291,9 +349,10 @@ public final class RequestsModel {
 
     public func approve(_ request: WithdrawalRequest) async {
         let id = request.id
-        await decide(id: id, decision: .approved, reason: nil) { calls, key in
+        let sent = await decide(id: id, decision: .approved, reason: nil) { calls, key in
             _ = try await calls.approveWithdrawalRequest(key: key, requestId: id)
         }
+        if sent { await reloadCompletedAndWait() }
     }
 
     /// `reason` is optional: trimmed, and blank sends no reason at all.
@@ -305,9 +364,10 @@ public final class RequestsModel {
             errors[id] = .refused(problem)
             return
         }
-        await decide(id: id, decision: .rejected, reason: note) { calls, key in
+        let sent = await decide(id: id, decision: .rejected, reason: note) { calls, key in
             try await calls.rejectWithdrawalRequest(key: key, requestId: id, reason: note)
         }
+        if sent { await reloadCompletedAndWait() }
     }
 
     public func approveRate(_ change: RateChange) async {
@@ -329,9 +389,11 @@ public final class RequestsModel {
         return false
     }
 
+    /// True when a call was made (whatever its outcome); false when the decision was refused locally.
+    @discardableResult
     private func decide(id: String, decision: Decision, reason: String?,
-                        run: @escaping @Sendable (BankCalling, OperationKey) async throws -> Void) async {
-        guard canDecide(id), itemExists(id), (lockedDecision(for: id) ?? decision) == decision else { return }
+                        run: @escaping @Sendable (BankCalling, OperationKey) async throws -> Void) async -> Bool {
+        guard canDecide(id), itemExists(id), (lockedDecision(for: id) ?? decision) == decision else { return false }
         // The same decision with the same note retries with the same key; anything else is a new action.
         let attempt: Attempt
         var retrying = false
@@ -367,5 +429,197 @@ public final class RequestsModel {
             errors[id] = e
         }
         working.remove(id)
+        return true
+    }
+
+    // MARK: - Completed requests
+
+    /// The completed requests, the most recently changed first, with the owner's name from the accounts listener (an
+    /// account the listener does not have, or has not delivered yet, gives "Unknown account"). Always `.loaded([])` for a member.
+    public var completed: Loadable<[CompletedItem]> {
+        guard identity.role == .manager else { return .loaded([]) }
+        switch completedRequests {
+        case .loading: return .loading
+        case .failed(let e): return .failed(e)
+        case .loaded(let all):
+            var byId: [String: Account] = [:]
+            if case .loaded(let accts) = accounts { byId = Dictionary(accts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+            let today = now()
+            return .loaded(all.map { r in
+                let hasEntry = r.status == .approved && (r.transferId != nil || r.reversedByTransferId != nil)
+                return CompletedItem(request: r, owner: byId[r.userId], statusText: Self.statusText(r),
+                                     dateText: Self.completedDateText(r, now: today), canUndo: r.status != .pending && (r.status != .approved || hasEntry),
+                                     canCancel: hasEntry)
+            })
+        }
+    }
+
+    /// "Approved", "Approved, reversed", "Rejected" or "Cancelled".
+    nonisolated public static func statusText(_ r: WithdrawalRequest) -> String {
+        switch r.status {
+        case .approved: return r.reversedByTransferId != nil ? "Approved, reversed" : "Approved"
+        case .rejected: return "Rejected"
+        case .cancelled: return "Cancelled"
+        case .pending: return "Waiting"
+        }
+    }
+
+    /// "Today" or "Dec 14" (the bank's Central-time day) of `decidedAt`, else `updatedAt`; the same day logic as "Sent today".
+    nonisolated public static func completedDateText(_ r: WithdrawalRequest, now: Date) -> String {
+        let day = CentralDate.string(from: r.decidedAt ?? r.updatedAt)
+        if day == CentralDate.today(now: now) { return "Today" }
+        return DisplayText.shortDate(businessDate: day) ?? day
+    }
+
+    /// More completed requests can be read.
+    public var canLoadMoreCompleted: Bool {
+        guard identity.role == .manager, started, completedNext != nil, !isLoadingMoreCompleted else { return false }
+        if case .loaded = completedRequests { return true }
+        return false
+    }
+
+    /// Reads the next page; a failure keeps the list and is in `completedLoadMoreError`.
+    public func loadMoreCompleted() async {
+        guard canLoadMoreCompleted, let cursor = completedNext, case .loaded(let have) = completedRequests else { return }
+        let gen = completedGeneration
+        isLoadingMoreCompleted = true
+        completedLoadMoreError = nil
+        do {
+            let page = try await reads.decidedRequestsPage(after: cursor, limit: Self.completedPageSize)
+            guard gen == completedGeneration else { return }
+            var seen = Set(have.map(\.id))
+            var all = have
+            for r in page.requests where seen.insert(r.id).inserted { all.append(r) }
+            completedRequests = .loaded(all)
+            completedNext = page.next
+            if page.skipped > 0 { hasSkippedEntries = true }
+            failures.skipped(count: page.skipped, details: page.skippedFailures, action: "skipped", fallbackCollection: "withdrawal_tasks")
+        } catch {
+            guard gen == completedGeneration else { return }
+            failures.failed(error, action: "completed")
+            completedLoadMoreError = Self.bankError(error)
+        }
+        isLoadingMoreCompleted = false
+    }
+
+    /// Pull to refresh: the first page again (the list stays until it arrives).
+    public func refreshCompleted() async { await reloadCompletedAndWait(showLoading: false) }
+
+    nonisolated private static func bankError(_ error: Error) -> BankError {
+        (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
+    }
+
+    private func reloadCompletedAndWait(showLoading: Bool = false) async {
+        reloadCompleted(showLoading: showLoading)
+        await waitForCompleted()
+    }
+
+    /// Waits for the completed read that is running, if any.
+    func waitForCompleted() async { await completedTask?.value }
+
+    /// Starts reading the first page; whatever was in flight is dropped.
+    private func reloadCompleted(showLoading: Bool) {
+        completedGeneration += 1
+        completedTask?.cancel()
+        isLoadingMoreCompleted = false
+        completedLoadMoreError = nil
+        guard identity.role == .manager, started else { return }
+        if showLoading { completedRequests = .loading; completedNext = nil; hasSkippedEntries = false }
+        let gen = completedGeneration
+        completedTask = Task { [weak self] in await self?.readFirstCompletedPage(gen) }
+    }
+
+    private func readFirstCompletedPage(_ gen: Int) async {
+        do {
+            let page = try await reads.decidedRequestsPage(after: nil, limit: Self.completedPageSize)
+            guard gen == completedGeneration else { return }
+            var seen = Set<String>()
+            completedRequests = .loaded(page.requests.filter { seen.insert($0.id).inserted })
+            completedNext = page.next
+            hasSkippedEntries = page.skipped > 0
+            failures.skipped(count: page.skipped, details: page.skippedFailures, action: "skipped", fallbackCollection: "withdrawal_tasks")
+            // Nothing to keep for a request that is no longer in the list.
+            let ids = seen
+            for id in Set(completedErrors.keys).union(completedAttempts.keys) where !ids.contains(id) && !completedWorking.contains(id) {
+                completedErrors[id] = nil
+                completedAttempts[id] = nil
+            }
+        } catch {
+            guard gen == completedGeneration else { return }
+            failures.failed(error, action: "completed")
+            completedRequests = .failed(Self.bankError(error))
+            completedNext = nil
+        }
+    }
+
+    // MARK: Undo and cancel
+
+    /// The action whose key is kept for this request (an earlier undo or cancel whose outcome is unknown), if any.
+    public func keptCompletedAction(for id: String) -> CompletedAction? { completedAttempts[id]?.action }
+    /// The reason of that action, so "Try again" resends exactly what the first try sent.
+    public func keptCompletedReason(for id: String) -> String? { completedAttempts[id]?.reason }
+
+    private func canStartCompleted(_ id: String, _ action: CompletedAction) -> Bool {
+        guard identity.role == .manager, started, !working.contains(id), !completedWorking.contains(id),
+              attempts[id] == nil, decided[id] == nil else { return false }
+        guard (completedAttempts[id]?.action ?? action) == action else { return false }
+        if case .loaded(let all) = completedRequests { return all.contains { $0.id == id } }
+        return false
+    }
+
+    /// Nothing is sent while a call is out, after an unknown outcome of the other action, or when the request is not listed.
+    public func canUndo(_ id: String) -> Bool { canStartCompleted(id, .undo) }
+    public func canCancelDecided(_ id: String) -> Bool { canStartCompleted(id, .cancel) }
+
+    /// Puts a decided request back to waiting. The reason is trimmed and required: a blank one sends nothing.
+    public func undo(_ id: String, reason: String) async {
+        await completedAction(id, .undo, reason) { calls, key, note in
+            try await calls.reopenWithdrawalRequest(key: key, requestId: id, reason: note)
+        }
+    }
+
+    /// Cancels a decided request (the entry of an approved one is reversed). The reason is trimmed and required.
+    public func cancelDecided(_ id: String, reason: String) async {
+        await completedAction(id, .cancel, reason) { calls, key, note in
+            try await calls.cancelDecidedWithdrawalRequest(key: key, requestId: id, reason: note)
+        }
+    }
+
+    private func completedAction(_ id: String, _ action: CompletedAction, _ reason: String,
+                                 run: @escaping @Sendable (BankCalling, OperationKey, String) async throws -> Void) async {
+        guard canStartCompleted(id, action) else { return }
+        let note = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty else { return }
+        if let problem = Self.reasonProblem(note) { completedErrors[id] = .refused(problem); return }
+        // The same action with the same reason retries with the same key; anything else is a new action.
+        let attempt: CompletedAttempt
+        var retrying = false
+        if let kept = completedAttempts[id], kept.action == action, kept.reason == note {
+            attempt = kept
+            retrying = true
+        } else {
+            let calls = self.calls
+            attempt = CompletedAttempt(action: action, reason: note,
+                                       operation: BankOperation<Void>(delays: []) { key in try await run(calls, key, note) })
+        }
+        completedAttempts[id] = attempt
+        completedWorking.insert(id)
+        completedErrors[id] = nil
+        do {
+            try await attempt.operation.send()
+            completedAttempts[id] = nil
+        } catch {
+            failures.failed(error, action: "decided")
+            let e = Self.bankError(error)
+            switch e {
+            case .retryable, .offline: break      // unknown outcome: the key stays
+            default:
+                // A sign-in or role refusal of a retry proves nothing about the earlier, unknown attempt: keep its key.
+                if !(retrying && e.saysNothingAboutEarlierAttempt) { completedAttempts[id] = nil }
+            }
+            completedErrors[id] = e
+        }
+        completedWorking.remove(id)
+        await reloadCompletedAndWait()
     }
 }

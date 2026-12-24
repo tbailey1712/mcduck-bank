@@ -66,11 +66,19 @@ public struct WithdrawalRequest: Equatable, Sendable {
     public let reason: String?
     public let transferId: String?
     public let reversedByTransferId: String?
+    /// When a manager decided it; nil while waiting and for a request its owner cancelled.
+    public let decidedAt: Date?
+    /// The last change to the document. Older documents may lack it: the waiting list then reads `createdAt`; only the
+    /// completed list needs the real value (see `Decode.decidedRequest`).
+    public let updatedAt: Date
+    public let decidedBy: String?
     public init(id: String, userId: String, amount: Cents, description: String, status: RequestStatus,
-                createdAt: Date, reason: String?, transferId: String?, reversedByTransferId: String?) {
+                createdAt: Date, reason: String?, transferId: String?, reversedByTransferId: String?,
+                decidedAt: Date? = nil, updatedAt: Date? = nil, decidedBy: String? = nil) {
         self.id = id; self.userId = userId; self.amount = amount; self.description = description
         self.status = status; self.createdAt = createdAt; self.reason = reason
         self.transferId = transferId; self.reversedByTransferId = reversedByTransferId
+        self.decidedAt = decidedAt; self.updatedAt = updatedAt ?? createdAt; self.decidedBy = decidedBy
     }
 }
 

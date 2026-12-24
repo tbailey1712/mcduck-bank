@@ -132,6 +132,10 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     private var _auditPageResult: Result<AuditPage, Error> = .success(AuditPage(entries: [], next: nil))
     private var _auditPageQueue: [Result<AuditPage, Error>] = []
     private var _auditPageGates: [Gate] = []
+    private var _decidedPageResult: Result<RequestPage, Error> = .success(RequestPage(requests: [], next: nil))
+    private var _decidedPageQueue: [Result<RequestPage, Error>] = []
+    private var _decidedPageGates: [Gate] = []
+    private var _decidedPageCalls: [(after: Int?, limit: Int)] = []
     private var _rowsPageCalls: [(uid: String, after: Int?, limit: Int)] = []
     private var _rowsCalls: [(uid: String, transferId: String)] = []
     private var _auditPageCalls: [(archive: Bool, after: Int?, limit: Int)] = []
@@ -185,6 +189,18 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         lock.withLock { _auditPageGates.append(g) }
         return g
     }
+    /// Completed (decided) requests: same shape as the audit pages. `decidedPageResult` answers once the queue is empty.
+    var decidedPageResult: Result<RequestPage, Error> {
+        get { lock.withLock { _decidedPageResult } } set { lock.withLock { _decidedPageResult = newValue } }
+    }
+    func enqueueDecidedPage(_ result: Result<RequestPage, Error>) { lock.withLock { _decidedPageQueue.append(result) } }
+    func holdNextDecidedPage() -> Gate {
+        let g = Gate()
+        lock.withLock { _decidedPageGates.append(g) }
+        return g
+    }
+    var decidedPageCalls: [(after: Int?, limit: Int)] { lock.withLock { _decidedPageCalls } }
+    static func fakeRequestCursor(_ index: Int) -> RequestCursor { RequestCursor(index) }
     var rowsPageCalls: [(uid: String, after: Int?, limit: Int)] { lock.withLock { _rowsPageCalls } }
     var rowsCalls: [(uid: String, transferId: String)] { lock.withLock { _rowsCalls } }
     var auditPageCalls: [(archive: Bool, after: Int?, limit: Int)] { lock.withLock { _auditPageCalls } }
@@ -245,6 +261,15 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         }
         return try r.get()
     }
+    func decidedRequestsPage(after: RequestCursor?, limit: Int) async throws -> RequestPage {
+        let (r, gate): (Result<RequestPage, Error>, Gate?) = lock.withLock {
+            _decidedPageCalls.append((after?.token as? Int, limit))
+            let gate = _decidedPageGates.isEmpty ? nil : _decidedPageGates.removeFirst()
+            return (_decidedPageQueue.isEmpty ? _decidedPageResult : _decidedPageQueue.removeFirst(), gate)
+        }
+        await gate?.wait()
+        return try r.get()
+    }
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage {
         let (r, gate): (Result<AuditPage, Error>, Gate?) = lock.withLock {
             _auditPageCalls.append((archive, after?.token as? Int, limit))
@@ -264,6 +289,7 @@ enum FakeMethod: String {
     case createAccount, createWithdrawalRequest, cancelWithdrawalRequest, approveWithdrawalRequest
     case rejectWithdrawalRequest, adminCreateTransaction, reverseTransaction, approveRateChange
     case rejectRateChange, updateBankSettings, sendStatements, setupAdmin
+    case reopenWithdrawalRequest, cancelDecidedWithdrawalRequest
 }
 
 enum FakeCall: Equatable {
@@ -279,6 +305,8 @@ enum FakeCall: Equatable {
     case updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?)
     case sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?)
     case setupAdmin(key: OperationKey, uid: String)
+    case reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String)
+    case cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String)
 
     /// The idempotency key, for every call except createAccount.
     var key: OperationKey? {
@@ -288,7 +316,8 @@ enum FakeCall: Equatable {
              .approveWithdrawalRequest(let k, _), .rejectWithdrawalRequest(let k, _, _),
              .adminCreateTransaction(let k, _, _, _, _, _), .reverseTransaction(let k, _, _),
              .approveRateChange(let k, _), .rejectRateChange(let k, _), .updateBankSettings(let k, _, _),
-             .sendStatements(let k, _, _, _), .setupAdmin(let k, _):
+             .sendStatements(let k, _, _, _), .setupAdmin(let k, _),
+             .reopenWithdrawalRequest(let k, _, _), .cancelDecidedWithdrawalRequest(let k, _, _):
             return k
         }
     }
@@ -376,6 +405,12 @@ final class FakeBankCalling: BankCalling, @unchecked Sendable {
     }
     func setupAdmin(key: OperationKey, uid: String) async throws {
         try await result(.setupAdmin(key: key, uid: uid), .setupAdmin, default: ())
+    }
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
+        try await result(.reopenWithdrawalRequest(key: key, requestId: requestId, reason: reason), .reopenWithdrawalRequest, default: ())
+    }
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
+        try await result(.cancelDecidedWithdrawalRequest(key: key, requestId: requestId, reason: reason), .cancelDecidedWithdrawalRequest, default: ())
     }
 }
 
@@ -563,6 +598,12 @@ final class GatedBankCalling: BankCalling, @unchecked Sendable {
     }
     func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult {
         try await inner.sendStatements(key: key, uid: uid, year: year, month: month)
+    }
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
+        try await inner.reopenWithdrawalRequest(key: key, requestId: requestId, reason: reason)
+    }
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
+        try await inner.cancelDecidedWithdrawalRequest(key: key, requestId: requestId, reason: reason)
     }
     func setupAdmin(key: OperationKey, uid: String) async throws {
         try await inner.setupAdmin(key: key, uid: uid)

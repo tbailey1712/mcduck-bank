@@ -161,6 +161,38 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(r.reversedByTransferId, "t-2")
     }
 
+    func test_requestDecisionFieldsAreOptional_andUpdatedAtIsLenientForTheWaitingList() throws {
+        let r = try Decode.request(id: "req-1", [
+            "user_id": "member-1", "amount_cents": 500, "status": "pending", "created_at": date,
+        ])
+        XCTAssertNil(r.decidedAt)
+        XCTAssertNil(r.decidedBy)
+        XCTAssertEqual(r.updatedAt, date, "an older pending request without updated_at still reads")
+        let d = try Decode.request(id: "req-2", [
+            "user_id": "member-1", "amount_cents": 500, "status": "approved", "created_at": date,
+            "updated_at": date.addingTimeInterval(60), "decided_at": date.addingTimeInterval(30), "decided_by": "manager-1",
+        ])
+        XCTAssertEqual(d.decidedAt, date.addingTimeInterval(30))
+        XCTAssertEqual(d.decidedBy, "manager-1")
+        XCTAssertEqual(d.updatedAt, date.addingTimeInterval(60))
+    }
+
+    func test_decidedRequestNeedsUpdatedAt_decisionFieldsStayOptional() throws {
+        let base: [String: Any] = ["user_id": "member-1", "amount_cents": 500, "status": "cancelled", "created_at": date]
+        XCTAssertThrowsError(try Decode.decidedRequest(id: "req-1", base)) {
+            XCTAssertEqual($0 as? DecodeError, DecodeError(path: "withdrawal_tasks/req-1", field: "updated_at"))
+        }
+        var ok = base
+        ok["updated_at"] = date.addingTimeInterval(5)
+        let r = try Decode.decidedRequest(id: "req-1", ok)
+        XCTAssertNil(r.decidedAt)
+        XCTAssertNil(r.decidedBy)
+        XCTAssertEqual(r.updatedAt, date.addingTimeInterval(5))
+        var bad = ok
+        bad["updated_at"] = "yesterday"
+        XCTAssertThrowsError(try Decode.decidedRequest(id: "req-1", bad))
+    }
+
     func test_rateChangeAndSettings() throws {
         let rc = try Decode.rateChange(id: "rc-1", [
             "status": "superseded", "current_rate_percent": 2, "proposed_rate_percent": 2.5,

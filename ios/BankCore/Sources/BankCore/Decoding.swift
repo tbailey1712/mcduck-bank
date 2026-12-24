@@ -57,16 +57,27 @@ public enum Decode {
             legacyComment: r.optString("legacy_comment"))
     }
 
+    /// `updated_at` is optional here: a pending request must never vanish from the waiting list for lacking it.
     public static func request(id: String, _ d: [String: Any]) throws -> WithdrawalRequest {
         let r = Reader(path: "withdrawal_tasks/\(id)", d)
         guard let status = RequestStatus(rawValue: try r.string("status")) else {
             throw DecodeError(path: r.path, field: "status")
         }
+        let createdAt = try r.date("created_at")
         return WithdrawalRequest(
             id: id, userId: try r.string("user_id"), amount: try r.positiveCents("amount_cents"),
-            description: r.optString("description") ?? "", status: status, createdAt: try r.date("created_at"),
+            description: r.optString("description") ?? "", status: status, createdAt: createdAt,
             reason: r.optString("reason"), transferId: r.optString("transfer_id"),
-            reversedByTransferId: r.optString("reversed_by_transfer_id"))
+            reversedByTransferId: r.optString("reversed_by_transfer_id"),
+            decidedAt: r.optDate("decided_at"), updatedAt: r.optDate("updated_at") ?? createdAt,
+            decidedBy: r.optString("decided_by"))
+    }
+
+    /// A request of the completed list: like `request`, but `updated_at` (what the list is ordered by) is required.
+    public static func decidedRequest(id: String, _ d: [String: Any]) throws -> WithdrawalRequest {
+        let r = Reader(path: "withdrawal_tasks/\(id)", d)
+        _ = try r.date("updated_at")
+        return try request(id: id, d)
     }
 
     public static func rateChange(id: String, _ d: [String: Any]) throws -> RateChange {

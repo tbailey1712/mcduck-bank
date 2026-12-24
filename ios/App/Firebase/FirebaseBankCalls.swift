@@ -3,7 +3,7 @@ import FirebaseCore
 import FirebaseFunctions
 import BankCore
 
-/// The twelve callables of the server contract (section 2), sent exactly as specified: camelCase fields,
+/// The fourteen callables of the server contract (section 2), sent exactly as specified: camelCase fields,
 /// optional fields omitted rather than null, `amountCents` an integer, `premiumPercent` a decimal number.
 /// Throws only `BankError`.
 final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
@@ -149,6 +149,19 @@ final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
         var data: [String: Any] = ["key": key.value, "requestId": requestId]
         if let reason { data["reason"] = reason }
         _ = try await send("rejectWithdrawalRequest", data)
+    }
+
+    /// The exact data of `reopenWithdrawalRequest` and `cancelDecidedWithdrawalRequest`.
+    static func decidedRequestPayload(key: OperationKey, requestId: String, reason: String) -> [String: Any] {
+        ["key": key.value, "requestId": requestId, "reason": reason]
+    }
+
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
+        _ = try await send("reopenWithdrawalRequest", Self.decidedRequestPayload(key: key, requestId: requestId, reason: reason))
+    }
+
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
+        _ = try await send("cancelDecidedWithdrawalRequest", Self.decidedRequestPayload(key: key, requestId: requestId, reason: reason))
     }
 
     func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents,

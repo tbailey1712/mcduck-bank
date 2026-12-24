@@ -68,6 +68,14 @@ final class AdapterMappingTests: XCTestCase {
         XCTAssertEqual(FirebaseBankCalls.bankError(code: "unknown", sdkMessage: "Response is missing data field."), expected)
     }
 
+    func test_undoAndCancelCallablesSendKeyRequestIdAndReason() {
+        let data = FirebaseBankCalls.decidedRequestPayload(key: OperationKey(value: "key-1"), requestId: "request-1", reason: "Wrong amount")
+        XCTAssertEqual(Set(data.keys), ["key", "requestId", "reason"])
+        XCTAssertEqual(data["key"] as? String, "key-1")
+        XCTAssertEqual(data["requestId"] as? String, "request-1")
+        XCTAssertEqual(data["reason"] as? String, "Wrong amount")
+    }
+
     func test_offlineURLErrors() {
         let e = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
         XCTAssertEqual(FirebaseBankCalls.map(e), .offline)

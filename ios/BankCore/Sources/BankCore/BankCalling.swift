@@ -8,6 +8,10 @@ public protocol BankCalling: Sendable {
     /// returns the transferId
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String
     func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws
+    /// Puts a decided request back to waiting (managers). `reason` is required.
+    func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws
+    /// Cancels a decided request, reversing its entry if it was approved (managers). `reason` is required.
+    func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws
     /// returns the balance after
     func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents
     /// returns negativeUids
