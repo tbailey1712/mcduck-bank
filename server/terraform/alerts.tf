@@ -30,6 +30,10 @@ resource "google_monitoring_alert_policy" "functions_errors" {
   combiner              = "OR"
   notification_channels = [google_monitoring_notification_channel.email[0].id]
 
+  alert_strategy {
+    auto_close = "1800s"
+  }
+
   conditions {
     display_name = "5xx responses above 0 over 5 minutes"
 

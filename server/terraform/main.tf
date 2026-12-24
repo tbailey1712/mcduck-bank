@@ -49,6 +49,8 @@ resource "google_firestore_database" "default" {
   location_id = "nam5"
   type        = "FIRESTORE_NATIVE"
 
+  deletion_policy = "ABANDON"
+
   point_in_time_recovery_enablement = var.database_pitr_enabled ? "POINT_IN_TIME_RECOVERY_ENABLED" : "POINT_IN_TIME_RECOVERY_DISABLED"
   delete_protection_state           = var.database_delete_protection ? "DELETE_PROTECTION_ENABLED" : "DELETE_PROTECTION_DISABLED"
 
@@ -85,4 +87,11 @@ resource "google_secret_manager_secret" "managed" {
   }
 
   depends_on = [google_project_service.adopted]
+
+  # The Firebase CLI labels the secrets it creates (firebase-managed); never
+  # fight it, and never let a replacement delete a secret.
+  lifecycle {
+    prevent_destroy = true
+    ignore_changes  = [labels, annotations]
+  }
 }

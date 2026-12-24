@@ -18,11 +18,12 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.repository_id" = "assertion.repository_id"
     "attribute.repository"    = "assertion.repository"
     "attribute.environment"   = "assertion.environment"
+    "attribute.repo_env"      = "assertion.repository_id + \":\" + assertion.environment"
   }
 
   # Only this repository (by immutable id), only workflows running in the one
   # named GitHub environment.
-  attribute_condition = "assertion.repository_id == \"${var.github_repository_id}\" && assertion.environment == \"${var.github_environment}\""
+  attribute_condition = "assertion.repository_id == \"${var.github_repository_id}\" && assertion.environment == \"${var.github_environment}\" && assertion.ref == \"refs/heads/main\""
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
@@ -40,7 +41,7 @@ resource "google_service_account" "deployer" {
 resource "google_service_account_iam_member" "deployer_wif" {
   service_account_id = google_service_account.deployer.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository_id/${var.github_repository_id}"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repo_env/${var.github_repository_id}:${var.github_environment}"
 }
 
 locals {
@@ -53,8 +54,6 @@ locals {
     "roles/artifactregistry.reader",
     "roles/secretmanager.viewer",
     "roles/serviceusage.serviceUsageConsumer",
-    "roles/firebase.viewer",
-    "roles/cloudbuild.builds.editor",
   ]
 }
 
@@ -64,6 +63,25 @@ resource "google_project_iam_member" "deployer" {
 
   project = var.project_id
   role    = each.value
+  member  = "serviceAccount:${google_service_account.deployer.email}"
+}
+
+# Minimal read access in place of any predefined viewer role. If a staging
+# deploy reports a missing permission, add that single permission here.
+resource "google_project_iam_custom_role" "deployer_read" {
+  project     = var.project_id
+  role_id     = "ghDeployerRead"
+  title       = "GitHub deployer read"
+  description = "Minimal reads the deploy needs"
+  permissions = [
+    "firebase.projects.get",
+    "datastore.databases.get",
+  ]
+}
+
+resource "google_project_iam_member" "deployer_read" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.deployer_read.id
   member  = "serviceAccount:${google_service_account.deployer.email}"
 }
 

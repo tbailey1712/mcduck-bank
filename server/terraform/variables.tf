@@ -21,12 +21,22 @@ variable "github_repository" {
 
 variable "github_repository_id" {
   type        = string
-  description = "Numeric GitHub repository id. No default: pass it at plan/apply time."
+  description = "Numeric GitHub repository id. No default: supplied from the untracked local.tfvars."
+
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_repository_id))
+    error_message = "github_repository_id must be the numeric repository id."
+  }
 }
 
 variable "github_environment" {
   type        = string
   description = "The one GitHub environment whose workflows may impersonate the deployer."
+
+  validation {
+    condition     = can(regex("^[a-z0-9-]+$", var.github_environment))
+    error_message = "github_environment must be lowercase letters, digits and hyphens."
+  }
 }
 
 variable "runtime_service_account_email" {
