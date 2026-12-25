@@ -1,0 +1,92 @@
+name: Deploy server
+
+# Only a push to main starts this workflow: no pull_request, no workflow_dispatch. Together with each
+# environment's "main only" deployment branch rule and the deploy identity's job_workflow_ref condition, a workflow
+# file edited in a pull request can never reach the deploy identity or the environment secrets.
+# Documentation and Terraform edits under server/ do not deploy anything, so they do not start it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - "!server/**/*.md"
+      - "!server/terraform/**"
+      - "!server/functions/test/**"
+      - ".github/workflows/deploy.yml"
+      - ".github/actions/deploy-server/**"
+      - ".github/scripts/**"
+
+permissions: {}
+
+jobs:
+  ci:
+    if: github.repository == 'tbailey1712/mcduck-bank'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    with:
+      # The app build (macOS) does not gate a server deploy. The server and terraform checks do.
+      include_app: false
+
+  staging:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: staging
+    # contents: read for checkout; id-token: write to exchange the OIDC token for the deployer identity;
+    # deployments: read to read this environment's deployment record.
+    permissions:
+      contents: read
+      id-token: write
+      deployments: read
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/deploy-server
+        with:
+          environment: staging
+          schedules: paused
+          force: "true"
+          project-id: ${{ vars.GCP_PROJECT_ID }}
+          workload-identity-provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service-account: ${{ vars.GCP_DEPLOYER }}
+          from-email: ${{ secrets.FROM_EMAIL }}
+          default-bank-id: ${{ secrets.DEFAULT_BANK_ID }}
+          github-token: ${{ github.token }}
+          firebase-tools-version: "15.40.0" # same as ci.yml
+
+  production:
+    needs: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+      deployments: read
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/deploy-server
+        with:
+          environment: production
+          schedules: enabled
+          # No --force in production: nothing is deleted unattended. See server/DEPLOY.md.
+          force: "false"
+          project-id: ${{ vars.GCP_PROJECT_ID }}
+          workload-identity-provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service-account: ${{ vars.GCP_DEPLOYER }}
+          from-email: ${{ secrets.FROM_EMAIL }}
+          default-bank-id: ${{ secrets.DEFAULT_BANK_ID }}
+          github-token: ${{ github.token }}
+          firebase-tools-version: "15.40.0" # same as ci.yml

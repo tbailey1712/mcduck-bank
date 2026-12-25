@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      # deploy.yml passes false: the app build does not gate a server deploy. Pull requests and pushes
+      # (where `inputs` is empty) always run the app job.
+      include_app:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Only a pull request run is ever cancelled, and only by a newer run for the same pull request.
+# A run on main, and a run started by a calling workflow (workflow_call), has its own group
+# (keyed by the run id), so it is never cancelled by or queued behind another run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # firebase-tools is not a devDependency of server/functions; the npm scripts call `firebase` directly.
+      FIREBASE_TOOLS_VERSION: "15.40.0"
+    defaults:
+      run:
+        working-directory: server/functions
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: server/functions/package-lock.json
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install firebase-tools
+        run: npm install -g "firebase-tools@${FIREBASE_TOOLS_VERSION}"
+      - name: Install dependencies
+        run: npm ci
+      - name: Unit tests
+        run: npm run test:unit
+      - name: Emulator tests
+        run: npm run test:emu
+      - name: End-to-end tests
+        run: npm run test:e2e
+
+  app:
+    # format() turns false into 'false' and an absent input into '', so only an explicit false skips the job.
+    if: ${{ format('{0}', inputs.include_app) != 'false' }}
+    # The README requires Xcode 27.2. Hosted images may not carry it yet: if the select step
+    # fails, change XCODE_VERSION (and the runner label) to what the image offers.
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      XCODE_VERSION: "27.2"
+      # Matches ios/README.md. Built from the release tag's commit (checked out by SHA), not brew's latest.
+      XCODEGEN_VERSION: "2.49.1"
+      XCODEGEN_COMMIT: "9a5e725b6f576216344d5d8f90e3ecab26672501"
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Select Xcode
+        working-directory: .
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer" && xcodebuild -version
+      - name: Install XcodeGen
+        working-directory: .
+        run: |
+          set -euo pipefail
+          git clone --quiet https://github.com/yonaskolb/XcodeGen "$RUNNER_TEMP/XcodeGen"
+          cd "$RUNNER_TEMP/XcodeGen"
+          git checkout --quiet "$XCODEGEN_COMMIT"
+          sudo make install
+          test "$(xcodegen --version)" = "Version: ${XCODEGEN_VERSION}"
+      - name: BankCore tests
+        run: scripts/test-core.sh
+      - name: Generate the project
+        run: scripts/generate.sh
+      - name: Fetch packages at the tracked pins
+        # Same approach as scripts/test-app.sh: fetch into build/, then fail if the pins moved.
+        run: |
+          set -euo pipefail
+          RESOLVED="McDuckBank.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          xcodebuild -resolvePackageDependencies -project McDuckBank.xcodeproj -scheme McDuckBank -derivedDataPath build
+          diff -q Package.resolved "$RESOLVED"
+      - name: Build (Debug, unsigned, iOS simulator)
+        # Config/Secrets.xcconfig and the Firebase plists are not present: Debug tolerates that.
+        run: |
+          xcodebuild build -project McDuckBank.xcodeproj -scheme McDuckBank -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO
+
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server/terraform
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # Skipped (every step below) while server/terraform does not exist.
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        if: hashFiles('server/terraform/**') != ''
+        with:
+          # Installed locally when written; versions.tf requires >= 1.7.
+          terraform_version: "1.17.3"
+      - name: Format check
+        if: hashFiles('server/terraform/**') != ''
+        run: terraform fmt -check -recursive
+      - name: Validate
+        if: hashFiles('server/terraform/**') != ''
+        run: terraform init -backend=false && terraform validate

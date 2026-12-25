@@ -5,7 +5,9 @@
 
 const { onCall } = require('firebase-functions/v2/https');
 const { onSchedule } = require('firebase-functions/v2/scheduler');
-const { defineSecret, defineString } = require('firebase-functions/params');
+const {
+  defineSecret, defineString, expr, projectID,
+} = require('firebase-functions/params');
 const { initializeApp, getApps } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 const { getAuth } = require('firebase-admin/auth');
@@ -46,7 +48,12 @@ const reporting = createReporting({
 // In the emulator reporting is always off, so the emulator is not asked for the secret.
 const reportingSecrets = () => (inEmulator() ? [] : [SENTRY_DSN]);
 
-const BASE = { region: 'us-central1', memory: '256MiB' };
+// Every function runs as its own least-privilege account (created by server/terraform), not the default compute
+// account. Not the bare 'functions-runtime@' shorthand: firebase-tools 15.40.0 completes that only for the
+// function's own API call and the invoker grant, NOT for the Cloud Scheduler job token or the secret-access check, and
+// the SDK passes it through unexpanded. The expression is resolved by the CLI to the full address before any of them.
+const RUNTIME_ACCOUNT = expr`functions-runtime@${projectID}.iam.gserviceaccount.com`;
+const BASE = { region: 'us-central1', memory: '256MiB', serviceAccount: RUNTIME_ACCOUNT };
 
 // A new ctx per call. Parameter values are read when used, never at load.
 function makeCtx() {
