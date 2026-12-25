@@ -123,6 +123,12 @@ struct SystemNotificationSystem: NotificationSystem {
         NSApplication.shared.registerForRemoteNotifications()
         #endif
     }
+
+    func clearDelivered() {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllDeliveredNotifications()
+        center.setBadgeCount(0)
+    }
 }
 
 struct UserDefaultsPromptMemory: PromptMemory {

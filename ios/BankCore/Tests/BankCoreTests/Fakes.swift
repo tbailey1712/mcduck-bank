@@ -1,4 +1,5 @@
 import Foundation
+import XCTest
 @testable import BankCore
 
 // Test fakes for the two protocols every screen is written against.
@@ -473,8 +474,13 @@ final class Gate: @unchecked Sendable {
         }
         c?.resume()
     }
-    func waitUntilEntered() async {
-        while !hasEntered { await Task.yield() }
+    /// Gives up after five seconds, so a gate that is never reached fails its test instead of hanging the run.
+    func waitUntilEntered(file: StaticString = #filePath, line: UInt = #line) async {
+        let end = Date().addingTimeInterval(5)
+        while !hasEntered {
+            guard Date() < end else { return XCTFail("the gate was never reached", file: file, line: line) }
+            await Task.yield()
+        }
     }
 }
 
@@ -661,6 +667,9 @@ final class FakeDeviceRegistering: DeviceRegistering, @unchecked Sendable {
     /// When set, `register` throws this instead of `.offline`.
     var registerError: Error? { get { lock.withLock { _registerError } } set { lock.withLock { _registerError = newValue } } }
     private var _registerError: Error?
+    private var _unregisters = 0
+    /// Every unregister but the first one started fails.
+    var failUnregisterAfterFirst = false
     func holdUnregister() -> Gate { let g = Gate(); lock.withLock { _gate = g }; return g }
     func register(token: String) async throws {
         try lock.withLock {
@@ -673,10 +682,12 @@ final class FakeDeviceRegistering: DeviceRegistering, @unchecked Sendable {
         let gate = lock.withLock { () -> Gate? in
             _events.append("unregister")
             _signedInAtUnregister = auth?.currentUid != nil
+            defer { _gate = nil }   // one shot: a gate holds one waiter
             return _gate
         }
+        let mine = lock.withLock { () -> Int in _unregisters += 1; return _unregisters }
         await gate?.wait()
-        if failUnregister { throw BankError.offline }
+        if failUnregister || (failUnregisterAfterFirst && mine > 1) { throw BankError.offline }
     }
 }
 
@@ -708,6 +719,9 @@ final class FakeNotificationSystem: NotificationSystem, @unchecked Sendable {
         }
     }
     func registerForRemoteNotifications() async { lock.withLock { _remoteRegistrations += 1 } }
+    private var _clears = 0
+    var clears: Int { lock.withLock { _clears } }
+    func clearDelivered() { lock.withLock { _clears += 1 } }
 }
 
 final class FakePromptMemory: PromptMemory, @unchecked Sendable {
@@ -730,11 +744,42 @@ final class FakePushTokens: PushTokenControl, @unchecked Sendable {
     var events: [String] { lock.withLock { _events } }
     var fetched: String? { get { lock.withLock { _fetched } } set { lock.withLock { _fetched = newValue } } }
     var failDelete: Bool { get { lock.withLock { _failDelete } } set { lock.withLock { _failDelete = newValue } } }
+    private var _deleteGate: Gate?
+    /// The next deleteToken waits on the gate (one shot) before it answers.
+    func holdDelete() -> Gate { let g = Gate(); lock.withLock { _deleteGate = g }; return g }
     func deleteToken() async throws {
-        try lock.withLock {
+        let gate = lock.withLock { () -> Gate? in
             _events.append("deleteToken")
-            if _failDelete { throw BankError.offline }
+            defer { _deleteGate = nil }
+            return _deleteGate
         }
+        await gate?.wait()
+        if failDelete { throw BankError.offline }
     }
     func currentToken() async throws -> String? { lock.withLock { _events.append("fetch"); return _fetched } }
+}
+
+/// FakeSavedData: the saved copy on the device. `clears` counts attempts; `fail` makes them throw; `hold()` keeps the next one open.
+final class FakeSavedData: SavedDataClearing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _clears = 0, _fail = false
+    private var _gate: Gate?
+    var clears: Int { lock.withLock { _clears } }
+    var fail: Bool { get { lock.withLock { _fail } } set { lock.withLock { _fail = newValue } } }
+    var onClear: (@Sendable () -> Void)?
+    func hold() -> Gate { let g = Gate(); lock.withLock { _gate = g }; return g }
+    func clearSavedData() async throws {
+        onClear?()
+        let gate = lock.withLock { () -> Gate? in _clears += 1; defer { _gate = nil }; return _gate }
+        await gate?.wait()
+        if fail { throw FakeFailure() }
+    }
+}
+
+final class MemoryOwnerStore: SavedDataOwnerStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: SavedDataOwner
+    init(_ value: SavedDataOwner = .nobody) { self.value = value }
+    func load() -> SavedDataOwner { lock.withLock { value } }
+    func save(_ owner: SavedDataOwner) { lock.withLock { value = owner } }
 }

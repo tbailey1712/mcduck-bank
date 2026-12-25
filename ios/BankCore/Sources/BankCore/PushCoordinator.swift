@@ -27,6 +27,10 @@ public final class PushCoordinator {
     @ObservationIgnored private var awaitingLaunch = true
     /// Bumped by every sign-in and sign-out so a slow answer from an earlier one is dropped.
     @ObservationIgnored private var epoch = 0
+    /// The one token delete that is running. A sign-in waits for it, so a new person's token can never be the one it deletes.
+    @ObservationIgnored private var deletion: Task<Bool, Never>?
+    /// Bumped each time a sign-out marks its delete unconfirmed: only an answer to that mark, or a later one, may clear it.
+    @ObservationIgnored private var unconfirmedMark = 0
     @ObservationIgnored private let failures: FailureReporter
 
     public init(system: NotificationSystem, memory: PromptMemory, tokens: PushTokenControl,
@@ -48,7 +52,7 @@ public final class PushCoordinator {
             queuedTap = nil
             pendingRoute = Self.route(tap, new)
         }
-        await settleStaleToken(e)
+        await settleStaleToken()
         let status = await system.current()
         guard e == epoch else { return }
         switch status {
@@ -73,8 +77,8 @@ public final class PushCoordinator {
             epoch += 1
             token = nil
             writtenToken = nil
-            memory.setDeleteUnconfirmed(true)
-            if (try? await tokens.deleteToken()) != nil { memory.setDeleteUnconfirmed(false) }
+            let mark = markUnconfirmed()
+            if await deleteToken().value { confirm(mark) }
             return
         }
         self.registrar = nil   // from here a late token is not written, a late tap not routed
@@ -83,12 +87,11 @@ public final class PushCoordinator {
         token = nil            // this token belongs to the person leaving
         writtenToken = nil
         // Remembered until the delete confirms: an abandoned or failed delete leaves a document whose token may still be live.
-        memory.setDeleteUnconfirmed(true)
-        let tokens = self.tokens
+        let mark = markUnconfirmed()
         // The token is invalidated alongside the delete (not after it), so a delete that hangs cannot keep it alive.
-        async let invalidated: Void = { _ = try? await tokens.deleteToken() }()
-        if (try? await registrar.unregister()) != nil { memory.setDeleteUnconfirmed(false) }
-        await invalidated
+        let invalidated = deleteToken()
+        if (try? await registrar.unregister()) != nil { confirm(mark) }
+        _ = await invalidated.value
     }
 
     /// After the sign-out: nobody is signed in.
@@ -142,22 +145,60 @@ public final class PushCoordinator {
         await writeToken(epoch)
     }
 
-    /// Writes the token again if the last write failed. Call when the app comes to the foreground.
+    /// Call at launch and when the app comes to the foreground. Signed in: writes the token again if the last write failed.
+    /// Nobody signed in: only an unconfirmed delete is tried again; nothing is registered.
     public func retryRegistration() async {
-        guard identity != nil else { return }
+        guard identity != nil else { await settleSignedOut(); return }
         let e = epoch
-        await settleStaleToken(e)
+        await settleStaleToken()
         // Notifications may have been turned on in the system's Settings while the app was away.
         if await system.current() == .allowed, e == epoch { await requestToken(e) }
         if token != writtenToken { await writeToken(e) }
     }
 
-    /// After an unconfirmed delete the token held may still belong to the previous person: invalidate it before any registration.
-    private func settleStaleToken(_ e: Int) async {
+    /// The network came back: try an unconfirmed delete again at once. Nothing to do otherwise.
+    public func connectionReturned() async {
         guard memory.deleteUnconfirmed else { return }
+        await retryRegistration()
+    }
+
+    /// The last person's token may still be live: notifications for them can arrive until this succeeds, so those go as well.
+    private func settleSignedOut() async {
+        guard memory.deleteUnconfirmed else { return }
+        await settleStaleToken()
+        if !memory.deleteUnconfirmed, identity == nil { system.clearDelivered() }
+    }
+
+    /// After an unconfirmed delete the token held may still belong to the previous person: invalidate it before any registration.
+    /// Waits for a delete that is already running, whoever started it.
+    private func settleStaleToken() async {
+        guard memory.deleteUnconfirmed || deletion != nil else { return }
         token = nil
         writtenToken = nil
-        if (try? await tokens.deleteToken()) != nil, e == epoch { memory.setDeleteUnconfirmed(false) }
+        let mark = unconfirmedMark
+        if await deleteToken().value { confirm(mark) }
+    }
+
+    private func deleteToken() -> Task<Bool, Never> {
+        if let deletion { return deletion }
+        let tokens = self.tokens
+        let job = Task { @MainActor in
+            let done = (try? await tokens.deleteToken()) != nil
+            deletion = nil
+            return done
+        }
+        deletion = job
+        return job
+    }
+
+    private func markUnconfirmed() -> Int {
+        unconfirmedMark += 1
+        memory.setDeleteUnconfirmed(true)
+        return unconfirmedMark
+    }
+
+    private func confirm(_ mark: Int) {
+        if mark == unconfirmedMark { memory.setDeleteUnconfirmed(false) }
     }
 
     /// Asks the system for a push token and takes the one the push service has. No token is a quiet state.
@@ -171,7 +212,7 @@ public final class PushCoordinator {
     }
 
     private func writeToken(_ e: Int) async {
-        guard let registrar, let token, e == epoch, !memory.deleteUnconfirmed else { return }
+        guard let registrar, let token, e == epoch, !memory.deleteUnconfirmed, deletion == nil else { return }
         do {
             try await registrar.register(token: token)
             if e == epoch { writtenToken = token }

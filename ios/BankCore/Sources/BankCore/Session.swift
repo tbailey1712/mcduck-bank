@@ -64,15 +64,21 @@ public final class Session {
     @ObservationIgnored private var signOutPending = false
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private let identityStore: IdentityStore
+    @ObservationIgnored private let savedData: SavedDataKeeper?
+    @ObservationIgnored private let clearNotices: @MainActor () -> Void
     @ObservationIgnored private var verifying = false
     /// The last foreground check-in ("Last Login") sent for the signed-in user; in memory only, so a cold launch checks in again.
     @ObservationIgnored private var lastCheckIn: (uid: String, at: Date)?
     /// At most one foreground check-in per user per hour.
     static let checkInInterval: TimeInterval = 3_600
 
+    /// `savedData` clears the saved copy of the bank's data; `clearNotices` removes delivered notifications and resets the badge.
     public init(auth: AuthClient, calls: BankCalling, cleanupLimit: Duration = .seconds(5), reporter: ErrorReporting = NoOpReporter(),
-                now: @escaping @Sendable () -> Date = { Date() }, identityStore: IdentityStore = NoIdentityStore()) {
+                now: @escaping @Sendable () -> Date = { Date() }, identityStore: IdentityStore = NoIdentityStore(),
+                savedData: SavedDataKeeper? = nil, clearNotices: @escaping @MainActor () -> Void = {}) {
         self.identityStore = identityStore
+        self.savedData = savedData
+        self.clearNotices = clearNotices
         self.now = now
         self.failures = FailureReporter(screen: "session", reporter: reporter)
         self.auth = auth
@@ -88,10 +94,10 @@ public final class Session {
         }
         if signOutPending {
             state = .working
-            finishSignOut(clean: performAuthSignOut())
+            await finishSignOut(clean: performAuthSignOut())
             return
         }
-        guard auth.currentUid != nil else { return }
+        guard auth.currentUid != nil else { await clearLeftovers(); return }
         epoch += 1
         await establish(epoch, freshSignIn: false)
     }
@@ -113,8 +119,8 @@ public final class Session {
         }
         guard e == epoch else {
             // Signed out while the Google sheet was open: the late user must not stay signed in to Firebase.
-            // (If a sign-out is still running it signs out last; if a newer sign-in owns the session, leave it.)
-            if !signingOut, state == .signedOut, auth.currentUid != nil { finishSignOut(clean: performAuthSignOut()) }
+            // (If a sign-out is still running it signs the late user out itself; if a newer sign-in owns the session, leave it.)
+            if !signingOut, state == .signedOut, auth.currentUid != nil { await finishSignOut(clean: performAuthSignOut()) }
             return
         }
         signOutPending = false
@@ -135,7 +141,7 @@ public final class Session {
         guard e == epoch, auth.currentUid == current.uid else { return }
         switch Self.identity(uid: current.uid, claims: claims) {
         case .success(let id): identityStore.save(id); state = .signedIn(id)
-        case .failure(let err): noteIdentityFailure(err); identityStore.clear(); state = .failed(err)
+        case .failure(let err): noteIdentityFailure(err); forgetPerson(); state = .failed(err)
         }
         // Coming back to the app counts as a login for "Last Login", at most once an hour per user. Best effort, after the
         // claims are settled: every error is ignored and the state is not touched.
@@ -149,7 +155,7 @@ public final class Session {
         }
     }
 
-    /// Runs `before` (device cleanup) for at most the time limit, then always signs out.
+    /// Runs `before` (device cleanup) for at most the time limit, then always signs out and clears what is saved on the device.
     /// `before` should honour cancellation and must not write after it is cancelled: a cleanup that
     /// outlives the limit is abandoned, not stopped, and a cleanup that blocks the main actor cannot be bounded.
     public func signOut(before: @escaping () async -> Void) async {
@@ -160,7 +166,7 @@ public final class Session {
         lastCheckIn = nil
         state = .working
         await runLimited(before)
-        finishSignOut(clean: performAuthSignOut())
+        await finishSignOut(clean: performAuthSignOut())
     }
 
     // MARK: - Private
@@ -173,24 +179,62 @@ public final class Session {
         return false
     }
 
-    private func finishSignOut(clean: Bool) {
-        identityStore.clear()
+    /// Everything after the Firebase sign-out. The state stays `.working` until the saved data is cleared, so no window shows a
+    /// signed-in screen over a closed store and nobody can sign in before the clear has ended.
+    private func finishSignOut(clean: Bool, then end: State = .signedOut) async {
+        epoch += 1
+        let e = epoch
+        forgetPerson()
         lastCheckIn = nil
         signOutPending = !clean
+        var clean = clean
+        if clean, let savedData {
+            state = .working
+            await savedData.clear()   // on failure the keeper remembers: see `clearLeftovers` and `prepare`
+            guard e == epoch else { return }
+            // A Google sheet that was still open may have signed somebody in meanwhile: this sign-out is the last word.
+            if auth.currentUid != nil { clean = performAuthSignOut(); signOutPending = !clean }
+        }
         if !clean { failures.failed(BankError.retryable(code: "sign-out-failed", message: ""), action: "signOut") }
-        state = clean ? .signedOut
+        state = clean ? end
             : .failed(.retryable(code: "sign-out-failed", message: "Sign-out did not complete. Try again."))
+    }
+
+    /// Launch with nobody signed in: a clear that failed, or that the app was killed before, is done now, before any read.
+    private func clearLeftovers() async {
+        guard let savedData, savedData.mayHoldLeftovers else { return }
+        let before = state
+        epoch += 1
+        let e = epoch
+        state = .working
+        clearNotices()
+        await savedData.clear()
+        if e == epoch { state = before }
+    }
+
+    /// The person is refused or gone: nothing on the device names them any more. (The saved bank data goes at the sign-out.)
+    private func forgetPerson() {
+        identityStore.clear()
+        clearNotices()
     }
 
     private func establish(_ e: Int, freshSignIn: Bool) async {
         state = .working
         guard let uid = auth.currentUid else { state = .signedOut; return }
+        if let savedData {
+            let ready = await savedData.prepare(for: uid, freshSignIn: freshSignIn)
+            guard e == epoch else { return }
+            guard ready else {
+                state = .failed(.retryable(code: "saved-data-not-cleared",
+                    message: "The last person's data is still on this device. Try again, or close the app and open it again."))
+                return
+            }
+        }
         do {
             _ = try await calls.createAccount(signIn: freshSignIn)
         } catch let err as BankError where err == .registrationClosed {
             guard e == epoch else { return }
-            finishSignOut(clean: performAuthSignOut())
-            if state == .signedOut { state = .registrationClosed }
+            await finishSignOut(clean: performAuthSignOut(), then: .registrationClosed)
             return
         } catch {
             if !freshSignIn, e == epoch, openFromSavedIdentity(uid: uid, after: error) { return }
@@ -210,7 +254,7 @@ public final class Session {
         guard auth.currentUid == uid else { state = .signedOut; return }
         switch Self.identity(uid: uid, claims: claims) {
         case .success(let id): identityStore.save(id); state = .signedIn(id)
-        case .failure(let err): noteIdentityFailure(err); identityStore.clear(); state = .failed(err)
+        case .failure(let err): noteIdentityFailure(err); forgetPerson(); state = .failed(err)
         }
     }
 
@@ -225,7 +269,7 @@ public final class Session {
     }
 
     private func forgetIfRefused(_ error: Error) {
-        if Self.isServerAnswer(error) { identityStore.clear() }
+        if Self.isServerAnswer(error) { forgetPerson() }
     }
 
     /// Launch with no connection: if the identity saved on this device is this Firebase user's, open on it, marked unverified.
@@ -247,15 +291,14 @@ public final class Session {
         let at = now()
         do { _ = try await calls.createAccount(signIn: false) } catch let err as BankError where err == .registrationClosed {
             guard e == epoch else { return }
-            finishSignOut(clean: performAuthSignOut())
-            if state == .signedOut { state = .registrationClosed }
+            await finishSignOut(clean: performAuthSignOut(), then: .registrationClosed)
             return
         } catch {
             // The same answers `establish` gives: a server answer about this person ends unverified in `.failed`; offline or a
             // transient fault keeps the saved identity and stays unverified (the next time the app is active tries again).
             guard e == epoch, Self.isServerAnswer(error) else { return }
             failures.failed(error, action: "createAccount")
-            identityStore.clear()
+            forgetPerson()
             state = .failed(Self.bankError(error))
             return
         }
@@ -264,7 +307,7 @@ public final class Session {
         do { claims = try await auth.refreshClaims() } catch {
             guard e == epoch, Self.isServerAnswer(error) else { return }
             failures.failed(error, action: "refreshClaims")
-            identityStore.clear()
+            forgetPerson()
             state = .failed(Self.bankError(error))
             return
         }
@@ -273,7 +316,7 @@ public final class Session {
         lastCheckIn = (current.uid, at)
         switch Self.identity(uid: current.uid, claims: claims) {
         case .success(let id): identityStore.save(id); state = .signedIn(id); isUnverified = false
-        case .failure(let err): noteIdentityFailure(err); identityStore.clear(); state = .failed(err)
+        case .failure(let err): noteIdentityFailure(err); forgetPerson(); state = .failed(err)
         }
     }
 
