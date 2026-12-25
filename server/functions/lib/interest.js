@@ -10,10 +10,6 @@ const { accountRef, accountsCol, bankRef } = require('./paths');
 
 const ACTOR = 'system:interest';
 
-// Thrown inside the operation when an account has nothing to pay. It rolls the
-// transaction back, so no operation document exists and a later run can still pay.
-class NothingToPay extends Error {}
-
 // The rate in force: finite, not negative, at most two decimals. Anything else
 // fails the bank before anybody is paid.
 async function readRate(db, bankId) {
@@ -29,7 +25,10 @@ async function readRate(db, bankId) {
 }
 
 // Pays one account its month's interest, at most once per (account, month).
-// Returns whether it was a replay and the owner's message; nothing is sent here.
+// An account with nothing to pay records a zero result under its month key (an
+// operation document only: no ledger row, no audit row, no message), so a re-run
+// in the same month does not pay on a later balance. Returns whether it was a
+// replay, whether nothing was paid, and the owner's message; nothing is sent here.
 async function payAccount(ctx, bankId, uid, month, rate) {
   const { db } = ctx;
   const key = `interest_${uid}_${month}`;
@@ -41,7 +40,7 @@ async function payAccount(ctx, bankId, uid, month, rate) {
     const balance = snap.exists ? snap.data().balance_cents : undefined;
     if (!isSafe(balance)) throw broken(`bank ${bankId} interest ${key}: stored balance is not a whole number of cents`);
     const amountCents = monthlyInterestCents(balance, rate);
-    if (amountCents === 0) throw new NothingToPay();
+    if (amountCents === 0) return { transferId: null, amountCents: 0, balanceAfterCents: balance };
     const posted = await postTransfer(txn, db, {
       bankId,
       transferId: key,
@@ -56,9 +55,11 @@ async function payAccount(ctx, bankId, uid, month, rate) {
     pushed = { amountCents, balanceCents: posted.rows[0].balanceAfterCents };
     return { transferId: key, amountCents, balanceAfterCents: pushed.balanceCents };
   });
-  if (result.replayed || !pushed) return { replayed: result.replayed, message: null };
+  if (result.amountCents === 0) return { replayed: result.replayed, nothing: true, message: null };
+  if (result.replayed || !pushed) return { replayed: result.replayed, nothing: false, message: null };
   return {
     replayed: false,
+    nothing: false,
     message: {
       to: 'user',
       uid,
@@ -101,16 +102,14 @@ async function payBank(ctx, bankId) {
   for (const uid of uids) {
     try {
       // eslint-disable-next-line no-await-in-loop
-      const { replayed, message } = await payAccount(ctx, bankId, uid, month, ratePercent);
-      if (replayed) out.alreadyPaid += 1; else out.paid += 1;
+      const { replayed, nothing, message } = await payAccount(ctx, bankId, uid, month, ratePercent);
+      if (nothing) out.skipped += 1; // on the first run and on a replay
+      else if (replayed) out.alreadyPaid += 1;
+      else out.paid += 1;
       if (message) out.messages.push(message);
     } catch (err) {
-      if (err instanceof NothingToPay) {
-        out.skipped += 1;
-      } else {
-        out.failed.push({ uid, code: String(err.code || 'unknown') });
-        logFailure(`Interest: bank ${bankId} account ${uid}`, err);
-      }
+      out.failed.push({ uid, code: String(err.code || 'unknown') });
+      logFailure(`Interest: bank ${bankId} account ${uid}`, err);
     }
   }
   const n = out.failed.length;
