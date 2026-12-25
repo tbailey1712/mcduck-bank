@@ -5,9 +5,9 @@ const { jobLogsCol } = require('./paths');
 const { logFailure } = require('./errors');
 const { notify } = require('./handlers');
 
-// A result is a failure when an account failed, an account does not match its
-// ledger (reconcile's `mismatches`), or a job that should have run did not
-// (reconcile's `missing`), or the check for it could not be run (`unchecked`). Only arrays with entries count.
+// A result is a failure when it lists any of: `failed` (an account could not be done),
+// `mismatches` (an account does not match its ledger), `missing` (a job that should have
+// run did not) or `unchecked` (that check could not be run). Only arrays with entries count.
 const hasEntries = (list) => Array.isArray(list) && list.length > 0;
 const hasFailures = (result) => Boolean(result)
   && (hasEntries(result.failed) || hasEntries(result.mismatches) || hasEntries(result.missing)

@@ -154,22 +154,35 @@ const ALREADY_EXISTS = 6; // gRPC code of a create on a document that exists
 
 // The scheduled run's record that an account's statement for a month is being sent.
 // It lives in `operations` under a key with an underscore, which no caller can send
-// (requireKey) and no client can read (no rule). Claimed before the email, released
-// if the send fails: a crash in between loses an email, never doubles one.
+// (requireKey) and no client can read (no rule). Claimed before the email and marked
+// `sent_at` after it. Released only when the email surely did not go out (the service
+// refused it, or no key is set); after a timeout, a network error or anything unknown
+// SendGrid may have accepted it, so the marker stays and the account is reported
+// failed for a manager to resend. A crash in between loses an email, never doubles one.
 const claimRef = (db, bankId, uid, year, month) => operationRef(db, bankId, `statement_${uid}_${year}${pad2(month)}`);
 
-// True if this run now holds the claim, false if the statement was already claimed.
+// 'claimed' if this run now holds the claim; otherwise the statement was claimed before:
+// 'sent' (marker has sent_at) or 'unconfirmed' (it has not: the send may not have finished).
 async function claimStatement(db, bankId, uid, { year, month }) {
+  const ref = claimRef(db, bankId, uid, year, month);
   try {
-    await claimRef(db, bankId, uid, year, month).create({
+    await ref.create({
       action: 'statementEmail', uid, year, month, created_at: FieldValue.serverTimestamp(),
     });
-    return true;
+    return 'claimed';
   } catch (err) {
-    if (err && err.code === ALREADY_EXISTS) return false;
-    throw err;
+    if (!err || err.code !== ALREADY_EXISTS) throw err;
   }
+  const snap = await ref.get();
+  return snap.exists && snap.data().sent_at ? 'sent' : 'unconfirmed';
 }
+
+// An error that proves the email was not sent: the service answered with a refusal,
+// or it is not set up. Anything else (timeout, network, unknown) may have been delivered.
+const surelyNotSent = (err) => {
+  const code = String((err && err.code) || '');
+  return code === 'email/not-configured' || code.startsWith('email/http-');
+};
 
 const hasEmail = (data) => typeof data.email === 'string' && data.email.trim() !== '';
 
@@ -178,6 +191,8 @@ const hasEmail = (data) => typeof data.email === 'string' && data.email.trim() !
 // `sentUids` and `skippedUids` name the accounts, sorted by uid. Nothing here logs an address.
 // With `once` (the scheduled run) an account already sent for the month is skipped, so a
 // re-run sends only what was not sent; without it (a manager's request) everything is sent.
+// `unconfirmedUids` (only when not empty, only with `once`) names skipped accounts whose
+// earlier send never confirmed: it may or may not have gone out, so a manager can resend.
 async function runStatements(ctx, bankId, {
   year, month, uid, skipEmpty, once = false,
 }) {
@@ -211,20 +226,30 @@ async function runStatements(ctx, bankId, {
       }
       const html = renderStatement(statement, { year, month, now: ctx.now() });
       // eslint-disable-next-line no-await-in-loop
-      if (once && !(await claimStatement(db, bankId, doc.id, { year, month }))) {
+      const to = statement.account.email.trim();
+      let claim = 'claimed';
+      // eslint-disable-next-line no-await-in-loop
+      if (once) claim = await claimStatement(db, bankId, doc.id, { year, month });
+      if (claim !== 'claimed') {
         out.skipped += 1;
         out.skippedUids.push(doc.id);
+        if (claim === 'unconfirmed') (out.unconfirmedUids = out.unconfirmedUids || []).push(doc.id);
         continue; // eslint-disable-line no-continue
       }
       try {
         // eslint-disable-next-line no-await-in-loop
-        await ctx.sendEmail(statement.account.email.trim(), subject, html);
+        await ctx.sendEmail(to, subject, html);
       } catch (err) {
-        if (once) {
+        if (once && surelyNotSent(err)) {
           // eslint-disable-next-line no-await-in-loop
           await claimRef(db, bankId, doc.id, year, month).delete().catch((e) => logFailure(`Statements: bank ${bankId} account ${doc.id} release`, e));
         }
         throw err;
+      }
+      if (once) {
+        // eslint-disable-next-line no-await-in-loop
+        await claimRef(db, bankId, doc.id, year, month).update({ sent_at: FieldValue.serverTimestamp() })
+          .catch((e) => logFailure(`Statements: bank ${bankId} account ${doc.id} sent mark`, e));
       }
       out.sent += 1;
       out.sentUids.push(doc.id);
@@ -235,6 +260,7 @@ async function runStatements(ctx, bankId, {
   }
   out.sentUids.sort();
   out.skippedUids.sort();
+  if (out.unconfirmedUids) out.unconfirmedUids.sort();
   return out;
 }
 

@@ -124,6 +124,18 @@ test('zero, tiny and negative balances are skipped and record a zero result for 
   assert.deepEqual([next.paid, next.skipped], [1, 2]);
 });
 
+test('a 0% rate writes no zero record, so a corrected rate can be run again in the same month', async () => {
+  await setRate(0);
+  const res = await runInterest(ctx, BANK);
+  assert.deepEqual([res.paid, res.alreadyPaid, res.skipped, res.failed.length], [0, 0, 3, 0]);
+  for (const uid of ['manager-1', 'member-1', 'member-2']) {
+    assert.equal((await operationRef(db, BANK, `interest_${uid}_202701`).get()).exists, false);
+  }
+  await setRate(2);
+  const fixed = await runInterest(ctx, BANK);
+  assert.deepEqual([fixed.paid, fixed.skipped], [2, 1]);
+});
+
 test('every account earns, including the house', async () => {
   await accountRef(db, BANK, 'manager-1').update({ balance_cents: 24000 });
   const res = await runInterest(ctx, BANK);

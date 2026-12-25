@@ -25,6 +25,10 @@ async function readRate(db, bankId) {
 }
 
 // Pays one account its month's interest, at most once per (account, month).
+// Thrown inside the operation when the rate is 0%: the transaction rolls back, so no
+// zero is recorded and a corrected rate can be run again in the same month.
+class NothingToPay extends Error {}
+
 // An account with nothing to pay records a zero result under its month key (an
 // operation document only: no ledger row, no audit row, no message), so a re-run
 // in the same month does not pay on a later balance. Returns whether it was a
@@ -40,6 +44,7 @@ async function payAccount(ctx, bankId, uid, month, rate) {
     const balance = snap.exists ? snap.data().balance_cents : undefined;
     if (!isSafe(balance)) throw broken(`bank ${bankId} interest ${key}: stored balance is not a whole number of cents`);
     const amountCents = monthlyInterestCents(balance, rate);
+    if (amountCents === 0 && rate === 0) throw new NothingToPay();
     if (amountCents === 0) return { transferId: null, amountCents: 0, balanceAfterCents: balance };
     const posted = await postTransfer(txn, db, {
       bankId,
@@ -108,8 +113,12 @@ async function payBank(ctx, bankId) {
       else out.paid += 1;
       if (message) out.messages.push(message);
     } catch (err) {
-      out.failed.push({ uid, code: String(err.code || 'unknown') });
-      logFailure(`Interest: bank ${bankId} account ${uid}`, err);
+      if (err instanceof NothingToPay) {
+        out.skipped += 1;
+      } else {
+        out.failed.push({ uid, code: String(err.code || 'unknown') });
+        logFailure(`Interest: bank ${bankId} account ${uid}`, err);
+      }
     }
   }
   const n = out.failed.length;

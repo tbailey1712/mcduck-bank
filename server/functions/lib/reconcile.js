@@ -42,12 +42,12 @@ async function checkAccount(db, bankId, uid) {
   }, { readOnly: true });
 }
 
-// Has this Central month's interest run? Looks for a job_logs entry for payInterest
-// with status ok created since the month began. Returns true or false;
-// silent (true) in a bank's first partial month, when it has no log yet, and on the
-// 1st before the 2:00 a.m. Central that the interest job has had an hour to finish.
-// Returns null when the logs cannot be read: the alarm never fails quietly, so the
-// caller fails the run. No other job's result is touched. Queries by created_at alone (no index) and filters in code.
+// Did this Central month's interest run? True if job_logs holds a payInterest entry
+// with status ok created since the month began, false if not.
+// It is also true (nothing to report) in two cases: the bank's first partial month, and
+// the 1st before 2:00 a.m. Central, when the interest job (1:00) may still be running.
+// It is null when the logs cannot be read: the alarm must never fail quietly, so the
+// caller fails the run. Queries by created_at alone (no index) and filters in code.
 async function interestRanThisMonth(ctx, bankId) {
   try {
     const now = ctx.now();
