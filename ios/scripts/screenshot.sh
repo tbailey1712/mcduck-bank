@@ -5,7 +5,7 @@
 # waits until two screenshots a second apart are identical (at most 40 s; a spinner never settles), and saves the screenshot.
 # The seeded emulators must be running: ios/scripts/with-emulators.sh ios/scripts/screenshot.sh member-1 out.png
 # Debug-only launch arguments the app understands (all emulator environment only): -forceCompact, -flipCompactAfter <s> [-compactSeconds <n>], -collapseSidebar, -toggleSidebarAfter <s> [-restoreSidebar], -standInRole, -testUser <uid>, -showGoogleButton, -hideTestUsers (sign-in as a release
-# build shows it), -homeScrolled, -readsMode loading|fail|empty [-readsOnly account,accounts,requests,rateChanges,recent,pages,audit] (hold, fail or empty the data reads so the real screens show those states), -callsHold (a withdrawal request or add-transaction send waits, for the sending state). Set SCREENSHOT_CONTENT_SIZE (for example accessibility-extra-extra-extra-large) to take the
+# build shows it), -homeScrolled, -readsMode loading|fail|empty [-readsOnly account,accounts,requests,rateChanges,recent,pages,audit] (hold, fail or empty the data reads so the real screens show those states), -offlineNotice (with -standInRole: shows the offline line), -callsHold (a withdrawal request or add-transaction send waits, for the sending state). Set SCREENSHOT_CONTENT_SIZE (for example accessibility-extra-extra-extra-large) to take the
 # shot at that Dynamic Type size; it is reset to large afterwards.
 # Each run starts from a clean keychain and app data, so a previous run's sign-in cannot leak into this one.
 set -euo pipefail

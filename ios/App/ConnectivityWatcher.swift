@@ -14,8 +14,9 @@ final class ConnectivityWatcher {
 
     /// Starts watching. A second call while running does nothing, unless somebody signed in or out since: then watching starts
     /// again, so the new situation hears of a connection that is already there. `onSatisfied` runs on the main actor whenever the path is
-    /// satisfied: when watching starts, and again each time it changes back to satisfied.
-    func start(signedIn: Bool, onSatisfied: @escaping @MainActor () -> Void) {
+    /// satisfied: when watching starts, and again each time it changes back to satisfied. `onUsable` (optional) runs on the main
+    /// actor with every report of whether the path can carry traffic, first on starting and then on each change.
+    func start(signedIn: Bool, onUsable: (@MainActor (Bool) -> Void)? = nil, onSatisfied: @escaping @MainActor () -> Void) {
         guard monitor == nil || signedIn != self.signedIn else { return }
         stop()
         self.signedIn = signedIn
@@ -24,6 +25,7 @@ final class ConnectivityWatcher {
         m.pathUpdateHandler = { path in
             let usable = Self.isUsable(path.status)
             defer { wasUsable = usable }
+            if let onUsable { Task { @MainActor in onUsable(usable) } }
             guard usable, !wasUsable else { return }
             Task { @MainActor in onSatisfied() }
         }

@@ -138,6 +138,14 @@ final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
         return (bankId, created)
     }
 
+    /// The launch check-in: the same call and data as `createAccount(signIn: false)`, with the short launch limit. A timeout
+    /// reaches the app as `deadline-exceeded`, which `Session` treats like no connection for this one call only.
+    func launchCheckIn() async throws -> (bankId: String, created: Bool) {
+        let r = try await send("createAccount", nil, timeout: Session.launchCheckInTimeout)
+        guard let bankId = r["bankId"] as? String, let created = r["created"] as? Bool else { throw Self.badReply }
+        return (bankId, created)
+    }
+
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
         let r = try await send("createWithdrawalRequest",
                                ["key": key.value, "amountCents": NSNumber(value: amount.value), "description": description])

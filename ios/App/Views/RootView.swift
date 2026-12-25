@@ -5,6 +5,7 @@ import FirebaseAuth
 /// Switches on the session: sign-in, working, failure, or the signed-in tabs.
 struct RootView: View {
     let session: Session
+    let offline: OfflineNotice
     let auth: FirebaseAuthClient
     let calls: BankCalling
     let push: PushCoordinator
@@ -28,7 +29,9 @@ struct RootView: View {
             #if DEBUG
             if let id = Self.standInIdentity {
                 SignedInView(identity: id, reads: Self.standInBank, calls: Self.standInBank, session: PreviewSigningOut(),
-                             push: push, photoURL: nil, onSignOut: {})
+                             push: push, offline: offline, photoURL: nil, onSignOut: {})
+                    // `-offlineNotice` (screenshots only): the line, as when the device has no connection.
+                    .onAppear { if DebugLaunch.arguments.contains("-offlineNotice") { offline.setDeviceOnline(false) } }
             } else { realContent }
             #else
             realContent
@@ -45,6 +48,8 @@ struct RootView: View {
             }
         }
         .onChange(of: session.state) { _, state in sessionChanged(state) }
+        // The line follows the session: unverified until the bank has answered the check-in.
+        .onChange(of: session.isUnverified, initial: true) { _, unverified in offline.setSessionUnverified(unverified) }
         .sheet(isPresented: Binding(get: { push.showsPrePrompt }, set: { if !$0 { push.notNow() } })) {
             NotificationPromptView(onAllow: { Task { await push.allow() } }, onNotNow: { push.notNow() })
                 .macSheetSize(height: 460)
@@ -63,7 +68,7 @@ struct RootView: View {
                 FailureView(error: error, onRetry: retry, onSignOut: signOut)
             case .signedIn(let identity):
                 SignedInView(identity: identity, reads: Self.liveReads(FirebaseBankReads(bankId: identity.bankId, reporter: AppReporting.shared)), calls: Self.liveCalls(calls),
-                             session: session, push: push, photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
+                             session: session, push: push, offline: offline, photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
                     // The generation: a hidden window may never have drawn the sign-out, and its models' listeners ended with it.
                     .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)|\(session.signInGeneration)")
             }
@@ -94,7 +99,7 @@ struct RootView: View {
     }
 
     private func watchConnection(signedIn: Bool) {
-        connectivity.start(signedIn: signedIn) {
+        connectivity.start(signedIn: signedIn, onUsable: { offline.setDeviceOnline($0) }) {
             if session.isUnverified { Task { await session.refreshRole() } }
             Task { await push.connectionReturned() }
         }
@@ -185,6 +190,7 @@ struct SignedInView: View {
     let photoURL: URL?
     let calls: BankCalling
     let push: PushCoordinator
+    let offline: OfflineNotice
     let onSignOut: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     /// Which sending sheets are open (see `SheetGate`): a notification tap waits for them, and so does Sign Out.
@@ -219,7 +225,8 @@ struct SignedInView: View {
     private let reads: BankReading
 
     init(identity: Identity, reads: BankReading, calls: BankCalling, session: SigningOut, push: PushCoordinator,
-         photoURL: URL?, onSignOut: @escaping () -> Void) {
+         offline: OfflineNotice, photoURL: URL?, onSignOut: @escaping () -> Void) {
+        self.offline = offline
         self.identity = identity
         self.calls = calls
         self.push = push
@@ -287,6 +294,13 @@ struct SignedInView: View {
             if usesSidebar { sidebarLayout } else { tabLayout }
         }
         .tint(Theme.gold)
+        // The offline line sits above everything. While a sending sheet is open it waits, so nothing moves under a person
+        // who is typing or whose send is in flight; it appears once the sheet is closed.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if offline.isShown && gate.mayFollowRoute { OfflineLine() }
+        }
+        // The connection or the session came back: totals whose last load failed are read again (and only those).
+        .onChange(of: offline.recoveries) { _, _ in home?.reloadFailedTotals(); summary?.reloadFailedTotals() }
         .environment(gate)
         // The Mac app-menu Sign Out: offered only with nobody mid-send, and it asks the same question the Profile button asks.
         .focusedSceneValue(\.signOutAction, profile.canSignOut && (settings?.canSignOut ?? true) && gate.mayOfferSignOut ? { confirmingSignOut = true } : nil)

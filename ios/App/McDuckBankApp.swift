@@ -14,6 +14,8 @@ struct McDuckBankApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     #endif
     @State private var session: Session
+    /// One for the whole app: every window shows the same offline line.
+    @State private var offline = OfflineNotice()
     private let auth: FirebaseAuthClient
     private let calls: FirebaseBankCalls
 
@@ -33,7 +35,7 @@ struct McDuckBankApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(session: session, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
+            RootView(session: session, offline: offline, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
                 // Google sign-in returns through the app's reversed-client-id URL scheme.
                 .onOpenURL { url in _ = GIDSignIn.sharedInstance.handle(url) }
                 #if os(macOS)
