@@ -213,6 +213,34 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
         accountListeners.start(uid, onChange)
     }
     func accounts(onChange: @escaping (Loadable<[Account]>) -> Void) -> Listening { accountsListeners.start(onChange) }
+
+    // What the listed lists say besides their items. Read when a push is delivered, so set them before pushing.
+    private var _skipped: [String: Int] = [:]
+    private var _unconfirmed = false
+    /// How many accounts / pending requests (also a member's) / rate changes of the next pushes could not be read.
+    var accountsSkipped: Int { get { lock.withLock { _skipped["accounts", default: 0] } } set { lock.withLock { _skipped["accounts"] = newValue } } }
+    var requestsSkipped: Int { get { lock.withLock { _skipped["requests", default: 0] } } set { lock.withLock { _skipped["requests"] = newValue } } }
+    var rateChangesSkipped: Int { get { lock.withLock { _skipped["rates", default: 0] } } set { lock.withLock { _skipped["rates"] = newValue } } }
+    /// True makes the next pushes read as coming from the device's saved copy, not confirmed by the server.
+    var pushesFromCache: Bool { get { lock.withLock { _unconfirmed } } set { lock.withLock { _unconfirmed = newValue } } }
+    private func listed<T: Equatable & Sendable>(_ kind: String, _ onChange: @escaping (Loadable<Listed<T>>) -> Void) -> (Loadable<[T]>) -> Void {
+        { [weak self] v in
+            let (skipped, unconfirmed) = self?.lock.withLock { (self?._skipped[kind, default: 0] ?? 0, self?._unconfirmed ?? false) } ?? (0, false)
+            onChange(v.mapLoaded { Listed($0, skipped: skipped, confirmed: !unconfirmed) })
+        }
+    }
+    func accountsListed(onChange: @escaping (Loadable<Listed<Account>>) -> Void) -> Listening {
+        accountsListeners.start(listed("accounts", onChange))
+    }
+    func requestsListed(uid: String, status: RequestStatus, onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening {
+        requestsListeners.start("\(uid)/\(status.rawValue)", listed("requests", onChange))
+    }
+    func pendingRequestsListed(onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening {
+        pendingRequestsListeners.start(listed("requests", onChange))
+    }
+    func pendingRateChangesListed(onChange: @escaping (Loadable<Listed<RateChange>>) -> Void) -> Listening {
+        pendingRateChangesListeners.start(listed("rates", onChange))
+    }
     func bank(onChange: @escaping (Loadable<Bank>) -> Void) -> Listening { bankListeners.start(onChange) }
     func settings(onChange: @escaping (Loadable<BankSettings>) -> Void) -> Listening { settingsListeners.start(onChange) }
     func requests(uid: String, status: RequestStatus, onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening {

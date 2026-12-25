@@ -83,6 +83,12 @@ public final class RequestsModel {
     public static let unknownOwnerName = "Unknown account"
 
     public private(set) var working: Set<String> = []
+    /// "1 request could not be read." for the waiting requests the listener skipped; nil when none (or not loaded).
+    public var unreadableRequestsText: String? {
+        guard case .loaded = requests else { return nil }
+        return DisplayText.couldNotBeRead(requestsSkipped, one: "request", many: "requests")
+    }
+    private var requestsSkipped = 0
     public private(set) var errors: [String: BankError] = [:]
     /// Decisions the server accepted whose item the listener has not removed yet: shown as "Approved" / "Rejected", disabled.
     public private(set) var decided: [String: Decision] = [:]
@@ -91,6 +97,16 @@ public final class RequestsModel {
     private var rateChanges: Loadable<[RateChange]> = .loading
     /// Items the listener removed while a decision for them was in flight; they stay so the server's answer can be shown.
     private var retained: [String: Item] = [:]
+    /// Whether the latest delivery of the waiting requests / rate changes was confirmed by the server. Only a confirmed
+    /// delivery that lacks an item says it really left; one from the device's saved copy may just be old.
+    @ObservationIgnored private var requestsConfirmed = true
+    @ObservationIgnored private var ratesConfirmed = true
+    /// Items a confirmed delivery removed from the list and no delivery has brought back yet. When one returns it is a new
+    /// appearance (undone, or proposed again): see `startNewAppearance`.
+    @ObservationIgnored private var departed: Set<String> = []
+    /// Counts the appearances of each item. A call remembers the count it started under; an answer that arrives after the
+    /// count moved on belongs to an earlier appearance and is not written onto this one.
+    @ObservationIgnored private var appearances: [String: Int] = [:]
 
     // The completed list: separate from the waiting list in every way (own state, errors, busy set and keys).
     private var completedRequests: Loadable<[WithdrawalRequest]> = .loading
@@ -157,17 +173,33 @@ public final class RequestsModel {
         accounts = .loading
         rateChanges = .loading
         lastShown = [:]
+        departed = []
+        requestsSkipped = 0
+        requestsConfirmed = true
+        ratesConfirmed = true
         reloadCompleted(showLoading: true)
         let gen = generation
         listeners = [
-            reads.pendingRequests { [weak self] v in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(v, action: "requests"); self.requests = v; self.listsChanged() }
+            reads.pendingRequestsListed { [weak self] v in
+                MainActor.assumeIsolated {
+                    guard let self, self.live(gen) else { return }
+                    self.failures.failed(v, action: "requests")
+                    self.requests = v.mapLoaded(\.items)
+                    if case .loaded(let l) = v { self.requestsSkipped = l.skipped; self.requestsConfirmed = l.confirmed } else { self.requestsSkipped = 0 }
+                    self.listsChanged()
+                }
             },
             reads.accounts { [weak self] v in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(v, action: "accounts"); self.accounts = v; self.listsChanged() }
             },
-            reads.pendingRateChanges { [weak self] v in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(v, action: "rateChanges"); self.rateChanges = v; self.listsChanged() }
+            reads.pendingRateChangesListed { [weak self] v in
+                MainActor.assumeIsolated {
+                    guard let self, self.live(gen) else { return }
+                    self.failures.failed(v, action: "rateChanges")
+                    self.rateChanges = v.mapLoaded(\.items)
+                    if case .loaded(let l) = v { self.ratesConfirmed = l.confirmed }
+                    self.listsChanged()
+                }
             },
         ]
     }
@@ -194,6 +226,7 @@ public final class RequestsModel {
         requests = .loading
         accounts = .loading
         rateChanges = .loading
+        requestsSkipped = 0
         start()
     }
 
@@ -250,10 +283,23 @@ public final class RequestsModel {
             if case .withdrawal = item { return !ids.contains(id) && !working.contains(id) && decided[id] == nil }
             return false
         }
+        // Gone for sure: the delivery that lacks it came from the server. (An absence in the saved copy may only be old: the
+        // item then keeps its key, so a lost reply is still retried with it and nothing is paid twice.)
+        for (id, item) in lastShown where !ids.contains(id) {
+            switch item {
+            case .withdrawal: if requestsConfirmed { departed.insert(id) }
+            case .rateChange: if ratesConfirmed { departed.insert(id) }
+            }
+        }
+        // Back after leaving: a new appearance, with nothing of the old one.
+        for id in departed.intersection(ids) {
+            departed.remove(id)
+            startNewAppearance(id)
+        }
         for id in decided.keys where !ids.contains(id) { decided[id] = nil }
         for id in retained.keys where ids.contains(id) { retained[id] = nil }   // it came back
         // Nothing to keep for an item that is gone (and not being decided, not shown as stale).
-        for id in Set(errors.keys).union(attempts.keys) where !ids.contains(id) && retained[id] == nil && !working.contains(id) {
+        for id in Set(errors.keys).union(attempts.keys) where !ids.contains(id) && departed.contains(id) && retained[id] == nil && !working.contains(id) {
             errors[id] = nil
             attempts[id] = nil
         }
@@ -262,6 +308,17 @@ public final class RequestsModel {
         if leftElsewhere { reloadCompleted(showLoading: false) }
     }
     @ObservationIgnored private var lastShown: [String: Item] = [:]
+
+    /// The item is on the waiting list again after leaving it: its kept key, error, decision and busy state belong to the
+    /// earlier appearance and are dropped, and the call of that appearance (if still out) can no longer write anything.
+    private func startNewAppearance(_ id: String) {
+        appearances[id, default: 0] += 1
+        attempts[id] = nil
+        errors[id] = nil
+        decided[id] = nil
+        retained[id] = nil
+        working.remove(id)
+    }
 
     // MARK: - Words
 
@@ -443,8 +500,11 @@ public final class RequestsModel {
         attempts[id] = attempt
         working.insert(id)
         errors[id] = nil
+        let appearance = appearances[id, default: 0]
         do {
             try await attempt.operation.send()
+            // The item left and came back while this call was out: it was decided then (or was not); this appearance is new.
+            guard appearances[id, default: 0] == appearance else { return true }
             attempts[id] = nil
             if retained[id] != nil {
                 retained[id] = nil          // the listener had already removed it: nothing left to show
@@ -453,6 +513,7 @@ public final class RequestsModel {
             }
         } catch {
             failures.failed(error, action: "decide")
+            guard appearances[id, default: 0] == appearance else { return false }
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
             // Only an unknown outcome keeps the key; a definite answer ends the action.
             switch e {

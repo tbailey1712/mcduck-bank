@@ -70,6 +70,8 @@ public final class BankSummaryModel {
     @ObservationIgnored private let pause: @Sendable (Duration) async -> Void
     @ObservationIgnored private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var accountsState: Loadable<[Account]> = .loading
+    /// How many accounts the accounts listener could not read; any makes the held total and customer count unknown.
+    @ObservationIgnored private var accountsSkipped = 0
     @ObservationIgnored private var settingsState: Loadable<BankSettings> = .loading
     @ObservationIgnored private var requestsState: Loadable<[WithdrawalRequest]> = .loading
     @ObservationIgnored private var ratesState: Loadable<[RateChange]> = .loading
@@ -99,8 +101,14 @@ public final class BankSummaryModel {
         loadedNewest = nil
         lastPassMonth = nil
         listeners = [
-            reads.accounts { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "accounts"); self.accountsState = value; self.rebuild() }
+            reads.accountsListed { [weak self] value in
+                MainActor.assumeIsolated {
+                    guard let self, self.live(gen) else { return }
+                    self.failures.failed(value, action: "accounts")
+                    self.accountsState = value.mapLoaded(\.items)
+                    if case .loaded(let l) = value { self.accountsSkipped = l.skipped } else { self.accountsSkipped = 0 }
+                    self.rebuild()
+                }
             },
             reads.settings { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.settingsChanged(value, gen) }
@@ -108,8 +116,8 @@ public final class BankSummaryModel {
             reads.bank { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "bank"); self.bank = value }
             },
-            reads.pendingRequests { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.requestsState = value; self.rebuild() }
+            reads.pendingRequestsListed { [weak self] value in
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.requestsState = value.mapLoaded(\.items); self.rebuild() }
             },
             reads.pendingRateChanges { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "rates"); self.ratesState = value; self.rebuild() }
@@ -135,6 +143,7 @@ public final class BankSummaryModel {
     public func retry() {
         stop()
         accountsState = .loading
+        accountsSkipped = 0
         settingsState = .loading
         requestsState = .loading
         ratesState = .loading
@@ -241,6 +250,9 @@ public final class BankSummaryModel {
         // held
         switch (accountsState, houseUid, settingsState) {
         case (.failed(let e), _, _): held = .failed(e)
+        case (.loaded, _?, _) where accountsSkipped > 0:
+            // Never a total or a count that looks complete when an account could not be read (the next good delivery fixes it).
+            held = .failed(.retryable(code: "incomplete-accounts", message: "Some accounts could not be read."))
         case (.loaded(let all), let house?, _):
             let customers = all.filter { $0.id != house }
             held = .loaded((total: Cents(value: customers.reduce(0) { $0 + $1.balance.value }), customers: customers.count))
