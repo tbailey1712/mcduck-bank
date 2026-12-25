@@ -49,7 +49,8 @@ test('a result counts as failed for a failed account, a mismatch or a missing jo
   assert.equal(hasFailures({ failed: [{ uid: 'x' }] }), true);
   assert.equal(hasFailures({ mismatches: [{ uid: 'x' }] }), true);
   assert.equal(hasFailures({ missing: ['payInterest'] }), true);
-  assert.equal(hasFailures({ failed: [], mismatches: [], missing: [] }), false);
+  assert.equal(hasFailures({ unchecked: ['payInterest'] }), true);
+  assert.equal(hasFailures({ failed: [], mismatches: [], missing: [], unchecked: [] }), false);
   assert.equal(hasFailures({ checked: 3 }), false);
   assert.equal(hasFailures({ mismatches: 'x', missing: 'y' }), false); // arrays only
   assert.equal(hasFailures(null), false);

@@ -7,10 +7,11 @@ const { notify } = require('./handlers');
 
 // A result is a failure when an account failed, an account does not match its
 // ledger (reconcile's `mismatches`), or a job that should have run did not
-// (reconcile's `missing`). Only arrays with entries count.
+// (reconcile's `missing`), or the check for it could not be run (`unchecked`). Only arrays with entries count.
 const hasEntries = (list) => Array.isArray(list) && list.length > 0;
 const hasFailures = (result) => Boolean(result)
-  && (hasEntries(result.failed) || hasEntries(result.mismatches) || hasEntries(result.missing));
+  && (hasEntries(result.failed) || hasEntries(result.mismatches) || hasEntries(result.missing)
+    || hasEntries(result.unchecked));
 
 // Errors in a log are a code and a message, never the whole object.
 const describeError = (err) => ({

@@ -332,7 +332,7 @@ test('it fails and sends even when no manager has a device', async () => {
   assert.match(logged, /no registered device/i);
 });
 
-test('if the interest check cannot read the logs it fails nothing and says so', async () => {
+test('if the interest check cannot read the logs the run fails, after every account is checked', async () => {
   await logAt(OLD, 'reconcile');
   const breakJobLogs = (obj) => new Proxy(obj, {
     get: (t, k) => {
@@ -344,8 +344,23 @@ test('if the interest check cannot read the logs it fails nothing and says so', 
       return (...a) => { const r = v.apply(t, a); return r && typeof r === 'object' && typeof r.path === 'string' ? breakJobLogs(r) : r; };
     },
   });
-  const res = await runReconcile({ ...ctx, db: breakJobLogs(db) }, BANK);
+  const broken = { ...ctx, db: breakJobLogs(db) };
+  const res = await runReconcile(broken, BANK);
+  assert.equal(res.checked, 3); // every account was still checked
   assert.equal('missing' in res, false);
-  assert.equal(res.checked, 3);
+  assert.deepEqual(res.unchecked, ['payInterest']);
+  assert.deepEqual(res.messages, [{
+    to: 'managers',
+    msg: {
+      title: 'Interest check incomplete',
+      body: 'The monthly interest check could not be run. See the job log.',
+      data: { type: 'reconcile_failed' },
+    },
+  }]);
   assert.match(console.error.mock.calls.map((c) => c.arguments.join(' ')).join('\n'), /interest check/i);
+  await assert.rejects(forEachBank(broken, 'reconcile', (bankId) => runReconcile(broken, bankId)), /reconcile failed for 1 bank/);
+  const logs = (await jobLogsCol(db, BANK).get()).docs.map((d) => d.data()).filter((l) => l.created_at.toDate() > new Date(OLD));
+  assert.equal(logs[0].status, 'failed');
+  assert.equal(logs[0].result.checked, 3);
+  assert.doesNotMatch(JSON.stringify(push.sent), /member-|manager-1/);
 });

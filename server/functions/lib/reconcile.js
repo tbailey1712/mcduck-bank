@@ -43,11 +43,11 @@ async function checkAccount(db, bankId, uid) {
 }
 
 // Has this Central month's interest run? Looks for a job_logs entry for payInterest
-// with status ok created since the month began. Returns false only when it is sure
-// the run is missing. Silent (true) in a bank's first partial month, when it has no
-// log yet, on the 1st before the 2:00 a.m. Central that the interest job has had
-// an hour to finish, and when the logs cannot be read: the check never fails
-// another job. Queries by created_at alone (no index) and filters in code.
+// with status ok created since the month began. Returns true or false;
+// silent (true) in a bank's first partial month, when it has no log yet, and on the
+// 1st before the 2:00 a.m. Central that the interest job has had an hour to finish.
+// Returns null when the logs cannot be read: the alarm never fails quietly, so the
+// caller fails the run. No other job's result is touched. Queries by created_at alone (no index) and filters in code.
 async function interestRanThisMonth(ctx, bankId) {
   try {
     const now = ctx.now();
@@ -61,7 +61,7 @@ async function interestRanThisMonth(ctx, bankId) {
     return since.docs.some((d) => d.data().job === 'payInterest' && d.data().status === 'ok');
   } catch (err) {
     logFailure(`Reconcile: bank ${bankId} interest check`, err);
-    return true;
+    return null;
   }
 }
 
@@ -108,7 +108,18 @@ async function runReconcile(ctx, bankId) {
       },
     });
   }
-  if (!(await interestRanThisMonth(ctx, bankId))) {
+  const ran = await interestRanThisMonth(ctx, bankId);
+  if (ran === null) {
+    out.unchecked = ['payInterest'];
+    out.messages.push({
+      to: 'managers',
+      msg: {
+        title: 'Interest check incomplete',
+        body: 'The monthly interest check could not be run. See the job log.',
+        data: { type: 'reconcile_failed' },
+      },
+    });
+  } else if (!ran) {
     out.missing = ['payInterest'];
     out.messages.push({
       to: 'managers',
