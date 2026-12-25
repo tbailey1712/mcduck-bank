@@ -173,6 +173,24 @@ Why it matters: while the default compute account holds Editor (which includes `
 
 **Rollback (redeploy without the option):** remove `serviceAccount` from the shared options in `index.js` (or roll back to an older commit) and deploy. The test in `server/functions/test/unit/index.test.js` that asserts every function runs as `functions-runtime` must change in the same pull request, or CI fails. Removing the option alone is recognised as a rollback by the verify step (it looks at the option's use, not at the constant). The functions return to the default compute account and the CLI re-points each invoker to it. Then `align-schedules.js` moves the four job tokens back to the account their functions run as (the pipeline does it; by hand and in the emergency rollback it is part of the steps). The verify step run with the older `index.js` reports a job token that differs from its function's account, so a missed job shows up. The account and its grants can stay.
 
+## Re-run a scheduled job
+
+Each of the four jobs can be run again by hand. Cloud Scheduler calls the function the same way it does on schedule:
+
+```sh
+gcloud scheduler jobs run firebase-schedule-rateCheck-us-central1 --location=us-central1 --project=<project-id>
+gcloud scheduler jobs run firebase-schedule-payInterest-us-central1 --location=us-central1 --project=<project-id>
+gcloud scheduler jobs run firebase-schedule-sendMonthlyStatements-us-central1 --location=us-central1 --project=<project-id>
+gcloud scheduler jobs run firebase-schedule-reconcile-us-central1 --location=us-central1 --project=<project-id>
+```
+
+Look at the bank's `job_logs` afterwards.
+
+- **Interest: re-run it within the same Central month.** Each account is paid at most once per month, and the month is taken from the clock when the job runs. Run in the same month, it pays only the accounts that failed and skips the rest. An account with nothing to pay (a zero or negative balance, or interest that rounds to zero) is recorded as done for the month, so it is not paid later in the month on a balance that has grown. Run after midnight on the 1st of the next month, the job pays that month instead, and the missed month is never paid. The nightly reconcile reports `Interest has not run this month` and fails (so you get the alert email every night) until a `payInterest` run succeeds.
+- **Statements: a re-run sends only what was not sent.** Before each email the job records that it is sending that account's statement for that month. An account already recorded is skipped. If an email fails, the record is removed, so the next run sends it. If the function is killed between recording and sending, that one email is lost and never sent twice; send it again as below.
+- **Resend one person's statement.** A manager uses "send statements" in the app and picks the person: that always sends and ignores the records. Or call the `sendStatements` callable with that `uid`, a new `key`, and the `year` and `month`.
+- **Reconcile** changes no money and can be run any number of times. It fails the run whenever an account does not match its ledger.
+
 ## Roll back
 
 Normal path: revert the bad commit and merge the revert like any change: pull request, CI, merge, staging, approve, production. **Do not re-run an old workflow run, and do not try to deploy an older commit.** The guard refuses a commit that does not descend from every deployment that may be live, because an old commit would silently undo newer fixes (rules, indexes, a security change). A revert is a new commit on top of the newest one, so it passes.
