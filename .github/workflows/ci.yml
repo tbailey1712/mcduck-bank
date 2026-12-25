@@ -89,6 +89,8 @@ jobs:
           git checkout --quiet "$XCODEGEN_COMMIT"
           sudo make install
           test "$(xcodegen --version)" = "Version: ${XCODEGEN_VERSION}"
+      - name: Release check tests
+        run: /bin/bash scripts/test-release-checks.sh
       - name: BankCore tests
         run: scripts/test-core.sh
       - name: Generate the project
