@@ -21,7 +21,7 @@ final class ReloadFailedTotalsTests: XCTestCase {
 
     private func home() -> (HomeModel, FakeBankReading) {
         let reads = FakeBankReading()
-        return (HomeModel(identity: robin, accountUid: "member-1", reads: reads, calls: FakeBankCalling()), reads)
+        return (HomeModel(identity: robin, accountUid: "member-1", reads: reads, calls: FakeBankCalling(), pause: { _ in }), reads)
     }
 
     func test_home_failedTotals_reloadWithoutATap() async {
@@ -86,7 +86,7 @@ final class ReloadFailedTotalsTests: XCTestCase {
 
     private func bank() -> (BankSummaryModel, FakeBankReading) {
         let reads = FakeBankReading()
-        return (BankSummaryModel(identity: pat, reads: reads, now: { [day] in day }), reads)
+        return (BankSummaryModel(identity: pat, reads: reads, now: { [day] in day }, pause: { _ in }), reads)
     }
     private func settle(_ m: BankSummaryModel, _ reads: FakeBankReading) async {
         m.start()
@@ -134,5 +134,70 @@ final class ReloadFailedTotalsTests: XCTestCase {
         reads.recentAllRowsListeners.push(.loaded([row("a", 100)]))
         m.reloadFailedTotals()
         XCTAssertEqual(reads.allRowsPageCalls.count, 0)
+    }
+
+    // MARK: one more try shortly after, when Firestore was not reachable yet
+
+    func test_home_aFailedReload_triesOnceMoreShortlyAfter() async {
+        let (m, reads) = home()
+        reads.rowsPageResult = .failure(BankError.offline)
+        m.start()
+        reads.recentRowsListeners.push(.loaded([row("a", 100)]))
+        await m.waitForHistory()
+        m.reloadFailedTotals()
+        await m.waitForReloads()
+        XCTAssertEqual(reads.rowsPageCalls.count, 3, "first load, the reload, one more try")
+        XCTAssertEqual(m.summary, .failed(.offline))
+        reads.rowsPageResult = .success((rows: [row("a", 100)], next: nil))
+        m.reloadFailedTotals()
+        await m.waitForReloads()
+        guard case .loaded = m.summary else { return XCTFail("\(m.summary)") }
+    }
+
+    func test_home_theSecondTryRecovers() async {
+        let (m, reads) = home()
+        reads.rowsPageResult = .failure(BankError.offline)
+        m.start()
+        reads.recentRowsListeners.push(.loaded([row("a", 100)]))
+        await m.waitForHistory()
+        reads.enqueueRowsPage(.failure(BankError.offline))
+        reads.enqueueRowsPage(.success((rows: [row("a", 100)], next: nil)))
+        m.reloadFailedTotals()
+        await m.waitForReloads()
+        guard case .loaded = m.summary else { return XCTFail("\(m.summary)") }
+        XCTAssertEqual(reads.rowsPageCalls.count, 3)
+    }
+
+    func test_home_stoppedBeforeTheSecondTry_triesNothing() async {
+        let (m, reads) = home()
+        reads.rowsPageResult = .failure(BankError.offline)
+        m.start()
+        reads.recentRowsListeners.push(.loaded([row("a", 100)]))
+        await m.waitForHistory()
+        m.reloadFailedTotals()
+        m.stop()
+        await m.waitForReloads()
+        XCTAssertLessThanOrEqual(reads.rowsPageCalls.count, 2)
+    }
+
+    func test_bank_aFailedReload_triesOnceMoreShortlyAfter() async {
+        let (m, reads) = bank()
+        reads.allRowsPageResult = .failure(BankError.offline)
+        await settle(m, reads)
+        m.reloadFailedTotals()
+        await m.waitForReloads()
+        XCTAssertEqual(reads.allRowsPageCalls.count, 3)
+        XCTAssertEqual(m.totals, .failed(.offline))
+    }
+
+    func test_bank_theSecondTryRecovers() async {
+        let (m, reads) = bank()
+        reads.allRowsPageResult = .failure(BankError.offline)
+        await settle(m, reads)
+        reads.enqueueAllRowsPage(.failure(BankError.offline))
+        reads.enqueueAllRowsPage(.success((rows: [row("a", 100)], next: nil)))
+        m.reloadFailedTotals()
+        await m.waitForReloads()
+        guard case .loaded = m.totals else { return XCTFail("\(m.totals)") }
     }
 }

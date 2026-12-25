@@ -10,12 +10,13 @@ final class SessionLaunchCheckInTests: XCTestCase {
     private let timedOut = BankError.retryable(code: "deadline-exceeded", message: "The request took too long. Send the same request again.")
     private let unavailable = BankError.retryable(code: "unavailable", message: "The service is unavailable. Send the same request again.")
 
-    private func make(uid: String? = "member-1", stored: Identity? = nil, pause: @escaping @Sendable (Duration) async -> Void = { _ in })
+    private func make(uid: String? = "member-1", stored: Identity? = nil, pause: @escaping @Sendable (Duration) async -> Void = { _ in },
+                      launchPause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) })
         -> (Session, FakeAuth, FakeBankCalling, MemoryIdentityStore) {
         let auth = FakeAuth(uid: uid)
         let calls = FakeBankCalling()
         let store = MemoryIdentityStore(stored)
-        return (Session(auth: auth, calls: calls, identityStore: store, pause: pause), auth, calls, store)
+        return (Session(auth: auth, calls: calls, identityStore: store, pause: pause, launchPause: launchPause), auth, calls, store)
     }
     private func checkIns(_ calls: FakeBankCalling) -> Int { calls.calls.filter { $0 == .createAccount(signIn: false) }.count }
 
@@ -186,6 +187,140 @@ final class SessionLaunchCheckInTests: XCTestCase {
         let d = await delays.all
         XCTAssertEqual(d, [])
         XCTAssertEqual(checkIns(calls), 1)
+    }
+
+    // MARK: one deadline around the whole launch leg
+
+    private let forever: @Sendable (Duration) async -> Void = { _ in try? await Task.sleep(for: .seconds(3600)) }
+    private let manager = Identity(uid: "member-1", bankId: "bank-1", role: .manager, displayName: "Robin", email: "robin@example.com")
+
+    func test_aCheckInThatNeverReturns_endsAtTheDeadline_andOpensTheSavedIdentity() async {
+        let (s, _, calls, _) = make(stored: robin, pause: forever, launchPause: { _ in })
+        _ = calls.enqueuePending(.createAccount)
+        await s.start()
+        XCTAssertEqual(s.state, .signedIn(robin))
+        XCTAssertTrue(s.isUnverified)
+    }
+
+    func test_aCheckInThatReturnsAfterTheDeadline_changesNothing() async {
+        let (s, auth, calls, store) = make(stored: robin, pause: forever, launchPause: { _ in })
+        auth.claims = .success((bankId: "bank-1", role: "manager", displayName: "Robin", email: "robin@example.com"))
+        let held = calls.enqueuePending(.createAccount)
+        await s.start()
+        XCTAssertTrue(s.isUnverified)
+        held.succeed((bankId: "bank-1", created: false))
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(s.state, .signedIn(robin), "the late reply is dropped")
+        XCTAssertTrue(s.isUnverified)
+        XCTAssertEqual(store.load(), robin, "no identity from a late reply is saved")
+    }
+
+    func test_aClaimsRefreshThatNeverReturns_endsAtTheDeadline() async {
+        let (s, auth, _, _) = make(stored: robin, pause: forever, launchPause: { _ in })
+        _ = auth.holdRefresh()
+        await s.start()
+        XCTAssertEqual(s.state, .signedIn(robin))
+        XCTAssertTrue(s.isUnverified)
+    }
+
+    func test_aClaimsRefreshThatReturnsAfterTheDeadline_changesNothing() async {
+        let (s, auth, _, store) = make(stored: robin, pause: forever, launchPause: { _ in })
+        auth.claims = .success((bankId: "bank-1", role: "manager", displayName: "Robin", email: "robin@example.com"))
+        let gate = auth.holdRefresh()
+        await s.start()
+        XCTAssertTrue(s.isUnverified)
+        gate.release()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(s.state, .signedIn(robin))
+        XCTAssertEqual(store.load(), robin)
+    }
+
+    func test_theDeadline_withNoSavedIdentity_isTheDeadlineError() async {
+        let (s, _, calls, _) = make(pause: forever, launchPause: { _ in })
+        _ = calls.enqueuePending(.createAccount)
+        await s.start()
+        guard case .failed(.retryable(let code, _)) = s.state else { return XCTFail("\(s.state)") }
+        XCTAssertEqual(code, "deadline-exceeded")
+    }
+
+    func test_aFastLaunch_isNotCutShort() async {
+        let (s, _, _, _) = make(stored: robin, pause: forever)
+        await s.start()
+        XCTAssertEqual(s.state, .signedIn(robin))
+        XCTAssertFalse(s.isUnverified)
+    }
+
+    func test_theDeadlineIsOnlyForTheLaunch_aFreshSignInWaits() async {
+        let (s, auth, calls, _) = make(uid: nil, stored: nil, launchPause: { _ in })
+        auth.signInUid = "member-1"
+        let held = calls.enqueuePending(.createAccount)
+        let signing = Task { await s.signIn() }
+        await held.waitUntilEntered()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(s.state, .working, "no limit of ours on a fresh sign-in")
+        held.succeed((bankId: "bank-1", created: false))
+        await signing.value
+        XCTAssertEqual(s.state, .signedIn(robin))
+    }
+
+    // MARK: a retry's call in flight
+
+    /// Launch offline, then the first retry's call is in flight.
+    private func inFlight(stored: Identity? = nil) async -> (Session, FakeAuth, FakeBankCalling, MemoryIdentityStore, PendingCall) {
+        let (s, auth, calls, store) = make(stored: stored ?? robin)
+        calls.enqueueError(.createAccount, BankError.offline)
+        let held = calls.enqueuePending(.createAccount)
+        await s.start()
+        XCTAssertTrue(s.isUnverified)
+        await held.waitUntilEntered()
+        return (s, auth, calls, store, held)
+    }
+
+    func test_signOutWhileARetryIsInFlight_theLateAnswerChangesNothing() async {
+        let (s, _, _, store, held) = await inFlight()
+        await s.signOut(before: {})
+        held.succeed((bankId: "bank-1", created: false))
+        await s.waitForVerifyRetries()
+        XCTAssertEqual(s.state, .signedOut)
+        XCTAssertNil(store.load())
+        XCTAssertFalse(s.isUnverified)
+    }
+
+    func test_anotherPersonSignsInWhileARetryIsInFlight_theLateAnswerChangesNothing() async {
+        let (s, auth, _, store, held) = await inFlight()
+        await s.signOut(before: {})
+        auth.signInUid = "member-2"
+        auth.claims = .success((bankId: "bank-1", role: "member", displayName: "Sam", email: "sam@example.com"))
+        await s.signIn()
+        XCTAssertEqual(s.state, .signedIn(sam))
+        held.succeed((bankId: "bank-1", created: false))
+        await s.waitForVerifyRetries()
+        XCTAssertEqual(s.state, .signedIn(sam))
+        XCTAssertFalse(s.isUnverified)
+        XCTAssertEqual(store.load(), sam)
+    }
+
+    func test_aForegroundVerification_whileTheLoopIsInFlight_sendsNothingMore_andTheLoopFinishes() async {
+        let (s, _, calls, _, held) = await inFlight()
+        let before = checkIns(calls)
+        await s.refreshRole()
+        XCTAssertEqual(checkIns(calls), before, "the call in flight is the only one")
+        XCTAssertTrue(s.isUnverified)
+        held.succeed((bankId: "bank-1", created: false))
+        await s.waitForVerifyRetries()
+        XCTAssertFalse(s.isUnverified)
+        XCTAssertEqual(s.state, .signedIn(robin))
+    }
+
+    func test_aForegroundVerification_thenTheLoop_doNotBothSend() async {
+        let (s, _, calls, _) = make(stored: robin, pause: forever)
+        calls.enqueueError(.createAccount, BankError.offline)
+        await s.start()
+        await s.refreshRole()
+        XCTAssertFalse(s.isUnverified)
+        XCTAssertEqual(checkIns(calls), 2)
+        await s.waitForVerifyRetries()
+        XCTAssertEqual(checkIns(calls), 2)
     }
 }
 

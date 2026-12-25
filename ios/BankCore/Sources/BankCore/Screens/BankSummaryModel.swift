@@ -32,6 +32,8 @@ public final class BankSummaryModel {
     }
 
     public static let recentLimit = 5
+    /// The wait before the one more try after a failed reload on reconnect.
+    static let reloadRetryDelay: Duration = .seconds(5)
     public static let defaultPageSize = 100
     /// A person's name when their account is not loaded (the same words Settings uses).
     public static let unknownName = SettingsModel.unknownAccountName
@@ -64,6 +66,8 @@ public final class BankSummaryModel {
     @ObservationIgnored private var listeners: [Listening] = []
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private let pause: @Sendable (Duration) async -> Void
     @ObservationIgnored private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var accountsState: Loadable<[Account]> = .loading
     @ObservationIgnored private var settingsState: Loadable<BankSettings> = .loading
@@ -76,11 +80,13 @@ public final class BankSummaryModel {
 
     public init(identity: Identity, reads: BankReading, now: @escaping () -> Date = { Date() },
                 timeZone: TimeZone = TimeZone(identifier: "America/Chicago")!, pageSize: Int = BankSummaryModel.defaultPageSize,
-                reporter: ErrorReporting = NoOpReporter()) {
+                reporter: ErrorReporting = NoOpReporter(),
+                pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.identity = identity
         self.reads = reads
         self.now = now
         self.timeZone = timeZone
+        self.pause = pause
         self.pageSize = max(pageSize, 1)
         self.failures = FailureReporter(screen: "bank-summary", reporter: reporter)
     }
@@ -122,6 +128,7 @@ public final class BankSummaryModel {
         listeners.forEach { $0.stop() }
         listeners = []
         historyTask?.cancel()
+        retryTask?.cancel()
     }
 
     /// Starts everything again from the loading state (after an error).
@@ -140,12 +147,31 @@ public final class BankSummaryModel {
         start()
     }
 
+    /// Lets a test wait for a reload and the one more try after a failed one.
+    func waitForReloads() async {
+        await waitForHistory()
+        if let t = retryTask { await t.value; await waitForHistory() }
+    }
+
     /// The connection or the session came back: total the ledger again if the last load failed, and only then. A second call while
     /// that load runs does nothing (the totals are `.loading` again).
-    public func reloadFailedTotals() {
+    /// If that reload fails too (Firestore is often not reachable the moment the path returns), it is tried once more shortly after.
+    public func reloadFailedTotals() { reload(retryOnce: true) }
+
+    private func reload(retryOnce: Bool) {
         guard started, case .failed = totals, let house = houseUid, case .loaded = rawRecent else { return }
+        retryTask?.cancel()
         setTotals(.loading)
-        loadHistory(generation, house: house)
+        loadHistory(generation, house: house, retryOnce: retryOnce)
+    }
+
+    private func scheduleOneMoreTry(_ gen: Int) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self, pause] in
+            await pause(Self.reloadRetryDelay)
+            guard !Task.isCancelled, let self, self.live(gen) else { return }
+            self.reload(retryOnce: false)
+        }
     }
 
     /// The app became active. "This month" moves on at the Chicago month boundary without any new row, so when the month
@@ -271,7 +297,7 @@ public final class BankSummaryModel {
     }
 
     /// Reads every page of the ledger. Nothing is published until the last page has arrived.
-    private func loadHistory(_ gen: Int, house: String) {
+    private func loadHistory(_ gen: Int, house: String, retryOnce: Bool = false) {
         historyTask?.cancel()
         let reads = self.reads
         let limit = pageSize
@@ -309,6 +335,7 @@ public final class BankSummaryModel {
             guard !Task.isCancelled, let self, self.live(gen) else { return }
             self.showsFees = result.hasFees && skipped == 0
             self.setTotals(outcome)
+            if retryOnce, case .failed = outcome { self.scheduleOneMoreTry(gen) }
         }
     }
 }

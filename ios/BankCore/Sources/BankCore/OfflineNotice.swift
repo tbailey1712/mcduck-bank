@@ -10,12 +10,15 @@ import Observation
 @MainActor
 @Observable
 public final class OfflineNotice {
-    public static let text = "Offline, showing saved figures"
+    public static let offlineText = "Offline, showing saved figures"
+    public static let unreachableText = "Can't reach the bank, showing saved figures"
+    /// The wording follows the state: no connection says offline; a connection with an unverified session says the bank cannot be reached.
+    public var text: String { deviceOnline ? Self.unreachableText : Self.offlineText }
 
     public private(set) var isShown = false
     public private(set) var recoveries = 0
 
-    @ObservationIgnored private var deviceOnline = true
+    private var deviceOnline = true
     @ObservationIgnored private var sessionUnverified = false
     @ObservationIgnored private let delay: Duration
     @ObservationIgnored private let pause: @Sendable (Duration) async -> Void

@@ -28,8 +28,16 @@ final class OfflineNoticeTests: XCTestCase {
         return (OfflineNotice(delay: .seconds(1), pause: { await held.pause($0) }), held)
     }
 
-    func test_text_isTheAgreedWording() {
-        XCTAssertEqual(OfflineNotice.text, "Offline, showing saved figures")
+    func test_text_followsTheState() {
+        let (n, _) = make()
+        XCTAssertEqual(OfflineNotice.offlineText, "Offline, showing saved figures")
+        XCTAssertEqual(OfflineNotice.unreachableText, "Can't reach the bank, showing saved figures")
+        n.setSessionUnverified(true)
+        XCTAssertEqual(n.text, OfflineNotice.unreachableText, "a connection, but the bank has not answered")
+        n.setDeviceOnline(false)
+        XCTAssertEqual(n.text, OfflineNotice.offlineText, "no connection wins")
+        n.setDeviceOnline(true)
+        XCTAssertEqual(n.text, OfflineNotice.unreachableText)
     }
 
     func test_startsHidden_andOnlineVerifiedStaysHidden() async {

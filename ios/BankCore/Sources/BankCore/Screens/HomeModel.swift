@@ -32,6 +32,8 @@ public final class HomeModel {
 
     public static let recentLimit = 5
     public static let pageSize = 100
+    /// The wait before the one more try after a failed reload on reconnect.
+    static let reloadRetryDelay: Duration = .seconds(5)
 
     public private(set) var account: Loadable<Account> = .loading
     public private(set) var pending: Loadable<[WithdrawalRequest]> = .loading
@@ -113,10 +115,14 @@ public final class HomeModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
     @ObservationIgnored private var historyTask: Task<Void, Never>?
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private let pause: @Sendable (Duration) async -> Void
     @ObservationIgnored private var newestRowId: String??       // nil = nothing seen yet; .some(nil) = seen, no rows
     @ObservationIgnored private var operations: [String: BankOperation<Void>] = [:]
 
-    public init(identity: Identity, accountUid: String, reads: BankReading, calls: BankCalling, reporter: ErrorReporting = NoOpReporter()) {
+    public init(identity: Identity, accountUid: String, reads: BankReading, calls: BankCalling, reporter: ErrorReporting = NoOpReporter(),
+                pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+        self.pause = pause
         self.reporter = reporter
         self.failures = FailureReporter(screen: "home", reporter: reporter)
         self.identity = identity
@@ -157,6 +163,7 @@ public final class HomeModel {
         listeners.forEach { $0.stop() }
         listeners = []
         historyTask?.cancel()
+        retryTask?.cancel()
     }
 
     /// Starts everything again from the loading state (after an error).
@@ -173,10 +180,23 @@ public final class HomeModel {
     /// The connection or the session came back: read the totals again if their last load failed, and only then. A second call
     /// while that load runs does nothing (the state is `.loading` again). Without a first snapshot there is no baseline to read
     /// against; that snapshot starts the load by itself.
-    public func reloadFailedTotals() {
+    /// If that reload fails too (Firestore is often not reachable the moment the path returns), it is tried once more shortly after.
+    public func reloadFailedTotals() { reload(retryOnce: true) }
+
+    private func reload(retryOnce: Bool) {
         guard started, case .failed = history, newestRowId != nil else { return }
+        retryTask?.cancel()
         setHistory(.loading)
-        loadHistory(generation)
+        loadHistory(generation, retryOnce: retryOnce)
+    }
+
+    private func scheduleOneMoreTry(_ gen: Int) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self, pause] in
+            await pause(Self.reloadRetryDelay)
+            guard !Task.isCancelled, let self, self.live(gen) else { return }
+            self.reload(retryOnce: false)
+        }
     }
 
     public func cancel(_ request: WithdrawalRequest) async {
@@ -201,6 +221,12 @@ public final class HomeModel {
             actionErrorRequestId = id
         }
         cancelling.remove(id)
+    }
+
+    /// Lets a test wait for a reload and the one more try after a failed one.
+    func waitForReloads() async {
+        await waitForHistory()
+        if let t = retryTask { await t.value; await waitForHistory() }
     }
 
     /// Lets a test wait for the ledger load that is running.
@@ -236,7 +262,7 @@ public final class HomeModel {
     }
 
     /// Reads every page of the ledger. Nothing is published until the last page has arrived.
-    private func loadHistory(_ gen: Int) {
+    private func loadHistory(_ gen: Int, retryOnce: Bool = false) {
         historyTask?.cancel()
         let uid = accountUid
         let reads = self.reads
@@ -264,6 +290,7 @@ public final class HomeModel {
             }
             guard !Task.isCancelled, let self, self.live(gen) else { return }
             self.setHistory(result)
+            if retryOnce, case .failed = result { self.scheduleOneMoreTry(gen) }
         }
     }
 }

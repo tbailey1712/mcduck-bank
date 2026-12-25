@@ -51,7 +51,9 @@ public final class Session {
     }
     /// Signed in from the identity saved on this device because the bank could not be reached at launch. The data shown is only
     /// what is cached here; the next time the app is active the check-in runs again and this turns false. False in every other state.
-    public private(set) var isUnverified = false
+    public private(set) var isUnverified = false {
+        didSet { if !isUnverified { verifyTask?.cancel() } }   // verified by any route, or gone: the automatic tries end
+    }
     /// Raised each time the saved data's store is closed with nobody signed in (every completed sign-out). A window's signed-in
     /// screen must be made again when it changes, even for the same person: listeners from before it are dead.
     public private(set) var signInGeneration = 0
@@ -79,14 +81,17 @@ public final class Session {
     /// Waits between the tries that follow a launch opened on the saved identity; the last wait repeats until verified or signed out.
     static let verifyBackoff: [Duration] = [.seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(32), .seconds(60)]
     @ObservationIgnored private let pause: @Sendable (Duration) async -> Void
+    @ObservationIgnored private let launchPause: @Sendable (Duration) async -> Void
     @ObservationIgnored private var verifyTask: Task<Void, Never>?
 
     /// `savedData` clears the saved copy of the bank's data; `clearNotices` removes delivered notifications and resets the badge.
     public init(auth: AuthClient, calls: BankCalling, cleanupLimit: Duration = .seconds(5), reporter: ErrorReporting = NoOpReporter(),
                 now: @escaping @Sendable () -> Date = { Date() }, identityStore: IdentityStore = NoIdentityStore(),
                 savedData: SavedDataKeeper? = nil, clearNotices: @escaping @MainActor () -> Void = {},
-                pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+                pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+                launchPause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.pause = pause
+        self.launchPause = launchPause
         self.identityStore = identityStore
         self.savedData = savedData
         self.clearNotices = clearNotices
@@ -244,31 +249,77 @@ public final class Session {
                 return
             }
         }
-        do {
-            if freshSignIn { _ = try await calls.createAccount(signIn: true) } else { _ = try await calls.launchCheckIn() }
-        } catch let err as BankError where err == .registrationClosed {
-            guard e == epoch else { return }
-            await finishSignOut(clean: performAuthSignOut(), then: .registrationClosed)
-            return
-        } catch {
-            if !freshSignIn, e == epoch, openFromSavedIdentity(uid: uid, after: error) { return }
-            failures.failed(error, action: "createAccount")
-            if e == epoch { forgetIfRefused(error); state = .failed(Self.bankError(error)) }
-            return
-        }
-        guard e == epoch else { return }
         let claims: (bankId: String?, role: String?, displayName: String, email: String)
-        do { claims = try await auth.refreshClaims() } catch {
-            if !freshSignIn, e == epoch, openFromSavedIdentity(uid: uid, after: error) { return }
-            failures.failed(error, action: "refreshClaims")
-            if e == epoch { forgetIfRefused(error); state = .failed(Self.bankError(error)) }
-            return
+        if freshSignIn {
+            do {
+                _ = try await calls.createAccount(signIn: true)
+            } catch let err as BankError where err == .registrationClosed {
+                guard e == epoch else { return }
+                await finishSignOut(clean: performAuthSignOut(), then: .registrationClosed)
+                return
+            } catch {
+                failures.failed(error, action: "createAccount")
+                if e == epoch { forgetIfRefused(error); state = .failed(Self.bankError(error)) }
+                return
+            }
+            guard e == epoch else { return }
+            do { claims = try await auth.refreshClaims() } catch {
+                failures.failed(error, action: "refreshClaims")
+                if e == epoch { forgetIfRefused(error); state = .failed(Self.bankError(error)) }
+                return
+            }
+        } else {
+            switch await launchLeg() {
+            case .success(let c): claims = c
+            case .failure(let leg):
+                guard e == epoch else { return }
+                if leg.action == "createAccount", (leg.error as? BankError) == .registrationClosed {
+                    await finishSignOut(clean: performAuthSignOut(), then: .registrationClosed)
+                    return
+                }
+                if openFromSavedIdentity(uid: uid, after: leg.error) { return }
+                failures.failed(leg.error, action: leg.action)
+                forgetIfRefused(leg.error)
+                state = .failed(Self.bankError(leg.error))
+                return
+            }
         }
         guard e == epoch else { return }
         guard auth.currentUid == uid else { state = .signedOut; return }
         switch Self.identity(uid: uid, claims: claims) {
         case .success(let id): identityStore.save(id); state = .signedIn(id)
         case .failure(let err): noteIdentityFailure(err); forgetPerson(); state = .failed(err)
+        }
+    }
+
+    private struct LaunchLegFailure: Error { let action: String; let error: Error }
+    private typealias Claims = (bankId: String?, role: String?, displayName: String, email: String)
+
+    /// The launch check-in and the claims refresh after it, under ONE deadline (`launchCheckInTimeout`): the SDK's own limit does not
+    /// cover the ID-token refresh before a call or the claims refresh after it. At the deadline this answers as `deadline-exceeded`
+    /// and the leg's late answer is dropped here, before it can reach any state, identity or retry. Launch only.
+    private func launchLeg() async -> Result<Claims, LaunchLegFailure> {
+        let calls = self.calls, auth = self.auth, pause = launchPause
+        let limit = Duration.seconds(Self.launchCheckInTimeout)
+        return await withCheckedContinuation { (cont: CheckedContinuation<Result<Claims, LaunchLegFailure>, Never>) in
+            let once = OnceResult(cont)
+            let timer = Task {
+                await pause(limit)
+                guard !Task.isCancelled else { return }
+                once.resume(.failure(LaunchLegFailure(action: "createAccount", error: BankError.retryable(
+                    code: "deadline-exceeded", message: "The request took too long. Send the same request again."))))
+            }
+            Task {
+                do { _ = try await calls.launchCheckIn() } catch {
+                    once.resume(.failure(LaunchLegFailure(action: "createAccount", error: error)))
+                    timer.cancel()
+                    return
+                }
+                do { once.resume(.success(try await auth.refreshClaims())) } catch {
+                    once.resume(.failure(LaunchLegFailure(action: "refreshClaims", error: error)))
+                }
+                timer.cancel()
+            }
         }
     }
 
@@ -418,5 +469,19 @@ private final class Once: @unchecked Sendable {
             return cont
         }
         c?.resume()
+    }
+}
+
+/// Hands one result to a continuation, once; later results are dropped.
+private final class OnceResult<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<T, Never>?
+    init(_ c: CheckedContinuation<T, Never>) { cont = c }
+    func resume(_ value: T) {
+        let c = lock.withLock { () -> CheckedContinuation<T, Never>? in
+            defer { cont = nil }
+            return cont
+        }
+        c?.resume(returning: value)
     }
 }
