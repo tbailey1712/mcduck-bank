@@ -1230,4 +1230,74 @@ final class EmulatorTests: XCTestCase {
         let again = await account("member-1")
         XCTAssertEqual(again?.displayName, "Robin")
     }
+
+    // MARK: unreadable documents
+
+    /// Writes (or deletes) a document in the Firestore emulator as its owner, which bypasses the rules: the only way to make
+    /// a document the app cannot read, because the server's own writes never produce one.
+    private func emulatorDocument(_ path: String, fields: [String: Any]?) async throws {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:8181/v1/projects/demo-mcduck/databases/(default)/documents/\(path)")!)
+        request.setValue("Bearer owner", forHTTPHeaderField: "Authorization")
+        if let fields {
+            request.httpMethod = "PATCH"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["fields": fields])
+        } else {
+            request.httpMethod = "DELETE"
+        }
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "emulator write of \(path)")
+    }
+
+    /// One made-up account without its balance fields and one made-up pending request without its amount: the readable ones
+    /// still show, each list says how many could not be read, and the bank's held total is not shown as if complete. When
+    /// the documents are gone the lines go and the total is back.
+    @MainActor
+    func test_manager_unreadableAccountAndRequest_areCountedAndSaid_andTheHeldTotalIsNotShownAsComplete() async throws {
+        let accountPath = "banks/bank-1/accounts/unreadable-test-account"
+        let requestPath = "banks/bank-1/withdrawal_tasks/unreadable-test-request"
+        try await emulatorDocument(accountPath, fields: ["displayName": ["stringValue": "Corrupt Test"]])
+        try await emulatorDocument(requestPath, fields: ["status": ["stringValue": "pending"], "user_id": ["stringValue": "member-1"],
+                                                         "created_at": ["timestampValue": "2026-12-01T12:00:00Z"]])
+        var cleaned = false
+        func clean() async {
+            guard !cleaned else { return }
+            cleaned = true
+            try? await emulatorDocument(accountPath, fields: nil)
+            try? await emulatorDocument(requestPath, fields: nil)
+        }
+        addTeardownBlock { await clean() }
+        try await signIn("manager-1")
+
+        let customers = CustomersModel(identity: manager, reads: reads)
+        customers.start()
+        defer { customers.stop() }
+        let requests = RequestsModel(identity: manager, reads: reads, calls: calls)
+        requests.start()
+        defer { requests.stop() }
+        let summary = BankSummaryModel(identity: manager, reads: reads)
+        summary.start()
+        defer { summary.stop() }
+
+        func eventually(_ what: String, _ ok: @MainActor () -> Bool) async {
+            for _ in 0..<200 where !ok() { try? await Task.sleep(nanoseconds: 50_000_000) }
+            XCTAssertTrue(ok(), what)
+        }
+        await eventually("accounts line") { customers.unreadableAccountsText == "1 account could not be read." }
+        await eventually("requests line") { requests.unreadableRequestsText == "1 request could not be read." }
+        guard case .loaded(let rows) = customers.rows else { return XCTFail("customers \(customers.rows)") }
+        XCTAssertTrue(["member-1", "member-2"].allSatisfy { id in rows.contains { $0.id == id } }, "the readable customers still show")
+        XCTAssertFalse(rows.contains { $0.id == "unreadable-test-account" })
+        guard case .loaded(let items) = requests.items else { return XCTFail("requests \(requests.items)") }
+        XCTAssertTrue(items.contains { $0.id == "seed-request-member-1-0001" }, "the readable request still shows")
+        XCTAssertFalse(items.contains { $0.id == "unreadable-test-request" })
+        await eventually("held is not shown as complete") {
+            if case .failed(let e) = summary.held { return e == .retryable(code: "incomplete-accounts", message: "Some accounts could not be read.") }
+            return false
+        }
+
+        await clean()
+        await eventually("lines go away") { customers.unreadableAccountsText == nil && requests.unreadableRequestsText == nil }
+        await eventually("held is back") { if case .loaded = summary.held { return true } else { return false } }
+    }
 }

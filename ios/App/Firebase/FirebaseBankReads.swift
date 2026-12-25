@@ -104,13 +104,13 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
     private final class SeenSkips: @unchecked Sendable { var keys = Set<String>() }
 
     private func decodeDocs<T>(_ docs: [QueryDocumentSnapshot], seen: SeenSkips,
-                               _ one: (String, [String: Any]) throws -> T) -> [T] {
+                               _ one: (String, [String: Any]) throws -> T) -> (items: [T], skipped: Int) {
         let result = Decode.list(docs.map { (id: $0.documentID, data: Self.plain($0.data())) }, one)
         for s in result.skipped where seen.keys.insert("\(s.path)|\(s.field)").inserted {
             log.error("skipped a document that did not decode: \(s.path, privacy: .private) field \(s.field, privacy: .public)")
             reportDecode(s, action: "listener")
         }
-        return result.items
+        return (result.items, result.skipped.count)
     }
 
     /// Every listener goes through a `ListenGate` (BankCore), which decides what the screen sees from the snapshot facts:
@@ -154,10 +154,17 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         return handle
     }
 
-    private func watchQuery<T: Equatable>(_ query: Query, onChange: @escaping (Loadable<[T]>) -> Void,
-                                          decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
+    private func watchQuery<T: Equatable & Sendable>(_ query: Query, onChange: @escaping (Loadable<[T]>) -> Void,
+                                                     decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
+        watchListed(query, onChange: { onChange($0.mapLoaded(\.items)) }, decode: decode)
+    }
+
+    /// A list with the number of documents that could not be read. An empty answer is `confirmed` only when the server said it;
+    /// a list of documents is confirmed when the snapshot did not come from the device's saved copy.
+    private func watchListed<T: Equatable & Sendable>(_ query: Query, onChange: @escaping (Loadable<Listed<T>>) -> Void,
+                                                      decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
         let handle = Registration()
-        let gate = gated(whenAbsent: .loaded([]), handle: handle, onChange: onChange)
+        let gate = gated(whenAbsent: .loaded(Listed([])), handle: handle, onChange: onChange)
         let seen = SeenSkips()
         listen(handle, gate) { query.addSnapshotListener(includeMetadataChanges: true) { [weak self] snap, error in
             guard let self else { return }
@@ -166,7 +173,8 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
             let fromCache = snap.metadata.isFromCache
             // Judged on the documents the server sent, not on how many decoded: a list of only unreadable rows is not empty.
             if snap.documents.isEmpty { gate.receive(.absent(fromCache: fromCache)); return }
-            gate.receive(.present(self.decodeDocs(snap.documents, seen: seen, decode), fromCache: fromCache))
+            let decoded = self.decodeDocs(snap.documents, seen: seen, decode)
+            gate.receive(.present(Listed(decoded.items, skipped: decoded.skipped, confirmed: !fromCache), fromCache: fromCache))
         } }
         return handle
     }
@@ -191,6 +199,10 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         watchQuery(col("accounts"), onChange: onChange) { try Decode.account(id: $0, $1) }
     }
 
+    func accountsListed(onChange: @escaping (Loadable<Listed<Account>>) -> Void) -> Listening {
+        watchListed(col("accounts"), onChange: onChange) { try Decode.account(id: $0, $1) }
+    }
+
     func bank(onChange: @escaping (Loadable<Bank>) -> Void) -> Listening {
         watchDoc(bank, missing: "Bank not found.", onChange: onChange) { try Decode.bank(id: $0, $1) }
     }
@@ -199,18 +211,34 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         watchDoc(col("private").document("settings"), missing: "Bank settings not found.", onChange: onChange) { try Decode.settings($1) }
     }
 
-    func requests(uid: String, status: RequestStatus, onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening {
-        // index 4: user_id ASC, status ASC, created_at DESC
-        let q = col("withdrawal_tasks").whereField("user_id", isEqualTo: uid).whereField("status", isEqualTo: status.rawValue)
+    /// index 4: user_id ASC, status ASC, created_at DESC
+    private func requestsQuery(uid: String, status: RequestStatus) -> Query {
+        col("withdrawal_tasks").whereField("user_id", isEqualTo: uid).whereField("status", isEqualTo: status.rawValue)
             .order(by: "created_at", descending: true)
-        return watchQuery(q, onChange: onChange) { try Decode.request(id: $0, $1) }
+    }
+    /// index 2: status ASC, created_at DESC (managers)
+    private var pendingRequestsQuery: Query {
+        col("withdrawal_tasks").whereField("status", isEqualTo: RequestStatus.pending.rawValue).order(by: "created_at", descending: true)
+    }
+    /// index 5: status ASC, created_at DESC
+    private var pendingRateChangesQuery: Query {
+        col("rate_changes").whereField("status", isEqualTo: RateChangeStatus.pending.rawValue).order(by: "created_at", descending: true)
+    }
+
+    func requests(uid: String, status: RequestStatus, onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening {
+        watchQuery(requestsQuery(uid: uid, status: status), onChange: onChange) { try Decode.request(id: $0, $1) }
+    }
+
+    func requestsListed(uid: String, status: RequestStatus, onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening {
+        watchListed(requestsQuery(uid: uid, status: status), onChange: onChange) { try Decode.request(id: $0, $1) }
     }
 
     func pendingRequests(onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening {
-        // index 2: status ASC, created_at DESC (managers)
-        let q = col("withdrawal_tasks").whereField("status", isEqualTo: RequestStatus.pending.rawValue)
-            .order(by: "created_at", descending: true)
-        return watchQuery(q, onChange: onChange) { try Decode.request(id: $0, $1) }
+        watchQuery(pendingRequestsQuery, onChange: onChange) { try Decode.request(id: $0, $1) }
+    }
+
+    func pendingRequestsListed(onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening {
+        watchListed(pendingRequestsQuery, onChange: onChange) { try Decode.request(id: $0, $1) }
     }
 
     /// Approved, rejected and cancelled requests, most recently changed first. One-shot, from the server, a page at a time.
@@ -230,10 +258,11 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
     }
 
     func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening {
-        // index 5: status ASC, created_at DESC
-        let q = col("rate_changes").whereField("status", isEqualTo: RateChangeStatus.pending.rawValue)
-            .order(by: "created_at", descending: true)
-        return watchQuery(q, onChange: onChange) { try Decode.rateChange(id: $0, $1) }
+        watchQuery(pendingRateChangesQuery, onChange: onChange) { try Decode.rateChange(id: $0, $1) }
+    }
+
+    func pendingRateChangesListed(onChange: @escaping (Loadable<Listed<RateChange>>) -> Void) -> Listening {
+        watchListed(pendingRateChangesQuery, onChange: onChange) { try Decode.rateChange(id: $0, $1) }
     }
 
     private func ledger(uid: String) -> Query {

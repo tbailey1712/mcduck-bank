@@ -29,12 +29,22 @@ struct RequestsView: View {
                                 retry: model.retry,
                                 loading: { skeleton },
                                 empty: {
-                                    EmptyStateView(symbol: "checkmark.circle", title: "Nothing waiting.",
-                                                   message: "Withdrawal requests and rate changes will appear here.", tint: Theme.green)
+                                    // Requests that could not be read are not "nothing waiting": the line below says so instead.
+                                    if model.unreadableRequestsText == nil {
+                                        EmptyStateView(symbol: "checkmark.circle", title: "Nothing waiting.",
+                                                       message: "Withdrawal requests and rate changes will appear here.", tint: Theme.green)
+                                    }
                                 }) { items in
                     VStack(spacing: Theme.Spacing.gutterLg) {
                         ForEach(items, id: \.id) { item in card(item) }
                     }
+                }
+                if let unreadable = model.unreadableRequestsText {
+                    Text(unreadable)
+                        .textStyle(Theme.Typography.labelSm)
+                        .foregroundStyle(Theme.onSurfaceVariant)
+                        .padding(.horizontal, Theme.Spacing.gutterXs)
+                        .accessibilityIdentifier("unreadable-requests")
                 }
                 if model.identity.role == .manager {
                     CompletedRequestsSection(model: model, onAction: { item, action in
