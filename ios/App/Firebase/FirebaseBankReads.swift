@@ -99,6 +99,16 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
     }
 
+    /// The last plain list delivered to one listener (main thread only).
+    private final class LastDelivered<V: Equatable>: @unchecked Sendable {
+        private var value: Loadable<V>?
+        func same(as new: Loadable<V>) -> Bool {
+            if let value, value == new { return true }
+            value = new
+            return false
+        }
+    }
+
     /// Which skipped documents were already logged and reported on this listener, so the repeat delivery that follows a
     /// cache-to-server change (same documents) does not report them again. Used on the main thread only.
     private final class SeenSkips: @unchecked Sendable { var keys = Set<String>() }
@@ -156,7 +166,13 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
 
     private func watchQuery<T: Equatable & Sendable>(_ query: Query, onChange: @escaping (Loadable<[T]>) -> Void,
                                                      decode: @escaping (String, [String: Any]) throws -> T) -> Listening {
-        watchListed(query, onChange: { onChange($0.mapLoaded(\.items)) }, decode: decode)
+        // The plain lists do not know about confirmation, so a delivery that only confirms is not delivered again.
+        let last = LastDelivered<[T]>()
+        return watchListed(query, onChange: { value in
+            let plain = value.mapLoaded(\.items)
+            if last.same(as: plain) { return }
+            onChange(plain)
+        }, decode: decode)
     }
 
     /// A list with the number of documents that could not be read. An empty answer is `confirmed` only when the server said it;

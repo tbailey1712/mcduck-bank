@@ -55,6 +55,12 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
             Account(id: "member-2", displayName: "Sam", email: "sam@example.com", balance: Cents(value: 5_000), held: Cents(value: 0)),
         ], onChange)
     }
+    func accountsListed(onChange: @escaping (Loadable<Listed<Account>>) -> Void) -> Listening { accounts { onChange($0.mapLoaded { Listed($0) }) } }
+    func requestsListed(uid: String, status: RequestStatus, onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening {
+        requests(uid: uid, status: status) { onChange($0.mapLoaded { Listed($0) }) }
+    }
+    func pendingRequestsListed(onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening { pendingRequests { onChange($0.mapLoaded { Listed($0) }) } }
+    func pendingRateChangesListed(onChange: @escaping (Loadable<Listed<RateChange>>) -> Void) -> Listening { pendingRateChanges { onChange($0.mapLoaded { Listed($0) }) } }
     func bank(onChange: @escaping (Loadable<Bank>) -> Void) -> Listening {
         deliver(Bank(id: "bank-1", name: "Family Bank", allowNewUsers: false, ratePercent: 2, premiumPercent: Decimal(string: "-2.14")!,
                      benchmarkPercent: Decimal(string: "4.14")!), onChange)

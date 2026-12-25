@@ -1291,6 +1291,7 @@ final class EmulatorTests: XCTestCase {
         guard case .loaded(let items) = requests.items else { return XCTFail("requests \(requests.items)") }
         XCTAssertTrue(items.contains { $0.id == "seed-request-member-1-0001" }, "the readable request still shows")
         XCTAssertFalse(items.contains { $0.id == "unreadable-test-request" })
+        await eventually("waiting line") { summary.unreadableWaitingTexts.requests == "1 request could not be read." }
         await eventually("held is not shown as complete") {
             if case .failed(let e) = summary.held { return e == .retryable(code: "incomplete-accounts", message: "Some accounts could not be read.") }
             return false

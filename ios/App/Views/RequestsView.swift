@@ -30,7 +30,7 @@ struct RequestsView: View {
                                 loading: { skeleton },
                                 empty: {
                                     // Requests that could not be read are not "nothing waiting": the line below says so instead.
-                                    if model.unreadableRequestsText == nil {
+                                    if model.unreadableRequestsText == nil, model.unreadableRateChangesText == nil {
                                         EmptyStateView(symbol: "checkmark.circle", title: "Nothing waiting.",
                                                        message: "Withdrawal requests and rate changes will appear here.", tint: Theme.green)
                                     }
@@ -45,6 +45,13 @@ struct RequestsView: View {
                         .foregroundStyle(Theme.onSurfaceVariant)
                         .padding(.horizontal, Theme.Spacing.gutterXs)
                         .accessibilityIdentifier("unreadable-requests")
+                }
+                if let unreadable = model.unreadableRateChangesText {
+                    Text(unreadable)
+                        .textStyle(Theme.Typography.labelSm)
+                        .foregroundStyle(Theme.onSurfaceVariant)
+                        .padding(.horizontal, Theme.Spacing.gutterXs)
+                        .accessibilityIdentifier("unreadable-rate-proposals")
                 }
                 if model.identity.role == .manager {
                     CompletedRequestsSection(model: model, onAction: { item, action in

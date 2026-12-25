@@ -43,6 +43,18 @@ struct DebugReads: BankReading {
     func accounts(onChange: @escaping (Loadable<[Account]>) -> Void) -> Listening {
         listen("accounts", empty: [], real: { inner.accounts(onChange: onChange) }, onChange)
     }
+    func accountsListed(onChange: @escaping (Loadable<Listed<Account>>) -> Void) -> Listening {
+        listen("accounts", empty: Listed([]), real: { inner.accountsListed(onChange: onChange) }, onChange)
+    }
+    func requestsListed(uid: String, status: RequestStatus, onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening {
+        listen("requests", empty: Listed([]), real: { inner.requestsListed(uid: uid, status: status, onChange: onChange) }, onChange)
+    }
+    func pendingRequestsListed(onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening {
+        listen("requests", empty: Listed([]), real: { inner.pendingRequestsListed(onChange: onChange) }, onChange)
+    }
+    func pendingRateChangesListed(onChange: @escaping (Loadable<Listed<RateChange>>) -> Void) -> Listening {
+        listen("rateChanges", empty: Listed([]), real: { inner.pendingRateChangesListed(onChange: onChange) }, onChange)
+    }
     func bank(onChange: @escaping (Loadable<Bank>) -> Void) -> Listening { inner.bank(onChange: onChange) }
     func settings(onChange: @escaping (Loadable<BankSettings>) -> Void) -> Listening { inner.settings(onChange: onChange) }
     func requests(uid: String, status: RequestStatus, onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening {
