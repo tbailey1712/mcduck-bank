@@ -89,6 +89,12 @@ public final class RequestsModel {
         return DisplayText.couldNotBeRead(requestsSkipped, one: "request", many: "requests")
     }
     private var requestsSkipped = 0
+    /// "1 rate proposal could not be read." for the pending rate changes the listener skipped; nil when none (or not loaded).
+    public var unreadableRateChangesText: String? {
+        guard case .loaded = rateChanges else { return nil }
+        return DisplayText.couldNotBeRead(ratesSkipped, one: "rate proposal", many: "rate proposals")
+    }
+    private var ratesSkipped = 0
     public private(set) var errors: [String: BankError] = [:]
     /// Decisions the server accepted whose item the listener has not removed yet: shown as "Approved" / "Rejected", disabled.
     public private(set) var decided: [String: Decision] = [:]
@@ -97,13 +103,14 @@ public final class RequestsModel {
     private var rateChanges: Loadable<[RateChange]> = .loading
     /// Items the listener removed while a decision for them was in flight; they stay so the server's answer can be shown.
     private var retained: [String: Item] = [:]
-    /// Whether the latest delivery of the waiting requests / rate changes was confirmed by the server. Only a confirmed
-    /// delivery that lacks an item says it really left; one from the device's saved copy may just be old.
-    @ObservationIgnored private var requestsConfirmed = true
-    @ObservationIgnored private var ratesConfirmed = true
-    /// Items a confirmed delivery removed from the list and no delivery has brought back yet. When one returns it is a new
-    /// appearance (undone, or proposed again): see `startNewAppearance`.
+    /// Items a server-confirmed delivery lacked while something of ours was kept for them (a key, an error, a decision, a
+    /// busy flag) and no delivery has brought back yet. When one returns it is a new appearance (undone, or proposed
+    /// again): see `startNewAppearance`. It survives `stop`, `start` and `retry`, as the kept things do. An absence in the
+    /// device's saved copy never counts, nor does a confirmed delivery that skipped a document (the item may be the
+    /// unreadable one).
     @ObservationIgnored private var departed: Set<String> = []
+    /// Which list each item we acted on belongs to (true: a rate change).
+    @ObservationIgnored private var isRate: [String: Bool] = [:]
     /// Counts the appearances of each item. A call remembers the count it started under; an answer that arrives after the
     /// count moved on belongs to an earlier appearance and is not written onto this one.
     @ObservationIgnored private var appearances: [String: Int] = [:]
@@ -173,10 +180,8 @@ public final class RequestsModel {
         accounts = .loading
         rateChanges = .loading
         lastShown = [:]
-        departed = []
         requestsSkipped = 0
-        requestsConfirmed = true
-        ratesConfirmed = true
+        ratesSkipped = 0
         reloadCompleted(showLoading: true)
         let gen = generation
         listeners = [
@@ -185,7 +190,7 @@ public final class RequestsModel {
                     guard let self, self.live(gen) else { return }
                     self.failures.failed(v, action: "requests")
                     self.requests = v.mapLoaded(\.items)
-                    if case .loaded(let l) = v { self.requestsSkipped = l.skipped; self.requestsConfirmed = l.confirmed } else { self.requestsSkipped = 0 }
+                    if case .loaded(let l) = v { self.requestsSkipped = l.skipped; self.markDeparted(rate: false, ids: l.items.map(\.id), l) } else { self.requestsSkipped = 0 }
                     self.listsChanged()
                 }
             },
@@ -197,7 +202,7 @@ public final class RequestsModel {
                     guard let self, self.live(gen) else { return }
                     self.failures.failed(v, action: "rateChanges")
                     self.rateChanges = v.mapLoaded(\.items)
-                    if case .loaded(let l) = v { self.ratesConfirmed = l.confirmed }
+                    if case .loaded(let l) = v { self.ratesSkipped = l.skipped; self.markDeparted(rate: true, ids: l.items.map(\.id), l) } else { self.ratesSkipped = 0 }
                     self.listsChanged()
                 }
             },
@@ -227,6 +232,7 @@ public final class RequestsModel {
         accounts = .loading
         rateChanges = .loading
         requestsSkipped = 0
+        ratesSkipped = 0
         start()
     }
 
@@ -283,14 +289,8 @@ public final class RequestsModel {
             if case .withdrawal = item { return !ids.contains(id) && !working.contains(id) && decided[id] == nil }
             return false
         }
-        // Gone for sure: the delivery that lacks it came from the server. (An absence in the saved copy may only be old: the
-        // item then keeps its key, so a lost reply is still retried with it and nothing is paid twice.)
-        for (id, item) in lastShown where !ids.contains(id) {
-            switch item {
-            case .withdrawal: if requestsConfirmed { departed.insert(id) }
-            case .rateChange: if ratesConfirmed { departed.insert(id) }
-            }
-        }
+        // Gone for sure is decided when a delivery arrives (`markDeparted`): an absence in the saved copy may only be old, and
+        // such an item keeps its key, so a lost reply is still retried with it and nothing is paid twice.
         // Back after leaving: a new appearance, with nothing of the old one.
         for id in departed.intersection(ids) {
             departed.remove(id)
@@ -308,6 +308,18 @@ public final class RequestsModel {
         if leftElsewhere { reloadCompleted(showLoading: false) }
     }
     @ObservationIgnored private var lastShown: [String: Item] = [:]
+
+    /// A server-confirmed delivery without a skipped document proves that every item of its list that is not in it has
+    /// left: those we kept anything for are marked, whether or not an earlier (cached) delivery showed them.
+    private func markDeparted<T: Equatable & Sendable>(rate: Bool, ids: [String], _ list: Listed<T>) {
+        guard list.confirmed, list.skipped == 0 else { return }
+        let present = Set(ids)
+        for (id, kindIsRate) in isRate where kindIsRate == rate && !present.contains(id) {
+            if attempts[id] != nil || errors[id] != nil || decided[id] != nil || retained[id] != nil || working.contains(id) {
+                departed.insert(id)
+            }
+        }
+    }
 
     /// The item is on the waiting list again after leaving it: its kept key, error, decision and busy state belong to the
     /// earlier appearance and are dropped, and the call of that appearance (if still out) can no longer write anything.
@@ -450,6 +462,7 @@ public final class RequestsModel {
         let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         let note = (trimmed?.isEmpty ?? true) ? nil : trimmed
         if let note, let problem = Self.reasonProblem(note), canReject(id), itemExists(id) {
+            isRate[id] = false
             errors[id] = .refused(problem)
             return false
         }
@@ -463,7 +476,7 @@ public final class RequestsModel {
     @discardableResult
     public func approveRate(_ change: RateChange) async -> Bool {
         let id = change.id
-        return await decide(id: id, decision: .approved, reason: nil) { calls, key in
+        return await decide(id: id, rate: true, decision: .approved, reason: nil) { calls, key in
             try await calls.approveRateChange(key: key, rateChangeId: id)
         }
     }
@@ -471,7 +484,7 @@ public final class RequestsModel {
     @discardableResult
     public func rejectRate(_ change: RateChange) async -> Bool {
         let id = change.id
-        return await decide(id: id, decision: .rejected, reason: nil) { calls, key in
+        return await decide(id: id, rate: true, decision: .rejected, reason: nil) { calls, key in
             try await calls.rejectRateChange(key: key, rateChangeId: id)
         }
     }
@@ -483,7 +496,7 @@ public final class RequestsModel {
 
     /// True only when the server accepted the decision; false when it was refused locally, refused, or its outcome is unknown.
     @discardableResult
-    private func decide(id: String, decision: Decision, reason: String?,
+    private func decide(id: String, rate: Bool = false, decision: Decision, reason: String?,
                         run: @escaping @Sendable (BankCalling, OperationKey) async throws -> Void) async -> Bool {
         guard canDecide(id), itemExists(id), (lockedDecision(for: id) ?? decision) == decision else { return false }
         // The same decision with the same note retries with the same key; anything else is a new action.
@@ -501,6 +514,7 @@ public final class RequestsModel {
         working.insert(id)
         errors[id] = nil
         let appearance = appearances[id, default: 0]
+        isRate[id] = rate
         do {
             try await attempt.operation.send()
             // The item left and came back while this call was out: it was decided then (or was not); this appearance is new.

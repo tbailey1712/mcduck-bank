@@ -247,6 +247,10 @@ private final class CapturingBankReading: BankReading, @unchecked Sendable {
     func requests(uid: String, status: RequestStatus, onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening { inner.requests(uid: uid, status: status, onChange: onChange) }
     func pendingRequests(onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening { inner.pendingRequests(onChange: onChange) }
     func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening { inner.pendingRateChanges(onChange: onChange) }
+    func accountsListed(onChange: @escaping (Loadable<Listed<Account>>) -> Void) -> Listening { inner.accountsListed(onChange: onChange) }
+    func requestsListed(uid: String, status: RequestStatus, onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening { inner.requestsListed(uid: uid, status: status, onChange: onChange) }
+    func pendingRequestsListed(onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening { inner.pendingRequestsListed(onChange: onChange) }
+    func pendingRateChangesListed(onChange: @escaping (Loadable<Listed<RateChange>>) -> Void) -> Listening { inner.pendingRateChangesListed(onChange: onChange) }
     func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening { inner.recentRows(uid: uid, limit: limit, onChange: onChange) }
     func rowsPage(uid: String, after: LedgerCursor?, limit: Int) async throws -> LedgerPage { try await inner.rowsPage(uid: uid, after: after, limit: limit) }
     func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening { inner.recentAllRows(limit: limit, onChange: onChange) }

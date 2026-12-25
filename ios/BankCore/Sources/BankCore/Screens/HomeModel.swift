@@ -119,10 +119,11 @@ public final class HomeModel {
     @ObservationIgnored private let pause: @Sendable (Duration) async -> Void
     @ObservationIgnored private var newestRowId: String??       // nil = nothing seen yet; .some(nil) = seen, no rows
     @ObservationIgnored private var operations: [String: BankOperation<Void>] = [:]
-    /// The waiting requests the latest delivery held, and those a server-confirmed delivery removed that none has brought
-    /// back yet. A request that returns after leaving is a new appearance (see `startNewAppearance`); an absence in the
-    /// device's saved copy is not a leave, so a lost reply is still retried with its key.
-    @ObservationIgnored private var lastPendingIds: Set<String> = []
+    /// Requests a server-confirmed delivery lacked while something of ours was kept for them (a key, an error, a busy flag)
+    /// and none has brought back yet. A request that returns after that is a new appearance (see `startNewAppearance`); an
+    /// absence in the device's saved copy is not a leave, so a lost reply is still retried with its key. Nor can a confirmed
+    /// delivery that skipped a document prove a leave (the request may be the unreadable one). Survives `stop` and `start`,
+    /// as the kept keys do.
     @ObservationIgnored private var departedIds: Set<String> = []
     /// Counts the appearances of each request; a call that started under an older count writes nothing when it ends.
     @ObservationIgnored private var appearances: [String: Int] = [:]
@@ -145,8 +146,6 @@ public final class HomeModel {
         let gen = generation
         let uid = accountUid
         newestRowId = nil
-        lastPendingIds = []
-        departedIds = []
         listeners = [
             reads.account(uid: uid) { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "account"); self.account = value }
@@ -215,9 +214,12 @@ public final class HomeModel {
 
     private func pendingChanged(_ list: Listed<WithdrawalRequest>) {
         let now = Set(list.items.map(\.id))
-        if list.confirmed { departedIds.formUnion(lastPendingIds.subtracting(now)) }
+        if list.confirmed, list.skipped == 0 {
+            let kept = Set(operations.keys).union(cancelling)
+                .union(actionErrorRequestId.map { [$0] } ?? [])
+            departedIds.formUnion(kept.subtracting(now))
+        }
         for id in departedIds.intersection(now) { departedIds.remove(id); startNewAppearance(id) }
-        lastPendingIds = now
     }
 
     /// The request is waiting again after leaving: the kept key, the error and the busy state of the earlier appearance are

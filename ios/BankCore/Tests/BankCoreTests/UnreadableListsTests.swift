@@ -127,13 +127,46 @@ final class UnreadableListsTests: XCTestCase {
 
     // MARK: the gate carries it
 
-    func test_gate_carriesTheSkippedCount_andRedeliversWhenItChanges() {
+    func test_gate_carriesTheSkippedCount_andDeliversWhenTheServerConfirms() {
         var seen: [Loadable<Listed<Int>>] = []
         let gate = ListenGate<Listed<Int>>(whenAbsent: .loaded(Listed([])), scheduler: ManualGateScheduler()) { seen.append($0) }
         gate.receive(.present(Listed([1], skipped: 1, confirmed: false), fromCache: true))
         gate.receive(.present(Listed([1], skipped: 1, confirmed: true), fromCache: false))   // only the confirmation changed
+        gate.receive(.present(Listed([1], skipped: 1, confirmed: true), fromCache: false))   // a plain repeat
         gate.receive(.present(Listed([1], skipped: 2), fromCache: false))
-        XCTAssertEqual(seen, [.loaded(Listed([1], skipped: 1)), .loaded(Listed([1], skipped: 2))])
-        XCTAssertEqual(seen.first.flatMap { if case .loaded(let l) = $0 { return l.confirmed } else { return nil } }, false)
+        XCTAssertEqual(seen, [.loaded(Listed([1], skipped: 1, confirmed: false)), .loaded(Listed([1], skipped: 1)), .loaded(Listed([1], skipped: 2))])
+    }
+
+    // MARK: skipped requests and rate proposals on the summary and the Requests tab
+
+    func test_summary_waitingSaysHowManyRequestsAndRateProposalsCouldNotBeRead() {
+        let (m, reads) = summary()
+        XCTAssertNil(m.unreadableWaitingTexts.requests)
+        reads.requestsSkipped = 2
+        reads.rateChangesSkipped = 1
+        reads.pendingRequestsListeners.push(.loaded([]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        XCTAssertEqual(m.unreadableWaitingTexts.requests, "2 requests could not be read.")
+        XCTAssertEqual(m.unreadableWaitingTexts.rateProposals, "1 rate proposal could not be read.")
+        reads.requestsSkipped = 0
+        reads.rateChangesSkipped = 0
+        reads.pendingRequestsListeners.push(.loaded([]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        XCTAssertNil(m.unreadableWaitingTexts.requests)
+        XCTAssertNil(m.unreadableWaitingTexts.rateProposals)
+    }
+
+    func test_requests_skippedRateChangesAreSaid() {
+        let reads = FakeBankReading()
+        let m = RequestsModel(identity: pat, reads: reads, calls: FakeBankCalling())
+        m.start()
+        reads.rateChangesSkipped = 2
+        reads.pendingRequestsListeners.push(.loaded([]))
+        reads.accountsListeners.push(.loaded([]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        XCTAssertEqual(m.unreadableRateChangesText, "2 rate proposals could not be read.")
+        reads.rateChangesSkipped = 1
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        XCTAssertEqual(m.unreadableRateChangesText, "1 rate proposal could not be read.")
     }
 }

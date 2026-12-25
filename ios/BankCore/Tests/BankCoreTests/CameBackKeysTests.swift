@@ -242,4 +242,96 @@ final class CameBackKeysTests: XCTestCase {
         await m.cancel(request())
         XCTAssertEqual(Set(keys(calls)).count, 2)
     }
+
+    // MARK: fix round 1
+
+    func test_leaveSeenFromTheSavedCopy_thenConfirmedByTheServer_thenReturn_isNew() async {
+        let (m, reads, calls) = loaded(requests: [request(), request("req-2")])
+        calls.enqueueError(.approveWithdrawalRequest, BankError.offline)
+        await m.approve(request())
+        reads.pushesFromCache = true
+        reads.pendingRequestsListeners.push(.loaded([request("req-2")]))
+        reads.pushesFromCache = false
+        reads.pendingRequestsListeners.push(.loaded([request("req-2")]))     // the server says the same: it is gone
+        reads.pendingRequestsListeners.push(.loaded([request(), request("req-2")]))
+        XCTAssertNil(m.lockedDecision(for: "req-1"))
+        await m.approve(request())
+        XCTAssertEqual(Set(keys(calls)).count, 2)
+    }
+
+    func test_leaveAcrossStopAndStart_isStillALeave() async {
+        let (m, reads, calls) = loaded(requests: [request()])
+        calls.enqueueError(.approveWithdrawalRequest, BankError.offline)
+        await m.approve(request())
+        m.stop()
+        m.start()
+        reads.pendingRequestsListeners.push(.loaded([]))
+        reads.accountsListeners.push(.loaded([account()]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        reads.pendingRequestsListeners.push(.loaded([request()]))
+        await m.approve(request())
+        XCTAssertEqual(Set(keys(calls)).count, 2)
+    }
+
+    func test_leaveAcrossRetry_isStillALeave() async {
+        let (m, reads, calls) = loaded(requests: [request()])
+        calls.enqueueError(.approveWithdrawalRequest, BankError.offline)
+        await m.approve(request())
+        m.retry()
+        reads.pendingRequestsListeners.push(.loaded([]))
+        reads.accountsListeners.push(.loaded([account()]))
+        reads.pendingRateChangesListeners.push(.loaded([]))
+        reads.pendingRequestsListeners.push(.loaded([request()]))
+        await m.approve(request())
+        XCTAssertEqual(Set(keys(calls)).count, 2)
+    }
+
+    func test_aConfirmedDeliveryThatSkippedADocument_cannotProveALeave() async {
+        let (m, reads, calls) = loaded(requests: [request(), request("req-2")])
+        calls.enqueueError(.approveWithdrawalRequest, BankError.offline)
+        await m.approve(request())
+        reads.requestsSkipped = 1                                           // req-1 may be the unreadable one
+        reads.pendingRequestsListeners.push(.loaded([request("req-2")]))
+        reads.requestsSkipped = 0
+        reads.pendingRequestsListeners.push(.loaded([request(), request("req-2")]))
+        await m.approve(request())
+        XCTAssertEqual(Set(keys(calls)).count, 1)
+    }
+
+    func test_cancel_leaveFromTheSavedCopyThenConfirmed_thenReturn_isNew() async {
+        let (m, reads, calls) = home()
+        calls.enqueueError(.cancelWithdrawalRequest, BankError.offline)
+        await m.cancel(request())
+        reads.pushesFromCache = true
+        reads.requestsListeners.push(.loaded([]))
+        reads.pushesFromCache = false
+        reads.requestsListeners.push(.loaded([]))
+        reads.requestsListeners.push(.loaded([request()]))
+        await m.cancel(request())
+        XCTAssertEqual(Set(keys(calls)).count, 2)
+    }
+
+    func test_cancel_leaveAcrossStopAndStart_isStillALeave() async {
+        let (m, reads, calls) = home()
+        calls.enqueueError(.cancelWithdrawalRequest, BankError.offline)
+        await m.cancel(request())
+        m.stop()
+        m.start()
+        reads.requestsListeners.push(.loaded([]))
+        reads.requestsListeners.push(.loaded([request()]))
+        await m.cancel(request())
+        XCTAssertEqual(Set(keys(calls)).count, 2)
+    }
+
+    func test_cancel_confirmedDeliveryWithSkipped_cannotProveALeave() async {
+        let (m, reads, calls) = home()
+        calls.enqueueError(.cancelWithdrawalRequest, BankError.offline)
+        await m.cancel(request())
+        reads.requestsSkipped = 1
+        reads.requestsListeners.push(.loaded([]))
+        reads.requestsSkipped = 0
+        reads.requestsListeners.push(.loaded([request()]))
+        await m.cancel(request())
+        XCTAssertEqual(Set(keys(calls)).count, 1)
+    }
 }

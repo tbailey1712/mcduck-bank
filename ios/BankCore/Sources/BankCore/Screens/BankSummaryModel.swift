@@ -45,6 +45,16 @@ public final class BankSummaryModel {
     /// True when any counted entry in the ledger is a fee.
     public private(set) var showsFees = false
     private var bank: Loadable<Bank> = .loading
+    /// The lines under "Waiting on you" for pending requests / rate proposals the listeners skipped (nil when none, or not loaded).
+    /// Never "Nothing waiting." while one is shown.
+    public var unreadableWaitingTexts: (requests: String?, rateProposals: String?) {
+        _ = unreadableVersion
+        var r: String?, c: String?
+        if case .loaded = requestsState { r = DisplayText.couldNotBeRead(requestsSkipped, one: "request", many: "requests") }
+        if case .loaded = ratesState { c = DisplayText.couldNotBeRead(ratesSkipped, one: "rate proposal", many: "rate proposals") }
+        return (r, c)
+    }
+    private var unreadableVersion = 0   // observed: bumping it re-renders `unreadableWaitingTexts`
 
     /// "2.00% a year" (the sidebar's words), or nil until the bank has loaded.
     public var rateText: String? {
@@ -72,6 +82,8 @@ public final class BankSummaryModel {
     @ObservationIgnored private var accountsState: Loadable<[Account]> = .loading
     /// How many accounts the accounts listener could not read; any makes the held total and customer count unknown.
     @ObservationIgnored private var accountsSkipped = 0
+    @ObservationIgnored private var requestsSkipped = 0
+    @ObservationIgnored private var ratesSkipped = 0
     @ObservationIgnored private var settingsState: Loadable<BankSettings> = .loading
     @ObservationIgnored private var requestsState: Loadable<[WithdrawalRequest]> = .loading
     @ObservationIgnored private var ratesState: Loadable<[RateChange]> = .loading
@@ -117,10 +129,10 @@ public final class BankSummaryModel {
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "bank"); self.bank = value }
             },
             reads.pendingRequestsListed { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.requestsState = value.mapLoaded(\.items); self.rebuild() }
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.requestsState = value.mapLoaded(\.items); if case .loaded(let l) = value { self.requestsSkipped = l.skipped } else { self.requestsSkipped = 0 }; self.unreadableVersion += 1; self.rebuild() }
             },
-            reads.pendingRateChanges { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "rates"); self.ratesState = value; self.rebuild() }
+            reads.pendingRateChangesListed { [weak self] value in
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "rates"); self.ratesState = value.mapLoaded(\.items); if case .loaded(let l) = value { self.ratesSkipped = l.skipped } else { self.ratesSkipped = 0 }; self.unreadableVersion += 1; self.rebuild() }
             },
             reads.recentAllRows(limit: Self.recentLimit) { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.recentChanged(value, gen) }
@@ -144,6 +156,8 @@ public final class BankSummaryModel {
         stop()
         accountsState = .loading
         accountsSkipped = 0
+        requestsSkipped = 0
+        ratesSkipped = 0
         settingsState = .loading
         requestsState = .loading
         ratesState = .loading
