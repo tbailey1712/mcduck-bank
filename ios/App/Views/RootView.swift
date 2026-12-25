@@ -64,7 +64,8 @@ struct RootView: View {
             case .signedIn(let identity):
                 SignedInView(identity: identity, reads: Self.liveReads(FirebaseBankReads(bankId: identity.bankId, reporter: AppReporting.shared)), calls: Self.liveCalls(calls),
                              session: session, push: push, photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
-                    .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)")
+                    // The generation: a hidden window may never have drawn the sign-out, and its models' listeners ended with it.
+                    .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)|\(session.signInGeneration)")
             }
         }
     }

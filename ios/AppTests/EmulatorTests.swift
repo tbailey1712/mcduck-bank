@@ -1203,12 +1203,18 @@ final class EmulatorTests: XCTestCase {
         let live = old.account(uid: "member-1") { _ in }
         let page = try await old.rowsPage(uid: "member-1", after: nil, limit: 1)
         XCTAssertNotNil(page.next)
+        let oldDevices = FirebaseDeviceStore()   // of the sign-in that is about to end
         // A request that can get no answer, open when the store is cleared.
         try await FirestoreStore.shared.lease().firestore.disableNetwork()
         let device = Task { try await FirebaseDeviceStore().delete(bankId: "bank-1", uid: "member-1", deviceId: "never-answered") }
         try await Task.sleep(nanoseconds: 300_000_000)
         try await FirestoreStore.shared.clearSavedData()
         do { try await device.value; XCTFail("no server had it") } catch { XCTAssertEqual(error as? BankError, .offline) }
+
+        do {
+            try await oldDevices.set(bankId: "bank-1", uid: "member-1", deviceId: "late", fields: ["token": .string("t"), "platform": .string("ios"), "updated_at": .timestamp(Date())])
+            XCTFail("a late write of an ended sign-in reached the new store")
+        } catch { XCTAssertEqual(error as? BankError, .offline) }
 
         live.stop()
         let late = watch { old.account(uid: "member-1", onChange: $0) }
