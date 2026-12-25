@@ -133,17 +133,18 @@ final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
 
     func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) {
         // Only a fresh Google sign-in says so; every other call sends no data, exactly as before.
-        let r = try await send("createAccount", signIn ? ["signIn": true] : nil)
-        guard let bankId = r["bankId"] as? String, let created = r["created"] as? Bool else { throw Self.badReply }
+        try Self.accountReply(try await send("createAccount", signIn ? ["signIn": true] : nil))
+    }
+
+    private static func accountReply(_ r: [String: Any]) throws -> (bankId: String, created: Bool) {
+        guard let bankId = r["bankId"] as? String, let created = r["created"] as? Bool else { throw badReply }
         return (bankId, created)
     }
 
     /// The launch check-in: the same call and data as `createAccount(signIn: false)`, with the short launch limit. A timeout
     /// reaches the app as `deadline-exceeded`, which `Session` treats like no connection for this one call only.
     func launchCheckIn() async throws -> (bankId: String, created: Bool) {
-        let r = try await send("createAccount", nil, timeout: Session.launchCheckInTimeout)
-        guard let bankId = r["bankId"] as? String, let created = r["created"] as? Bool else { throw Self.badReply }
-        return (bankId, created)
+        try Self.accountReply(try await send("createAccount", nil, timeout: Session.launchCheckInTimeout))
     }
 
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {

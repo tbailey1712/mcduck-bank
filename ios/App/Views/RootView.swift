@@ -6,12 +6,11 @@ import FirebaseAuth
 struct RootView: View {
     let session: Session
     let offline: OfflineNotice
+    let connectivity: ConnectivityWatcher
     let auth: FirebaseAuthClient
     let calls: BankCalling
     let push: PushCoordinator
     @Environment(\.scenePhase) private var scenePhase
-    /// When the connection returns: a session opened from saved data verifies, and an unconfirmed token removal is retried.
-    @State private var connectivity = ConnectivityWatcher()
 
     #if DEBUG
     /// Screenshots only (emulator environment): `-standInRole manager|member` shows this screen for Pat or Robin on the
@@ -30,8 +29,6 @@ struct RootView: View {
             if let id = Self.standInIdentity {
                 SignedInView(identity: id, reads: Self.standInBank, calls: Self.standInBank, session: PreviewSigningOut(),
                              push: push, offline: offline, photoURL: nil, onSignOut: {})
-                    // `-offlineNotice` (screenshots only): the line, as when the device has no connection.
-                    .onAppear { if DebugLaunch.arguments.contains("-offlineNotice") { offline.setDeviceOnline(false) } }
             } else { realContent }
             #else
             realContent
@@ -39,6 +36,10 @@ struct RootView: View {
         }
         .background(Theme.surface)
         .preferredColorScheme(.dark)
+        #if DEBUG
+        // `-offlineNotice` (screenshots only): the line, as when the device has no connection; the real path monitor is ignored.
+        .onAppear { if DebugLaunch.arguments.contains("-offlineNotice") { offline.setDeviceOnline(false) } }
+        #endif
         .task { await launch() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -99,10 +100,7 @@ struct RootView: View {
     }
 
     private func watchConnection(signedIn: Bool) {
-        connectivity.start(signedIn: signedIn, onUsable: { offline.setDeviceOnline($0) }) {
-            if session.isUnverified { Task { await session.refreshRole() } }
-            Task { await push.connectionReturned() }
-        }
+        connectivity.start(signedIn: signedIn)   // the app's one watcher: see McDuckBankApp
     }
 
     #if DEBUG
@@ -290,15 +288,17 @@ struct SignedInView: View {
     private var requestsBadge: Int { requests?.badgeCount ?? 0 }
 
     var body: some View {
-        Group {
-            if usesSidebar { sidebarLayout } else { tabLayout }
+        // The offline line takes real space above the layout (an inset would not reach inside a TabView or a split view and would
+        // cover titles and buttons). It is the first child of a stack whose second child is always the layout, so the layout's
+        // identity does not change when the line comes or goes: an open sheet, a scroll position and a navigation path survive.
+        // While a sending sheet is open the line waits, so nothing moves under a person who is typing or whose send is in flight.
+        VStack(spacing: 0) {
+            if offline.isShown && gate.mayFollowRoute { OfflineLine(text: offline.text) }
+            Group {
+                if usesSidebar { sidebarLayout } else { tabLayout }
+            }
         }
         .tint(Theme.gold)
-        // The offline line sits above everything. While a sending sheet is open it waits, so nothing moves under a person
-        // who is typing or whose send is in flight; it appears once the sheet is closed.
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if offline.isShown && gate.mayFollowRoute { OfflineLine() }
-        }
         // The connection or the session came back: totals whose last load failed are read again (and only those).
         .onChange(of: offline.recoveries) { _, _ in home?.reloadFailedTotals(); summary?.reloadFailedTotals() }
         .environment(gate)

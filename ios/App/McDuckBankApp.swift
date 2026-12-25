@@ -15,9 +15,12 @@ struct McDuckBankApp: App {
     #endif
     @State private var session: Session
     /// One for the whole app: every window shows the same offline line.
-    @State private var offline = OfflineNotice()
+    @State private var offline: OfflineNotice
     private let auth: FirebaseAuthClient
     private let calls: FirebaseBankCalls
+    /// One watcher for the whole app, owned here and not by any window. It feeds the shared offline notice and verifies a session
+    /// opened from saved data; an unconfirmed push-token removal is retried when the connection returns.
+    private let connectivity: ConnectivityWatcher
 
     init() {
         AppReporting.startIfConfigured()
@@ -27,15 +30,30 @@ struct McDuckBankApp: App {
         let calls = FirebaseBankCalls(reporter: AppReporting.shared)
         self.auth = auth
         self.calls = calls
-        _session = State(initialValue: Session(auth: auth, calls: calls, reporter: AppReporting.shared,
-                                                    identityStore: UserDefaultsIdentityStore(),
-                                                    savedData: Self.savedDataKeeper(),
-                                                    clearNotices: { SystemNotificationSystem().clearDelivered() }))
+        let session = Session(auth: auth, calls: calls, reporter: AppReporting.shared,
+                              identityStore: UserDefaultsIdentityStore(),
+                              savedData: Self.savedDataKeeper(),
+                              clearNotices: { SystemNotificationSystem().clearDelivered() })
+        let offline = OfflineNotice()
+        let push = PushBridge.shared.coordinator
+        connectivity = ConnectivityWatcher(
+            onUsable: {
+                #if DEBUG
+                if DebugLaunch.arguments.contains("-offlineNotice") { return }   // screenshots: the line stays up
+                #endif
+                offline.setDeviceOnline($0)
+            },
+            onSatisfied: {
+                if session.isUnverified { Task { await session.refreshRole() } }
+                Task { await push.connectionReturned() }
+            })
+        _session = State(initialValue: session)
+        _offline = State(initialValue: offline)
     }
 
     var body: some Scene {
         WindowGroup {
-            RootView(session: session, offline: offline, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
+            RootView(session: session, offline: offline, connectivity: connectivity, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
                 // Google sign-in returns through the app's reversed-client-id URL scheme.
                 .onOpenURL { url in _ = GIDSignIn.sharedInstance.handle(url) }
                 #if os(macOS)
