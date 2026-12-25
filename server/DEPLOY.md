@@ -131,7 +131,22 @@ Do this for each project (staging, then production) before the merge in the roll
 
 Use only if GitHub Actions is unavailable. For an emergency rollback do not use this section: use the script in "Emergency rollback" below. Always pass `--project`.
 
-Always deploy by hand from a clean checkout of a commit that is on `main`, never from a working tree with edits:
+Always deploy by hand from a clean checkout of a commit that is on `main`, never from a working tree with edits.
+
+A commit older than this version has no `.github/tools/firebase`, so the two lines below that use it fail. Install the tool from `main` first, into a folder outside the checkout, and use that one:
+
+```sh
+git fetch origin main
+repo="$PWD"
+mkdir -p ../firebase-tool && cd ../firebase-tool
+git --git-dir="$repo/.git" show origin/main:.github/tools/firebase/package.json > package.json
+git --git-dir="$repo/.git" show origin/main:.github/tools/firebase/package-lock.json > package-lock.json
+npm ci
+export PATH="$PWD/node_modules/.bin:$PATH"
+cd "$repo"
+```
+
+Then leave out the `npm ci --prefix .github/tools/firebase` and `export PATH` lines in the steps below.
 
 ```sh
 git fetch origin main
@@ -190,6 +205,8 @@ gcloud scheduler jobs run firebase-schedule-reconcile-us-central1 --location=us-
 ```
 
 Look at the bank's `job_logs` afterwards.
+
+**Runs made before this version.** Jobs that ran on the older server left no statement markers and no zero-interest records. If a month's jobs ran on the older version, do not re-run that month's statements (resend to one person instead, below): with no markers, a re-run would email everyone again. Re-running interest for such a month may also pay an account that had nothing to pay on the 1st, because no zero record says it was already looked at.
 
 - **Interest: re-run it within the same Central month.** Each account is paid at most once per month, and the month is taken from the clock when the job runs. Run in the same month, it pays only the accounts that failed and skips the rest. An account with nothing to pay (a zero or negative balance, or interest that rounds to zero) is recorded as done for the month, so it is not paid later in the month on a balance that has grown. The exception is a 0% rate: nothing is recorded then, so after correcting a mistaken zero rate you can run the job again in the same month and it pays everyone. Run after midnight on the 1st of the next month, the job pays that month instead, and the missed month is never paid. The nightly reconcile reports `Interest has not run this month` and fails (so you get the alert email every night) until a `payInterest` run succeeds.
 - **Statements: a re-run sends only what was not sent.** Before each email the job records that it is sending that account's statement for that month. An account already recorded is skipped. After a send the record gets a `sent_at` time. If the email service refused the message (or no key is set), the record is removed and the next run sends it. After a timeout, a network error or any unknown error the message may still have been delivered, so the record stays and the account is listed under `failed` (the job fails and alerts you). If the function is killed between recording and sending, that one email is lost and never sent twice. In both cases the next run skips the account and lists it under `unconfirmedUids` in the job log result (a record without `sent_at`): check whether that person got it, and if not, resend it as below.
