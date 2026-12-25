@@ -108,6 +108,8 @@ exports.rateCheck = scheduled('rateCheck', '0 9 25 * *', 120, runRateCheck);
 exports.payInterest = scheduled('payInterest', '0 1 1 * *', 540, runInterest);
 exports.sendMonthlyStatements = scheduled('sendMonthlyStatements', '0 2 1 * *', 540, (ctx, bankId) => {
   const { year, month } = previousMonth(ctx.now());
-  return runStatements(ctx, bankId, { year, month, skipEmpty: true });
+  return runStatements(ctx, bankId, {
+    year, month, skipEmpty: true, once: true,
+  });
 }, [SENDGRID_API_KEY]);
 exports.reconcile = scheduled('reconcile', '0 4 * * *', 540, runReconcile);

@@ -1,7 +1,7 @@
 'use strict';
 
 const { HttpsError } = require('firebase-functions/v2/https');
-const { FieldPath } = require('firebase-admin/firestore');
+const { FieldPath, FieldValue } = require('firebase-admin/firestore');
 const { requireManager, requireKey, requireId } = require('./caller');
 const { runOperation } = require('./operation');
 const { writeAudit } = require('./audit');
@@ -9,7 +9,9 @@ const { isSafe, broken, logFailure } = require('./errors');
 const { formatCents } = require('./money');
 const { TRANSACTION_TYPES } = require('./types');
 const { businessDateOf, monthKey, monthRange } = require('./dates');
-const { accountRef, accountsCol, ledgerCol } = require('./paths');
+const {
+  accountRef, accountsCol, ledgerCol, operationRef,
+} = require('./paths');
 const {
   STATEMENT_TEMPLATE, escapeHtml, applyTemplate,
 } = require('./statementTemplate');
@@ -148,13 +150,36 @@ function renderStatement(statement, { year, month, now }) {
   return applyTemplate(STATEMENT_TEMPLATE, escaped);
 }
 
+const ALREADY_EXISTS = 6; // gRPC code of a create on a document that exists
+
+// The scheduled run's record that an account's statement for a month is being sent.
+// It lives in `operations` under a key with an underscore, which no caller can send
+// (requireKey) and no client can read (no rule). Claimed before the email, released
+// if the send fails: a crash in between loses an email, never doubles one.
+const claimRef = (db, bankId, uid, year, month) => operationRef(db, bankId, `statement_${uid}_${year}${pad2(month)}`);
+
+// True if this run now holds the claim, false if the statement was already claimed.
+async function claimStatement(db, bankId, uid, { year, month }) {
+  try {
+    await claimRef(db, bankId, uid, year, month).create({
+      action: 'statementEmail', uid, year, month, created_at: FieldValue.serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    if (err && err.code === ALREADY_EXISTS) return false;
+    throw err;
+  }
+}
+
 const hasEmail = (data) => typeof data.email === 'string' && data.email.trim() !== '';
 
 // Sends one bank's statements for a month. One account failing for any reason
 // never stops the rest; it is listed in `failed`. `sent` and `skipped` are counts;
 // `sentUids` and `skippedUids` name the accounts, sorted by uid. Nothing here logs an address.
+// With `once` (the scheduled run) an account already sent for the month is skipped, so a
+// re-run sends only what was not sent; without it (a manager's request) everything is sent.
 async function runStatements(ctx, bankId, {
-  year, month, uid, skipEmpty,
+  year, month, uid, skipEmpty, once = false,
 }) {
   const { db } = ctx;
   let docs;
@@ -186,7 +211,21 @@ async function runStatements(ctx, bankId, {
       }
       const html = renderStatement(statement, { year, month, now: ctx.now() });
       // eslint-disable-next-line no-await-in-loop
-      await ctx.sendEmail(statement.account.email.trim(), subject, html);
+      if (once && !(await claimStatement(db, bankId, doc.id, { year, month }))) {
+        out.skipped += 1;
+        out.skippedUids.push(doc.id);
+        continue; // eslint-disable-line no-continue
+      }
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await ctx.sendEmail(statement.account.email.trim(), subject, html);
+      } catch (err) {
+        if (once) {
+          // eslint-disable-next-line no-await-in-loop
+          await claimRef(db, bankId, doc.id, year, month).delete().catch((e) => logFailure(`Statements: bank ${bankId} account ${doc.id} release`, e));
+        }
+        throw err;
+      }
       out.sent += 1;
       out.sentUids.push(doc.id);
     } catch (err) {
