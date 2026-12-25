@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ARCHIVE_DIR="build/archives"
+. scripts/release-checks.sh
 
 usage() {
   cat <<USAGE
@@ -163,7 +164,16 @@ verify_archive() {
   if [ "$TARGET" = "stage" ] && [ "$icon" != "AppIcon-Stage" ]; then
     echo "Archive check FAILED: stage archive icon is '$icon', expected AppIcon-Stage." >&2; exit 1
   fi
+  # The DSN is read from the ARCHIVED app, where the xcconfig value has been expanded. Only pass or fail is ever printed.
+  local state=missing dsn="" problem
+  if dsn="$(/usr/libexec/PlistBuddy -c "Print :SentryDSN" "$ARCHIVE/Products/Applications/McDuckBank.app/Info.plist" 2>/dev/null)"; then
+    state=present
+  fi
+  if ! problem="$(sentry_dsn_problem "$state" "$dsn")"; then
+    sentry_dsn_failure_message "$NAME" "$problem" >&2; exit 1
+  fi
   echo "Icon name:      $icon"
+  echo "Sentry DSN:     present, well formed"
 }
 
 case "${1:-}" in

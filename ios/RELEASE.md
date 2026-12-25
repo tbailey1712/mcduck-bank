@@ -7,17 +7,26 @@ Pushing a version tag builds the app on GitHub and uploads it to TestFlight (`.g
 
 ## Cut a release
 
-1. In a pull request, raise `MARKETING_VERSION` in `ios/project.yml` (for example `0.4.0` to `0.5.0`). Merge it.
+1. In a pull request, raise `MARKETING_VERSION` in `ios/project.yml` (for example `0.5.0` to `1.0.0`). Merge it.
 2. On `main`, tag exactly `v` plus that version and push the tag:
    ```
    git checkout main && git pull
-   git tag v0.5.0
-   git push origin v0.5.0
+   git tag v1.0.0
+   git push origin v1.0.0
    ```
    The workflow refuses a tag that differs from `MARKETING_VERSION` or whose commit is not on `main`.
 3. Wait for job `stage` to finish. Install the Stage build from TestFlight and test it by hand.
 4. When you are happy, open the workflow run on GitHub and approve the `production` job. It can wait days.
 5. The build number is the UTC time of the archive, so every upload has a higher number than the last.
+
+## Release checks and crash symbols
+
+- Every archive (Stage and Production) is checked after it is built: the Sentry DSN in the ARCHIVED app must be present and of the form `https://<key>@<host>/<digits>`. The archive fails with a message that says which check failed (missing, empty, or not of the expected form). The value is never printed. The usual cause is `//` in `Config/Secrets.xcconfig`, where it starts a comment; write `https:/$()/key@host/1`.
+- The check functions are tested on made-up values by `scripts/test-release-checks.sh`.
+- **dSYMs are not uploaded by any script.** Until you upload them, crash frames in Sentry are not symbolicated (they show addresses, not function names). After an archive, upload by hand, with `sentry-cli` logged in for the right project:
+  ```
+  sentry-cli debug-files upload --include-sources ios/build/archives/McDuckBank-<Stage|Production>.xcarchive/dSYMs
+  ```
 
 ## Who can release
 The Stage and Production jobs use the same certificate and App Store Connect API key. The Production approval is a process gate, not a security boundary. The real boundary is who can push a `v*` tag (repository admins, by the tag ruleset) and who can approve (your GitHub login, and any tool acting with it). Guard those.
@@ -118,11 +127,11 @@ If the fix needs a code change, a re-run cannot help: it builds the old tagged c
 2. Cancel the superseded run (or reject its pending Production approval) so that approval cannot be used.
 3. Delete the tag locally and on the remote, then tag the new `main` commit and push:
    ```
-   git tag -d v0.5.0
-   git push origin :refs/tags/v0.5.0
+   git tag -d v1.0.0
+   git push origin :refs/tags/v1.0.0
    git checkout main && git pull
-   git tag v0.5.0
-   git push origin v0.5.0
+   git tag v1.0.0
+   git push origin v1.0.0
    ```
    Re-using the version is safe on TestFlight because the build number is a timestamp. Once a version has been released to the App Store, bump the version instead.
 
