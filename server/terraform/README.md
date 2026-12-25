@@ -121,14 +121,14 @@ Import blocks adopt 11 objects: 8 already-enabled APIs, the `(default)` database
 
 | Project | Expected summary |
 | --- | --- |
-| staging | `11 to import, 31 to add, up to 9 to change, 0 to destroy` |
-| production | `11 to import, 34 to add, up to 9 to change, 0 to destroy` |
+| staging | `11 to import, 32 to add, up to 9 to change, 0 to destroy` |
+| production | `11 to import, 35 to add, up to 9 to change, 0 to destroy` |
 
-The 31 additions: 7 added APIs, the identity pool, the provider, `gh-deployer`, its workloadIdentityUser binding, 8 predefined role grants, the custom role `ghDeployerRead` and its grant, the act-as grant on the default compute account, and the backup schedule (23); plus the `functions-runtime` account, its 2 predefined role grants, the custom role `functionsRuntime` and its grant, the 2 secret accessor grants and the deployer's act-as grant on it (8). Production adds the notification channel and 2 alert policies (34).
+The 32 additions: 7 added APIs, the identity pool, the provider, `gh-deployer`, its workloadIdentityUser binding, 8 predefined role grants, the custom role `ghDeployerRead` and its grant, the act-as grants on the default compute account and on the App Engine default account, and the backup schedule (24); plus the `functions-runtime` account, its 2 predefined role grants, the custom role `functionsRuntime` and its grant, the 2 secret accessor grants and the deployer's act-as grant on it (8). Production adds the notification channel and 2 alert policies (35).
 
 Importing an already-enabled API most likely records `disable_on_destroy = true` in state, so each adopted API may show an in-place update. The exact rule:
 
-- Imports and adds are exactly as counted above (11 import; 31 add on staging, 34 on production). 0 to destroy. No "must be replaced" anywhere.
+- Imports and adds are exactly as counted above (11 import; 32 add on staging, 35 on production). 0 to destroy. No "must be replaced" anywhere.
 - At most 8 changes on `google_project_service.adopted[...]`, each touching ONLY `disable_on_destroy`.
 - At most 1 change on `google_firestore_database.default`, touching ONLY `deletion_policy`.
 - Anything else: STOP and report.
@@ -199,6 +199,7 @@ All are additive `google_project_iam_member` grants. No owner, editor, `resource
 | custom `ghDeployerRead` | Only `firebase.projects.get` and `datastore.databases.get`. If a staging deploy reports a missing permission, add that single permission here; never add a predefined viewer role. |
 | `roles/iam.serviceAccountUser` (on `functions-runtime`) | Deploy functions that run as it. |
 | `roles/iam.serviceAccountUser` (on the default compute account) | Kept: builds may need it (the CLI sets no build account), and the pipeline's align step needs it to put a job token back on the default account after a rollback. |
+| `roles/iam.serviceAccountUser` (on the App Engine default account) | The deploy CLI (firebase-tools 15.40.0) checks act-as on this account whenever it deploys functions, and stops without it. The account holds Editor, as does the default compute account the deployer can already act as, so this adds no new reach. Remove when the CLI drops the check. |
 
 ## Alerts
 
