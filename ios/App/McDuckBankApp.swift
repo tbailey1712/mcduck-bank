@@ -25,7 +25,8 @@ struct McDuckBankApp: App {
         let calls = FirebaseBankCalls(reporter: AppReporting.shared)
         self.auth = auth
         self.calls = calls
-        _session = State(initialValue: Session(auth: auth, calls: calls, reporter: AppReporting.shared))
+        _session = State(initialValue: Session(auth: auth, calls: calls, reporter: AppReporting.shared,
+                                                    identityStore: UserDefaultsIdentityStore()))
     }
 
     var body: some Scene {

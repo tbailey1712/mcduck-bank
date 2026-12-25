@@ -253,6 +253,24 @@ test('reopen_reversedFieldSetButRowsUnreversed_refuses', async () => {
   await refusesMissing(() => cancelDecided(requestId));
 });
 
+test('reopenAndCancel_onlyTheHouseRowReversed_refuseAndWriteNothing', async () => {
+  const { requestId, transferId } = await approved(2500);
+  const rows = await rowsOf(transferId);
+  const houseRow = rows.find((r) => r.user_id === 'manager-1');
+  const ownRow = rows.find((r) => r.user_id === 'member-1');
+  await ledgerCol(db, BANK).doc(houseRow.id).update({ reversed_by: 'some-other-reversal_0' });
+  assert.equal(ownRow.reversed_by === null || ownRow.reversed_by === undefined, true);
+  const failed = (e) => e.code === 'failed-precondition' && e.message === 'This entry has already been reversed.';
+  await unchanged(async () => {
+    await assert.rejects(() => reopen(requestId), failed);
+    await assert.rejects(() => cancelDecided(requestId), failed);
+  });
+  const r = await request(requestId);
+  assert.equal(r.status, 'approved');
+  assert.equal(r.reversed_by_transfer_id, undefined);
+  assert.equal(r.transfer_id, transferId);
+});
+
 // cancel
 
 test('cancel_approved_reversesAndMarksCancelled', async () => {

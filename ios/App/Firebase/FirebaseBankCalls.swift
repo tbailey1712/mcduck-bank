@@ -1,6 +1,7 @@
 import Foundation
 import FirebaseCore
 import FirebaseFunctions
+import FirebaseAuth
 import BankCore
 
 /// The fourteen callables of the server contract (section 2), sent exactly as specified: camelCase fields,
@@ -48,9 +49,16 @@ final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
         }
     }
 
+    /// Auth could not reach its servers (for example to refresh an expired ID token). The Functions SDK fetches the token before
+    /// it sends the call and throws that error as it is, so a callable can fail this way. Shared with `FirebaseAuthClient.map`.
+    static func isAuthNetworkError(_ ns: NSError) -> Bool {
+        ns.domain == AuthErrorDomain && ns.code == AuthErrorCode.networkError.rawValue
+    }
+
     static func map(_ error: Error) -> BankError {
         if let e = error as? BankError { return e }
         let ns = error as NSError
+        if isAuthNetworkError(ns) { return .offline }
         if ns.domain == FunctionsErrorDomain, let code = FunctionsErrorCode(rawValue: ns.code) {
             if code == .unavailable || code == .deadlineExceeded, let under = ns.userInfo[NSUnderlyingErrorKey] as? NSError,
                under.domain == NSURLErrorDomain, offlineURLErrors.contains(under.code) {

@@ -429,6 +429,27 @@ final class RequestActionSheetModelTests: XCTestCase {
         XCTAssertFalse(r.isDone)
     }
 
+    func test_undoAndCancel_requestGoneFromTheCompletedList_saysWhy() async {
+        let d = done()
+        let (m, reads, calls) = await make(completed: [d])
+        let undo = sheet(.undo, d, m, reads)
+        let cancel = sheet(.cancel, d, m, reads)
+        let reject = sheet(.reject, waiting(), m, reads)
+        XCTAssertNil(undo.unavailableMessage)
+        XCTAssertNil(cancel.unavailableMessage)
+        // An automatic refresh collapsed the pages: the request is no longer in the loaded list.
+        reads.decidedPageResult = .success(RequestPage(requests: [], next: nil))
+        await m.refreshCompleted()
+        let said = "This request is no longer in the list above. Close this and find it again."
+        undo.reason = "Counted wrong"
+        XCTAssertFalse(undo.canConfirm)
+        XCTAssertEqual(undo.unavailableMessage, said)
+        XCTAssertEqual(cancel.unavailableMessage, said)
+        XCTAssertEqual(reject.unavailableMessage, "This request is no longer waiting.", "waiting-list wording is unchanged")
+        await undo.confirm()
+        XCTAssertTrue(calls.calls.isEmpty)
+    }
+
     func test_itemsNotLoaded_confirmIsDisabled() async {
         let reads = FakeBankReading()
         let calls = FakeBankCalling()

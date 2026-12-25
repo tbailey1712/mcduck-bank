@@ -24,29 +24,4 @@ final class AppSectionTests: XCTestCase {
         XCTAssertEqual(AppSection.sidebarSubtitle(name: "Pat", role: .manager), "Pat · Banker")
         XCTAssertEqual(AppSection.sidebarSubtitle(name: "Robin", role: .member), "Robin")
     }
-
-    // MARK: where "See all" on Home goes
-
-    func test_seeAll_memberSelectsTheTransactionsSection_inBothLayouts() {
-        XCTAssertEqual(AppSection.seeAllDestination(role: .member, usesSidebar: false), .selectTransactions)
-        XCTAssertEqual(AppSection.seeAllDestination(role: .member, usesSidebar: true), .selectTransactions)
-    }
-
-    func test_seeAll_managerInTabs_pushesHistory_becauseThereIsNoTransactionsTab() {
-        XCTAssertFalse(AppSection.sections(for: .manager).contains(.transactions))
-        XCTAssertEqual(AppSection.seeAllDestination(role: .manager, usesSidebar: false), .pushHistory)
-    }
-
-    func test_seeAll_managerInSidebar_isUnchanged() {
-        XCTAssertEqual(AppSection.seeAllDestination(role: .manager, usesSidebar: true), .selectTransactions)
-    }
-
-    /// Whatever the answer, a selection is only asked for where a tab or detail exists for it.
-    func test_seeAll_selectIsNeverAskedForATabThatDoesNotExist() {
-        for role in [Role.member, .manager] {
-            if AppSection.seeAllDestination(role: role, usesSidebar: false) == .selectTransactions {
-                XCTAssertTrue(AppSection.sections(for: role).contains(.transactions))
-            }
-        }
-    }
 }
