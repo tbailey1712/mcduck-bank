@@ -15,6 +15,7 @@ on:
       - ".github/workflows/deploy.yml"
       - ".github/actions/deploy-server/**"
       - ".github/scripts/**"
+      - ".github/tools/**"
 
 permissions: {}
 
@@ -58,7 +59,6 @@ jobs:
           from-email: ${{ secrets.FROM_EMAIL }}
           default-bank-id: ${{ secrets.DEFAULT_BANK_ID }}
           github-token: ${{ github.token }}
-          firebase-tools-version: "15.40.0" # same as ci.yml
 
   production:
     needs: staging
@@ -89,4 +89,3 @@ jobs:
           from-email: ${{ secrets.FROM_EMAIL }}
           default-bank-id: ${{ secrets.DEFAULT_BANK_ID }}
           github-token: ${{ github.token }}
-          firebase-tools-version: "15.40.0" # same as ci.yml

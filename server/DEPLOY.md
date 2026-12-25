@@ -139,7 +139,12 @@ git switch --detach <commit-on-main>
 git status --short            # must print nothing
 git merge-base --is-ancestor HEAD origin/main && echo "on main: OK"
 npm ci --prefix server/functions
+npm ci --prefix .github/tools/firebase
+export PATH="$PWD/.github/tools/firebase/node_modules/.bin:$PATH"
+firebase --version            # must print 15.40.0, the version locked in .github/tools/firebase
 ```
+
+The pipeline installs the Firebase tool the same way (`npm ci`, so its whole dependency tree is locked). To change the version, edit `.github/tools/firebase/package.json`, run `npm install --package-lock-only --ignore-scripts --registry=https://registry.npmjs.org/` there, and commit both files: that is the one place the version lives.
 
 You need `server/functions/.env.<project-id>` with `FROM_EMAIL` and `DEFAULT_BANK_ID` (git-ignored; never commit it), `firebase login` and `gcloud auth login`. Then, in `server/`, in this order: indexes, then functions, then rules.
 

@@ -1,0 +1,9 @@
+{
+  "name": "deploy-tools",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The Firebase deploy tool the pipeline installs with npm ci, so its whole dependency tree is locked. Change the version here and in the lockfile only.",
+  "dependencies": {
+    "firebase-tools": "15.40.0"
+  }
+}
