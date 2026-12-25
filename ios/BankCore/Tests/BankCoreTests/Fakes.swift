@@ -373,6 +373,13 @@ final class FakeBankCalling: BankCalling, @unchecked Sendable {
     func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) {
         try await result(.createAccount(signIn: signIn), .createAccount, default: (bankId: "bank-1", created: false))
     }
+    /// How many times the launch check-in (the one with the short limit) was asked for. It is also recorded as `.createAccount(signIn: false)`.
+    var launchCheckIns: Int { lock.withLock { _launchCheckIns } }
+    private var _launchCheckIns = 0
+    func launchCheckIn() async throws -> (bankId: String, created: Bool) {
+        lock.withLock { _launchCheckIns += 1 }
+        return try await createAccount(signIn: false)
+    }
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
         try await result(.createWithdrawalRequest(key: key, amount: amount, description: description), .createWithdrawalRequest, default: key.value)
     }

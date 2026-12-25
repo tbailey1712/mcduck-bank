@@ -72,7 +72,7 @@ final class SessionOfflineTests: XCTestCase {
 
     func test_otherError_withStoredIdentity_failsAsToday() async {
         let (s, _, calls, _) = make(stored: robin)
-        let err = BankError.retryable(code: "unavailable", message: "Try again.")
+        let err = BankError.retryable(code: "internal", message: "Try again.")
         calls.enqueueError(.createAccount, err)
         await s.start()
         XCTAssertEqual(s.state, .failed(err))

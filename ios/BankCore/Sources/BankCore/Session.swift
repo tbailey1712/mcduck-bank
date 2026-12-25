@@ -74,11 +74,19 @@ public final class Session {
     @ObservationIgnored private var lastCheckIn: (uid: String, at: Date)?
     /// At most one foreground check-in per user per hour.
     static let checkInInterval: TimeInterval = 3_600
+    /// The limit, in seconds, of the check-in at launch only. A fresh sign-in, money calls and the hourly check keep the usual limit.
+    public static let launchCheckInTimeout: TimeInterval = 10
+    /// Waits between the tries that follow a launch opened on the saved identity; the last wait repeats until verified or signed out.
+    static let verifyBackoff: [Duration] = [.seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(32), .seconds(60)]
+    @ObservationIgnored private let pause: @Sendable (Duration) async -> Void
+    @ObservationIgnored private var verifyTask: Task<Void, Never>?
 
     /// `savedData` clears the saved copy of the bank's data; `clearNotices` removes delivered notifications and resets the badge.
     public init(auth: AuthClient, calls: BankCalling, cleanupLimit: Duration = .seconds(5), reporter: ErrorReporting = NoOpReporter(),
                 now: @escaping @Sendable () -> Date = { Date() }, identityStore: IdentityStore = NoIdentityStore(),
-                savedData: SavedDataKeeper? = nil, clearNotices: @escaping @MainActor () -> Void = {}) {
+                savedData: SavedDataKeeper? = nil, clearNotices: @escaping @MainActor () -> Void = {},
+                pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+        self.pause = pause
         self.identityStore = identityStore
         self.savedData = savedData
         self.clearNotices = clearNotices
@@ -237,7 +245,7 @@ public final class Session {
             }
         }
         do {
-            _ = try await calls.createAccount(signIn: freshSignIn)
+            if freshSignIn { _ = try await calls.createAccount(signIn: true) } else { _ = try await calls.launchCheckIn() }
         } catch let err as BankError where err == .registrationClosed {
             guard e == epoch else { return }
             await finishSignOut(clean: performAuthSignOut(), then: .registrationClosed)
@@ -278,14 +286,46 @@ public final class Session {
         if Self.isServerAnswer(error) { forgetPerson() }
     }
 
-    /// Launch with no connection: if the identity saved on this device is this Firebase user's, open on it, marked unverified.
+    /// Launch with no connection, or a bank too slow to answer: if the identity saved on this device is this Firebase user's,
+    /// open on it, marked unverified. A server answer about the person never gets here (see `isServerAnswer`).
     private func openFromSavedIdentity(uid: String, after error: Error) -> Bool {
-        guard (error as? BankError) == .offline, auth.currentUid == uid,
+        guard Self.isOfflineOrSlow(error), auth.currentUid == uid,
               let saved = identityStore.load(), saved.uid == uid else { return false }
         state = .signedIn(saved)
         isUnverified = true
+        startVerifyRetries()
         return true
     }
+
+    /// No connection, or the bank did not answer in time (the Functions SDK reports a timeout as `deadline-exceeded`).
+    private static func isOfflineOrSlow(_ error: Error) -> Bool {
+        switch error as? BankError {
+        case .offline?: return true
+        case .retryable(let code, _)?: return code == "deadline-exceeded" || code == "unavailable"
+        default: return false
+        }
+    }
+
+    /// A cold server can take longer than the launch limit: try the full check-in again by itself, with a modest backoff, until
+    /// it verifies or the person is gone. The foreground and the network return also verify; `verifying` keeps these from overlapping.
+    private func startVerifyRetries() {
+        verifyTask?.cancel()
+        let e = epoch
+        verifyTask = Task { [weak self, pause] in
+            var step = 0
+            while !Task.isCancelled {
+                await pause(Self.verifyBackoff[min(step, Self.verifyBackoff.count - 1)])
+                step += 1
+                guard !Task.isCancelled, let self, self.epoch == e, self.isUnverified,
+                      case .signedIn(let current) = self.state else { return }
+                await self.verifyLaunchIdentity(current)
+                guard self.epoch == e, self.isUnverified else { return }
+            }
+        }
+    }
+
+    /// Lets a test wait until the automatic tries have ended.
+    func waitForVerifyRetries() async { await verifyTask?.value }
 
     /// The full check-in that `start()` could not make: the same steps as `establish`, but a failure to reach the bank leaves
     /// things as they are. The hourly throttle is bypassed.

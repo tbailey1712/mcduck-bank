@@ -170,6 +170,15 @@ public final class HomeModel {
         start()
     }
 
+    /// The connection or the session came back: read the totals again if their last load failed, and only then. A second call
+    /// while that load runs does nothing (the state is `.loading` again). Without a first snapshot there is no baseline to read
+    /// against; that snapshot starts the load by itself.
+    public func reloadFailedTotals() {
+        guard started, case .failed = history, newestRowId != nil else { return }
+        setHistory(.loading)
+        loadHistory(generation)
+    }
+
     public func cancel(_ request: WithdrawalRequest) async {
         guard canCancel, !cancelling.contains(request.id) else { return }
         let id = request.id

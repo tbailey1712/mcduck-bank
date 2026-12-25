@@ -140,6 +140,14 @@ public final class BankSummaryModel {
         start()
     }
 
+    /// The connection or the session came back: total the ledger again if the last load failed, and only then. A second call while
+    /// that load runs does nothing (the totals are `.loading` again).
+    public func reloadFailedTotals() {
+        guard started, case .failed = totals, let house = houseUid, case .loaded = rawRecent else { return }
+        setTotals(.loading)
+        loadHistory(generation, house: house)
+    }
+
     /// The app became active. "This month" moves on at the Chicago month boundary without any new row, so when the month
     /// is no longer the one the latest pass used, the ledger is totalled again. Listeners are not restarted; nothing
     /// happens while stopped, before the house is known, or in the same month.
