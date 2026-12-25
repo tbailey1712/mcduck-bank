@@ -1,19 +1,24 @@
 import Foundation
 import Network
 
-/// Tells the app when the connection comes (back). Runs only while someone is signed in. It decides nothing about the
-/// bank: the caller asks the session to verify, and the session does nothing unless it is unverified.
+/// Tells the app when the connection comes (back), signed in or not. It decides nothing about the bank: signed in, the caller
+/// asks the session to verify, and the session does nothing unless it is unverified; either way an unconfirmed removal of
+/// this device's push token is tried again.
 @MainActor
 final class ConnectivityWatcher {
     private var monitor: NWPathMonitor?
+    private var signedIn = false
 
     /// A path that can carry traffic.
     nonisolated static func isUsable(_ status: NWPath.Status) -> Bool { status == .satisfied }
 
-    /// Starts watching (a second call while running does nothing). `onSatisfied` runs on the main actor whenever the path is
+    /// Starts watching. A second call while running does nothing, unless somebody signed in or out since: then watching starts
+    /// again, so the new situation hears of a connection that is already there. `onSatisfied` runs on the main actor whenever the path is
     /// satisfied: when watching starts, and again each time it changes back to satisfied.
-    func start(onSatisfied: @escaping @MainActor () -> Void) {
-        guard monitor == nil else { return }
+    func start(signedIn: Bool, onSatisfied: @escaping @MainActor () -> Void) {
+        guard monitor == nil || signedIn != self.signedIn else { return }
+        stop()
+        self.signedIn = signedIn
         let m = NWPathMonitor()
         var wasUsable = false
         m.pathUpdateHandler = { path in

@@ -26,7 +26,9 @@ struct McDuckBankApp: App {
         self.auth = auth
         self.calls = calls
         _session = State(initialValue: Session(auth: auth, calls: calls, reporter: AppReporting.shared,
-                                                    identityStore: UserDefaultsIdentityStore()))
+                                                    identityStore: UserDefaultsIdentityStore(),
+                                                    savedData: Self.savedDataKeeper(),
+                                                    clearNotices: { SystemNotificationSystem().clearDelivered() }))
     }
 
     var body: some Scene {
@@ -47,6 +49,22 @@ struct McDuckBankApp: App {
         #endif
     }
 
+    /// Not in a test host: its launch would clear the store under the tests that are using it.
+    private static func savedDataKeeper() -> SavedDataKeeper? {
+        guard !AppReporting.isRunningTests else { return nil }
+        return SavedDataKeeper(data: FirestoreStore.shared, owners: UserDefaultsSavedDataOwnerStore(), reporter: AppReporting.shared)
+    }
+
+    #if DEBUG
+    nonisolated static func emulatorFirestoreSettings(cache: LocalCacheSettings & NSObject) -> FirestoreSettings {
+        let settings = FirestoreSettings()
+        settings.host = "127.0.0.1:8181"
+        settings.isSSLEnabled = false
+        settings.cacheSettings = cache
+        return settings
+    }
+    #endif
+
     static func configureFirebase(for environment: AppEnvironment) {
         switch environment {
         case .emulator:
@@ -59,11 +77,8 @@ struct McDuckBankApp: App {
             FirebaseApp.configure(options: options)
 
             Auth.auth().useEmulator(withHost: "127.0.0.1", port: 9099)
-            let settings = Firestore.firestore().settings
-            settings.host = "127.0.0.1:8181"
-            settings.isSSLEnabled = false
-            settings.cacheSettings = MemoryCacheSettings()
-            Firestore.firestore().settings = settings
+            FirestoreStore.shared.setSettings { emulatorFirestoreSettings(cache: MemoryCacheSettings()) }
+            FirestoreStore.shared.open()
             Functions.functions(region: "us-central1").useEmulator(withHost: "127.0.0.1", port: 5001)
             #else
             fatalError("The emulator environment exists only in Debug builds.")

@@ -28,6 +28,10 @@ Debug builds run against the emulator (`-environment emulator`, the default; por
 - Seed: `manager-1` Pat (house account), `member-1` Robin (100000 cents, pending request `seed-request-member-1-0001` of 2000 "Birthday gift"), `member-2` Sam (5000); rate 2.00, premium -2.14, benchmark 4.14, registration closed, one pending rate change to 2.25.
 - To sign in as a seeded user in the emulator build: `try await FirebaseAuthClient().signInAsTestUser("member-1")` (any other uid is a brand-new Google user without an account).
 
+## Sign-out and saved data
+- A completed sign-out terminates Firestore, deletes its saved data and opens a new instance in the same launch. `SavedDataKeeper` (BankCore) decides when; `App/Firebase/FirestoreStore.swift` does it. Never call `Firestore.firestore()` anywhere else: ask `FirestoreStore.shared.lease()` and start requests through the lease, because using a terminated instance crashes the app.
+- A clear that failed or never ran is done at the next launch with nobody signed in, or before a different person's first read.
+
 ## Error reporting (Sentry, Task 19)
 - Errors and crashes only; nothing personal leaves the device. `BankCore` decides what is reported (`ReportPolicy`) and scrubs text; only `App/Firebase/SentryReporter.swift` touches the SDK.
 - Without a DSN it is a complete no-op, and the SDK never starts in the emulator environment (Debug) or under tests. A fresh clone builds with no `Config/Secrets.xcconfig`.

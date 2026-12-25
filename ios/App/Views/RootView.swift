@@ -9,7 +9,7 @@ struct RootView: View {
     let calls: BankCalling
     let push: PushCoordinator
     @Environment(\.scenePhase) private var scenePhase
-    /// Runs while someone is signed in: when the connection returns and the session opened from saved data, it verifies.
+    /// When the connection returns: a session opened from saved data verifies, and an unconfirmed token removal is retried.
     @State private var connectivity = ConnectivityWatcher()
 
     #if DEBUG
@@ -72,13 +72,9 @@ struct RootView: View {
     /// Registers the device after sign-in. A failed state keeps the device row (its sign-out still removes it);
     /// a finished sign-out, or a launch that ended with nobody signed in, drops a tap that was waiting.
     private func sessionChanged(_ state: Session.State) {
-        if case .signedIn = state {
-            connectivity.start { if session.isUnverified { Task { await session.refreshRole() } } }
-        } else {
-            connectivity.stop()
-        }
         switch state {
         case .signedIn(let identity):
+            watchConnection(signedIn: true)
             Task {
                 await push.signedIn(identity)
                 #if DEBUG
@@ -87,10 +83,19 @@ struct RootView: View {
             }
         case .signedOut, .registrationClosed:
             push.signedOut()
+            watchConnection(signedIn: false)
         case .failed:
             push.launchEndedSignedOut()
+            watchConnection(signedIn: false)
         case .working:
             break
+        }
+    }
+
+    private func watchConnection(signedIn: Bool) {
+        connectivity.start(signedIn: signedIn) {
+            if session.isUnverified { Task { await session.refreshRole() } }
+            Task { await push.connectionReturned() }
         }
     }
 
@@ -165,7 +170,11 @@ struct RootView: View {
         #endif
         await session.start()
         // A tap that opened the app waits for the sign-in; if there is none, it is dropped.
-        if case .signedIn = session.state {} else { push.launchEndedSignedOut() }
+        if case .signedIn = session.state {} else {
+            push.launchEndedSignedOut()
+            watchConnection(signedIn: false)   // no state change announces a launch that stays signed out
+            await push.retryRegistration()     // the last sign-out's token, if its removal was never confirmed
+        }
     }
 }
 

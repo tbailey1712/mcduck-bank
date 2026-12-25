@@ -18,8 +18,8 @@ final class FirebaseDeviceStore: DeviceStore, @unchecked Sendable {
 
     init(reporter: ErrorReporting = NoOpReporter()) { faults = FaultReporter(screen: "devices", reporter: reporter) }
 
-    private func document(_ bankId: String, _ uid: String, _ deviceId: String) -> DocumentReference {
-        Firestore.firestore().collection("banks").document(bankId).collection("accounts").document(uid)
+    private func document(_ db: Firestore, _ bankId: String, _ uid: String, _ deviceId: String) -> DocumentReference {
+        db.collection("banks").document(bankId).collection("accounts").document(uid)
             .collection("devices").document(deviceId)
     }
 
@@ -31,11 +31,13 @@ final class FirebaseDeviceStore: DeviceStore, @unchecked Sendable {
             case .timestamp(let d): data[key] = Timestamp(date: d)
             }
         }
-        do { try await document(bankId, uid, deviceId).setData(data) } catch { throw failed(error, action: "set") }
+        let store = FirestoreStore.shared.lease()
+        do { try await store.write { document(store.firestore, bankId, uid, deviceId).setData(data, completion: $0) } } catch { throw failed(error, action: "set") }
     }
 
     func delete(bankId: String, uid: String, deviceId: String) async throws {
-        do { try await document(bankId, uid, deviceId).delete() } catch { throw failed(error, action: "delete") }
+        let store = FirestoreStore.shared.lease()
+        do { try await store.write { document(store.firestore, bankId, uid, deviceId).delete(completion: $0) } } catch { throw failed(error, action: "delete") }
     }
 
     /// Judges the raw Firestore error once, here (permission and connectivity outcomes stay unreported), then returns what the

@@ -13,8 +13,12 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
 
     private let faults: FaultReporter
 
-    init(bankId: String, reporter: ErrorReporting = NoOpReporter()) {
+    /// These reads belong to the Firestore instance that was open when they were made (at sign-in).
+    private let store: FirestoreStore.Lease
+
+    init(bankId: String, reporter: ErrorReporting = NoOpReporter(), store: FirestoreStore.Lease = FirestoreStore.shared.lease()) {
         self.bankId = bankId
+        self.store = store
         faults = FaultReporter(screen: "reads", reporter: reporter)
     }
 
@@ -28,7 +32,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
 
     private func reportDecode(_ e: DecodeError, action: String) { faults.decode(e, action: action) }
 
-    private var db: Firestore { Firestore.firestore() }
+    private var db: Firestore { store.firestore }
     private var bank: DocumentReference { db.collection("banks").document(bankId) }
     private func col(_ name: String) -> CollectionReference { bank.collection(name) }
 
@@ -121,6 +125,13 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         return gate
     }
 
+    /// Adds the listener, or says "offline" when these reads outlived their Firestore instance (their person has signed out).
+    private func listen<V: Equatable>(_ handle: Registration, _ gate: ListenGate<V>, _ add: () -> ListenerRegistration) {
+        if let registration = store.start(add) { handle.set(registration) } else {
+            DispatchQueue.main.async { gate.receive(.failure(.offline)) }
+        }
+    }
+
     /// `missing` is what a document that the server says is absent means; every call site below passes a message, so each
     /// of them treats an absent document as an error (none is optional; see the table in the F2 report).
     private func watchDoc<T: Equatable>(_ ref: DocumentReference, missing: String, onChange: @escaping (Loadable<T>) -> Void,
@@ -128,7 +139,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         let handle = Registration()
         let log = self.log
         let gate = gated(whenAbsent: .failed(.refused(missing)), handle: handle, onChange: onChange)
-        handle.set(ref.addSnapshotListener(includeMetadataChanges: true) { [weak self] snap, error in
+        listen(handle, gate) { ref.addSnapshotListener(includeMetadataChanges: true) { [weak self] snap, error in
             if let error { gate.receive(.failure(self?.failed(error, action: "document") ?? Self.map(error))); return }
             guard let snap else { return }
             let fromCache = snap.metadata.isFromCache
@@ -139,7 +150,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
                 self?.reportDecode(e, action: "document")
                 gate.receive(.failure(.refused("This could not be read.")))
             } catch { gate.receive(.failure(.refused("This could not be read."))) }
-        })
+        } }
         return handle
     }
 
@@ -148,7 +159,7 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
         let handle = Registration()
         let gate = gated(whenAbsent: .loaded([]), handle: handle, onChange: onChange)
         let seen = SeenSkips()
-        handle.set(query.addSnapshotListener(includeMetadataChanges: true) { [weak self] snap, error in
+        listen(handle, gate) { query.addSnapshotListener(includeMetadataChanges: true) { [weak self] snap, error in
             guard let self else { return }
             if let error { gate.receive(.failure(self.failed(error, action: "listener"))); return }
             guard let snap else { return }
@@ -156,13 +167,13 @@ final class FirebaseBankReads: BankReading, @unchecked Sendable {
             // Judged on the documents the server sent, not on how many decoded: a list of only unreadable rows is not empty.
             if snap.documents.isEmpty { gate.receive(.absent(fromCache: fromCache)); return }
             gate.receive(.present(self.decodeDocs(snap.documents, seen: seen, decode), fromCache: fromCache))
-        })
+        } }
         return handle
     }
 
     private func fetch<T>(_ query: Query, decode: (String, [String: Any]) throws -> T) async throws -> (items: [T], last: QueryDocumentSnapshot?, rawCount: Int, skipped: Int, skippedFailures: [DecodeFailure]) {
         let snap: QuerySnapshot
-        do { snap = try await query.getDocuments(source: .server) } catch { throw failed(error, action: "page") }
+        do { snap = try await store.once { query.getDocuments(source: .server, completion: $0) } } catch { throw failed(error, action: "page") }
         let result = Decode.list(snap.documents.map { (id: $0.documentID, data: Self.plain($0.data())) }, decode)
         for s in result.skipped {
             log.error("skipped a document that did not decode: \(s.path, privacy: .private) field \(s.field, privacy: .public)")
