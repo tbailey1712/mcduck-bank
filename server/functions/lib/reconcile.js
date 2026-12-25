@@ -1,10 +1,15 @@
 'use strict';
 
 const { isSafe, logFailure } = require('./errors');
-const { accountRef, accountsCol, ledgerCol, requestsCol } = require('./paths');
+const { centralParts, monthRange } = require('./dates');
+const {
+  accountRef, accountsCol, jobLogsCol, ledgerCol, requestsCol,
+} = require('./paths');
 
-// Compares each account with its ledger rows and its pending requests. Reads
-// only: it never corrects anything.
+// Compares each account with its ledger rows and its pending requests, and
+// checks that this month's interest ran. Reads only: it never corrects anything.
+// A mismatch or a missing interest run fails the run (see forEachBank), so the
+// scheduler job errors and the alert email fires, every night until it is fixed.
 
 class Malformed extends Error {}
 
@@ -37,8 +42,31 @@ async function checkAccount(db, bankId, uid) {
   }, { readOnly: true });
 }
 
+// Has this Central month's interest run? Looks for a job_logs entry for payInterest
+// with status ok created since the month began. Returns false only when it is sure
+// the run is missing. Silent (true) in a bank's first partial month, when it has no
+// log yet, on the 1st before the 2:00 a.m. Central that the interest job has had
+// an hour to finish, and when the logs cannot be read: the check never fails
+// another job. Queries by created_at alone (no index) and filters in code.
+async function interestRanThisMonth(ctx, bankId) {
+  try {
+    const now = ctx.now();
+    const { year, month, day, hour } = centralParts(now); // eslint-disable-line object-curly-newline
+    if (day === 1 && hour < 2) return true;
+    const { start } = monthRange(year, month);
+    const logs = jobLogsCol(ctx.db, bankId);
+    const earliest = await logs.orderBy('created_at').limit(1).get();
+    if (earliest.empty || earliest.docs[0].data().created_at.toDate() >= start) return true;
+    const since = await logs.where('created_at', '>=', start).get();
+    return since.docs.some((d) => d.data().job === 'payInterest' && d.data().status === 'ok');
+  } catch (err) {
+    logFailure(`Reconcile: bank ${bankId} interest check`, err);
+    return true;
+  }
+}
+
 // One bank. A malformed account counts as failed and the rest are still checked.
-// A mismatch is a finding: it is returned, and the managers are told how many
+// A mismatch is returned and counts as failed; the managers are told how many
 // accounts are affected (never amounts; those are in the job log). The message
 // is returned for forEachBank to send after every bank is done.
 async function runReconcile(ctx, bankId) {
@@ -77,6 +105,17 @@ async function runReconcile(ctx, bankId) {
         title: 'Balance check incomplete',
         body: `${f} ${f === 1 ? 'account' : 'accounts'} could not be checked.`,
         data: { type: 'reconcile_failed' },
+      },
+    });
+  }
+  if (!(await interestRanThisMonth(ctx, bankId))) {
+    out.missing = ['payInterest'];
+    out.messages.push({
+      to: 'managers',
+      msg: {
+        title: 'Interest has not run this month',
+        body: 'The monthly interest job has no successful run. See the job log.',
+        data: { type: 'interest_failed' },
       },
     });
   }

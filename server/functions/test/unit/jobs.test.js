@@ -1,7 +1,7 @@
 'use strict';
 const { test, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
-const { sendMessages } = require('../../lib/jobs');
+const { sendMessages, hasFailures } = require('../../lib/jobs');
 
 let logged;
 beforeEach(() => {
@@ -43,4 +43,14 @@ test('a job push that never ends is given up at 10 s, not before', async () => {
   assert.equal(done, true);
   assert.equal(logged.length, 1);
   assert.match(logged[0], /did not finish within 10000 ms/);
+});
+
+test('a result counts as failed for a failed account, a mismatch or a missing job, and only then', () => {
+  assert.equal(hasFailures({ failed: [{ uid: 'x' }] }), true);
+  assert.equal(hasFailures({ mismatches: [{ uid: 'x' }] }), true);
+  assert.equal(hasFailures({ missing: ['payInterest'] }), true);
+  assert.equal(hasFailures({ failed: [], mismatches: [], missing: [] }), false);
+  assert.equal(hasFailures({ checked: 3 }), false);
+  assert.equal(hasFailures({ mismatches: 'x', missing: 'y' }), false); // arrays only
+  assert.equal(hasFailures(null), false);
 });

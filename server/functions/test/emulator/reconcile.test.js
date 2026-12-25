@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { adminDb, resetDb, seedBank, fakePush } = require('../helpers');
 const { runReconcile } = require('../../lib/reconcile');
 const { forEachBank } = require('../../lib/jobs');
+const { Timestamp } = require('firebase-admin/firestore');
 const { adminCreateTransaction, reverseTransaction } = require('../../lib/adminEntries');
 const { createWithdrawalRequest } = require('../../lib/requests');
 const {
@@ -51,16 +52,21 @@ test('clean data stays clean through entries, a request and a reversal', async (
   assert.deepEqual(bare(await runReconcile(ctx, BANK)), { checked: 3, mismatches: [], failed: [] });
 });
 
-test('a balance off by one cent is found, logged and pushed to the managers', async () => {
+test('a balance off by one cent is found, logged as failed and pushed to the managers', async () => {
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 10001 });
-  await job(); // a mismatch is a finding: the job does not throw
+  // A mismatch fails the run, so the scheduler job errors and the alert email fires.
+  await assert.rejects(job(), (e) => {
+    assert.match(e.message, /reconcile failed for 1 bank/);
+    assert.doesNotMatch(e.message, /member-1|10001|10000/);
+    return true;
+  });
   const [log] = (await jobLogsCol(db, BANK).get()).docs.map((d) => d.data());
   assert.equal(log.job, 'reconcile');
-  assert.equal(log.status, 'ok');
+  assert.equal(log.status, 'failed');
   assert.deepEqual(log.result.mismatches, [{
     uid: 'member-1', balanceCents: 10001, ledgerCents: 10000, heldCents: 0, pendingCents: 0,
   }]);
-  assert.equal(push.sent.length, 1);
+  assert.equal(push.sent.length, 1); // sent before the job throws
   const [p] = push.sent;
   assert.equal(p.kind, 'toManagers');
   assert.equal(p.msg.title, 'Reconcile mismatch');
@@ -71,7 +77,7 @@ test('a balance off by one cent is found, logged and pushed to the managers', as
 test('the push counts the affected accounts', async () => {
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 1 });
   await accountRef(db, BANK, 'member-2').update({ held_cents: 5 });
-  await job();
+  await assert.rejects(job(), /failed/);
   assert.equal(push.sent.length, 1);
   assert.equal(push.sent[0].msg.body, '2 accounts do not match the ledger.');
 });
@@ -98,8 +104,8 @@ test('a pending request with no hold is found', async () => {
 test('nothing is corrected', async () => {
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 10001, held_cents: 7 });
   const rowsBefore = (await ledgerCol(db, BANK).get()).size;
-  await job();
-  await job();
+  await assert.rejects(job(), /failed/);
+  await assert.rejects(job(), /failed/);
   const a = await acct('member-1');
   assert.deepEqual([a.balance_cents, a.held_cents], [10001, 7]);
   assert.equal((await ledgerCol(db, BANK).get()).size, rowsBefore);
@@ -187,7 +193,7 @@ test('a transfer committed between the account read and the ledger read is not a
 test('a bank with a mismatch does not stop the next bank', async () => {
   await seedBank(db, { bankId: 'bank-2', accounts: { 'house-2': 0, 'kid-2': 300 } });
   await accountRef(db, 'bank-2', 'kid-2').update({ balance_cents: 301 });
-  await job();
+  await assert.rejects(job(), /failed for 1 bank\(s\): bank-2$/); // only the bank with the finding
   const [log2] = (await jobLogsCol(db, 'bank-2').get()).docs.map((d) => d.data());
   assert.equal(log2.result.mismatches.length, 1);
   assert.equal((await jobLogsCol(db, BANK).get()).size, 1);
@@ -198,6 +204,148 @@ test('a push that never resolves does not stop the job or its logs', async () =>
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 10001 });
   ctx.push = { toManagers: () => new Promise(() => {}) };
   ctx.pushTimeoutMs = 100;
-  await job();
+  await assert.rejects(job(), /failed/);
   assert.equal((await jobLogsCol(db, BANK).get()).size, 1);
+});
+
+test('a mismatch in the first bank does not stop the checks of the next', async () => {
+  await seedBank(db, { bankId: 'bank-0', accounts: { 'house-0': 0, 'kid-0': 300 } });
+  await accountRef(db, 'bank-0', 'kid-0').update({ balance_cents: 1 });
+  await accountRef(db, BANK, 'member-1').update({ balance_cents: 1 });
+  await assert.rejects(job(), /failed for 2 bank/);
+  assert.equal((await jobLogsCol(db, 'bank-0').get()).size, 1);
+  assert.equal((await jobLogsCol(db, BANK).get()).size, 1);
+  assert.equal(push.sent.length, 2);
+});
+
+// ---- the interest check ----
+const logAt = (iso, job_, status = 'ok') => jobLogsCol(db, BANK).add({
+  job: job_, status, result: {}, error: null, created_at: Timestamp.fromDate(new Date(iso)),
+});
+const OLD = '2026-11-20T10:00:00Z'; // before any month under test, so the bank is not in its first month
+const at = (iso) => { ctx.now = () => new Date(iso); };
+
+test('without a successful interest run this month, reconcile reports it, tells the managers and fails', async () => {
+  await logAt(OLD, 'reconcile');
+  const res = await runReconcile(ctx, BANK);
+  assert.deepEqual(res.missing, ['payInterest']);
+  assert.deepEqual(res.messages, [{
+    to: 'managers',
+    msg: {
+      title: 'Interest has not run this month',
+      body: 'The monthly interest job has no successful run. See the job log.',
+      data: { type: 'interest_failed' },
+    },
+  }]);
+  await assert.rejects(job(), /reconcile failed for 1 bank/);
+  const logs = (await jobLogsCol(db, BANK).get()).docs.map((d) => d.data()).filter((l) => l.created_at.toDate() > new Date(OLD) && l.job === 'reconcile');
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].status, 'failed');
+  assert.deepEqual(logs[0].result.missing, ['payInterest']);
+  assert.equal(push.sent.length, 1);
+  assert.equal(push.sent[0].msg.title, 'Interest has not run this month');
+});
+
+test('it fails again the next night until the interest has run, and no longer after', async () => {
+  await logAt(OLD, 'reconcile');
+  await assert.rejects(job(), /failed/);
+  at('2027-01-06T09:00:00Z');
+  await assert.rejects(job(), /failed/);
+  await logAt('2027-01-06T10:00:00Z', 'payInterest');
+  at('2027-01-07T09:00:00Z');
+  await job();
+});
+
+test('a successful payInterest log since the start of the Central month is enough', async () => {
+  await logAt(OLD, 'reconcile');
+  await logAt('2027-01-01T07:00:00Z', 'payInterest');
+  const res = await runReconcile(ctx, BANK);
+  assert.equal('missing' in res, false);
+  assert.deepEqual(res.messages, []);
+  await job();
+  assert.equal(push.sent.length, 0);
+});
+
+test('a failed payInterest, last month\'s, or another job\'s success does not count', async () => {
+  await logAt(OLD, 'reconcile');
+  await logAt('2027-01-01T07:00:00Z', 'payInterest', 'failed');
+  await logAt('2026-12-01T07:00:00Z', 'payInterest');
+  await logAt('2027-01-02T07:00:00Z', 'sendMonthlyStatements');
+  assert.deepEqual((await runReconcile(ctx, BANK)).missing, ['payInterest']);
+});
+
+test('in the first partial month of a bank the check is silent', async () => {
+  await logAt('2027-01-03T10:00:00Z', 'reconcile'); // the bank's first log is this month
+  const res = await runReconcile(ctx, BANK);
+  assert.equal('missing' in res, false);
+  await job();
+  assert.equal(push.sent.length, 0);
+});
+
+test('a bank with no job logs yet is silent', async () => {
+  assert.equal('missing' in await runReconcile(ctx, BANK), false);
+});
+
+test('the first month ends at Central midnight: a log just before it makes the next month a full one', async () => {
+  await logAt('2027-01-01T05:59:00Z', 'reconcile'); // 11:59 p.m. Dec 31 Central
+  assert.deepEqual((await runReconcile(ctx, BANK)).missing, ['payInterest']);
+  await resetDb();
+  await seedBank(db);
+  await logAt('2027-01-01T06:00:00Z', 'reconcile'); // midnight Jan 1 Central: this month
+  assert.equal('missing' in await runReconcile(ctx, BANK), false);
+});
+
+test('on the 1st, the check waits until 2:00 Central, in winter and in summer time', async () => {
+  await logAt(OLD, 'reconcile');
+  at('2027-01-01T07:59:00Z'); // 1:59 CST
+  assert.equal('missing' in await runReconcile(ctx, BANK), false);
+  at('2027-01-01T08:00:00Z'); // 2:00 CST
+  assert.deepEqual((await runReconcile(ctx, BANK)).missing, ['payInterest']);
+  at('2027-07-01T06:59:00Z'); // 1:59 CDT
+  assert.equal('missing' in await runReconcile(ctx, BANK), false);
+  at('2027-07-01T07:00:00Z'); // 2:00 CDT
+  assert.deepEqual((await runReconcile(ctx, BANK)).missing, ['payInterest']);
+});
+
+test('the month starts at Central midnight in summer time too', async () => {
+  await logAt(OLD, 'reconcile');
+  at('2027-07-05T09:00:00Z');
+  await logAt('2027-07-01T04:59:00Z', 'payInterest'); // 11:59 p.m. Jun 30 CDT: last month
+  assert.deepEqual((await runReconcile(ctx, BANK)).missing, ['payInterest']);
+  await logAt('2027-07-01T05:00:00Z', 'payInterest'); // midnight Jul 1 CDT
+  assert.equal('missing' in await runReconcile(ctx, BANK), false);
+});
+
+test('a mismatch and a missing interest run both count, with both messages', async () => {
+  await logAt(OLD, 'reconcile');
+  await accountRef(db, BANK, 'member-1').update({ balance_cents: 10001 });
+  await assert.rejects(job(), /failed/);
+  assert.deepEqual(push.sent.map((p) => p.msg.data.type).sort(), ['interest_failed', 'reconcile_mismatch']);
+});
+
+test('it fails and sends even when no manager has a device', async () => {
+  await logAt(OLD, 'reconcile');
+  const { createPusher } = require('../../lib/push'); // eslint-disable-line global-require
+  ctx.push = createPusher({ db, messaging: { sendEach: async () => { throw new Error('must not be called'); } } });
+  await assert.rejects(job(), /failed/);
+  const logged = console.error.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
+  assert.match(logged, /no registered device/i);
+});
+
+test('if the interest check cannot read the logs it fails nothing and says so', async () => {
+  await logAt(OLD, 'reconcile');
+  const breakJobLogs = (obj) => new Proxy(obj, {
+    get: (t, k) => {
+      if (typeof t.path === 'string' && t.path.endsWith('/job_logs') && (k === 'where' || k === 'orderBy')) {
+        return () => { throw new Error('read failed'); };
+      }
+      const v = t[k];
+      if (typeof v !== 'function') return v;
+      return (...a) => { const r = v.apply(t, a); return r && typeof r === 'object' && typeof r.path === 'string' ? breakJobLogs(r) : r; };
+    },
+  });
+  const res = await runReconcile({ ...ctx, db: breakJobLogs(db) }, BANK);
+  assert.equal('missing' in res, false);
+  assert.equal(res.checked, 3);
+  assert.match(console.error.mock.calls.map((c) => c.arguments.join(' ')).join('\n'), /interest check/i);
 });
