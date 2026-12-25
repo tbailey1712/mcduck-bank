@@ -37,7 +37,8 @@ expect "trailing path"                   malformed present "https://abc@host.exa
 expect "space inside"                    malformed present "https://ab c@host.example.com/1"
 expect "trailing space"                  malformed present "https://abc@host.example.com/1 "
 expect "leading space"                   malformed present " https://abc@host.example.com/1"
-expect "trailing newline"                malformed present "$(printf 'https://abc@host.example.com/1\n')x"
+nl=$'\n'
+expect "trailing newline"                malformed present "https://abc@host.example.com/1$nl"
 expect "unexpanded variable"             malformed present '$(SENTRY_DSN_STAGE)'
 expect "unexpanded in key"               malformed present 'https://$(KEY)@host.example.com/1'
 expect "unexpanded in host"              malformed present 'https://abc@$(HOST)/1'

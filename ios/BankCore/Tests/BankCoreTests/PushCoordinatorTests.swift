@@ -555,6 +555,20 @@ final class PushCoordinatorTests: XCTestCase {
         XCTAssertTrue(r.memory.deleteUnconfirmed)
     }
 
+    /// The app signed Robin out itself (registration closed, removed): no cleanup ran, but the token is still deleted before Pat registers.
+    func test_signedOutByTheApp_marksTheDelete_andItIsAttemptedBeforeTheNextRegistration() async {
+        let r = rig(.allowed)
+        r.tokens.fetched = "robins"
+        await r.push.signedIn(robin)
+        r.push.signedOut()   // no `cleanup()` first
+        XCTAssertTrue(r.memory.deleteUnconfirmed, "marked at once")
+        r.tokens.fetched = "pats"
+        await r.push.signedIn(pat)
+        XCTAssertEqual(r.tokens.events, ["fetch", "deleteToken", "fetch"], "Robin's token is deleted before Pat's is fetched")
+        XCTAssertEqual(r.device.events.filter { $0.hasPrefix("register") }, ["register:robins", "register:pats"])
+        XCTAssertFalse(r.memory.deleteUnconfirmed)
+    }
+
     /// The delete that is running was started without a connection and is about to fail: the network's return is not used up by it.
     func test_connectionReturned_duringAFailingDelete_triesOnceMore() async {
         for succeeds in [true, false] {

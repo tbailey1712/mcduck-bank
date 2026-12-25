@@ -315,6 +315,7 @@ public final class Session {
                     timer.cancel()
                     return
                 }
+                if once.isDone { return }   // the deadline passed while the check-in ran: the leg is over, no claims refresh
                 do { once.resume(.success(try await auth.refreshClaims())) } catch {
                     once.resume(.failure(LaunchLegFailure(action: "refreshClaims", error: error)))
                 }
@@ -477,6 +478,8 @@ private final class OnceResult<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var cont: CheckedContinuation<T, Never>?
     init(_ c: CheckedContinuation<T, Never>) { cont = c }
+    /// True once a result has been handed over: nobody is waiting any more.
+    var isDone: Bool { lock.withLock { cont == nil } }
     func resume(_ value: T) {
         let c = lock.withLock { () -> CheckedContinuation<T, Never>? in
             defer { cont = nil }

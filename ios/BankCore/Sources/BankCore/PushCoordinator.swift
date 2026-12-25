@@ -96,6 +96,14 @@ public final class PushCoordinator {
 
     /// After the sign-out: nobody is signed in.
     public func signedOut() {
+        // Still registered: the app ended this session itself (registration closed, the person removed), so no `cleanup()` ran.
+        // The token is marked for deletion and deleted now; the next sign-in waits for it, so it cannot be the one deleted.
+        if registrar != nil {
+            token = nil
+            let mark = markUnconfirmed()
+            let job = deleteToken()
+            Task { @MainActor in if await job.value { confirm(mark) } }
+        }
         epoch += 1
         identity = nil
         registrar = nil

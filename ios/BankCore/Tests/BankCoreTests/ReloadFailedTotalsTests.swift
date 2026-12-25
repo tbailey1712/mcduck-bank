@@ -168,16 +168,34 @@ final class ReloadFailedTotalsTests: XCTestCase {
         XCTAssertEqual(reads.rowsPageCalls.count, 3)
     }
 
-    func test_home_stoppedBeforeTheSecondTry_triesNothing() async {
-        let (m, reads) = home()
+    /// The pause before the second try is held (it ends only by cancellation, like a sleep). The reload fails, then the model stops:
+    /// the scheduled second try must be cancelled, so waiting for it ends and nothing more is read.
+    func test_home_stoppedBeforeTheSecondTry_cancelsIt_andTriesNothing() async {
+        let reads = FakeBankReading()
+        let m = HomeModel(identity: robin, accountUid: "member-1", reads: reads, calls: FakeBankCalling(),
+                          pause: { _ in try? await Task.sleep(for: .seconds(3600)) })
         reads.rowsPageResult = .failure(BankError.offline)
         m.start()
         reads.recentRowsListeners.push(.loaded([row("a", 100)]))
         await m.waitForHistory()
         m.reloadFailedTotals()
+        await m.waitForHistory()   // the reload has failed; the second try now waits on the held pause
+        XCTAssertEqual(reads.rowsPageCalls.count, 2, "first load and the reload")
         m.stop()
-        await m.waitForReloads()
-        XCTAssertLessThanOrEqual(reads.rowsPageCalls.count, 2)
+        let ended = EndedFlag()
+        let waiting = Task { @MainActor in await m.waitForReloads(); ended.set() }
+        for _ in 0..<200 { await Task.yield() }
+        let cancelled = ended.value
+        XCTAssertTrue(cancelled, "stopping cancels the scheduled second try")
+        if cancelled { await waiting.value }
+        XCTAssertEqual(reads.rowsPageCalls.count, 2, "no second try after stop")
+    }
+
+    private final class EndedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        var value: Bool { lock.withLock { done } }
+        func set() { lock.withLock { done = true } }
     }
 
     func test_bank_aFailedReload_triesOnceMoreShortlyAfter() async {

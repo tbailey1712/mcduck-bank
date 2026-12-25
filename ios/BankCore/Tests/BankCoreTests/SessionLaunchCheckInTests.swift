@@ -215,6 +215,16 @@ final class SessionLaunchCheckInTests: XCTestCase {
         XCTAssertEqual(store.load(), robin, "no identity from a late reply is saved")
     }
 
+    func test_aCheckInThatReturnsAfterTheDeadline_doesNotGoOnToRefreshClaims() async {
+        let (s, auth, calls, _) = make(stored: robin, pause: forever, launchPause: { _ in })
+        let held = calls.enqueuePending(.createAccount)
+        await s.start()
+        XCTAssertTrue(s.isUnverified)
+        held.succeed((bankId: "bank-1", created: false))
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertFalse(auth.events.contains("refresh"), "the leg is over: no claims refresh for nobody")
+    }
+
     func test_aClaimsRefreshThatNeverReturns_endsAtTheDeadline() async {
         let (s, auth, _, _) = make(stored: robin, pause: forever, launchPause: { _ in })
         _ = auth.holdRefresh()
