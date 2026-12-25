@@ -225,7 +225,6 @@ async function runStatements(ctx, bankId, {
         continue; // eslint-disable-line no-continue
       }
       const html = renderStatement(statement, { year, month, now: ctx.now() });
-      // eslint-disable-next-line no-await-in-loop
       const to = statement.account.email.trim();
       let claim = 'claimed';
       // eslint-disable-next-line no-await-in-loop

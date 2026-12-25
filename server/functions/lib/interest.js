@@ -24,11 +24,11 @@ async function readRate(db, bankId) {
   return rate;
 }
 
-// Pays one account its month's interest, at most once per (account, month).
 // Thrown inside the operation when the rate is 0%: the transaction rolls back, so no
 // zero is recorded and a corrected rate can be run again in the same month.
 class NothingToPay extends Error {}
 
+// Pays one account its month's interest, at most once per (account, month).
 // An account with nothing to pay records a zero result under its month key (an
 // operation document only: no ledger row, no audit row, no message), so a re-run
 // in the same month does not pay on a later balance. Returns whether it was a
