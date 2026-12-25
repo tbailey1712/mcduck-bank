@@ -18,6 +18,7 @@ function createPusher({ db, messaging }) {
         if (typeof token === 'string' && token !== '') devices.push({ ref: doc.ref, token, updateTime: doc.updateTime });
       });
     }
+    const count = devices.length;
     const data = {};
     for (const [k, v] of Object.entries(msg.data || {})) data[k] = String(v);
     for (let i = 0; i < devices.length; i += CHUNK) {
@@ -42,12 +43,15 @@ function createPusher({ db, messaging }) {
         logFailure('Push: send', err, batch.map((d) => d.token));
       }
     }
+    return count;
   }
 
-  const guarded = (what, find) => async (bankId, ...rest) => {
+  const guarded = (what, find, { needsDevice = false } = {}) => async (bankId, ...rest) => {
     try {
       const msg = rest[rest.length - 1];
-      await sendToUids(bankId, await find(bankId, ...rest.slice(0, -1)), msg);
+      const count = await sendToUids(bankId, await find(bankId, ...rest.slice(0, -1)), msg);
+      // A message for the managers that nobody can receive is worth one line (no uids, no tokens).
+      if (needsDevice && count === 0) console.error(`Push: ${what} found no registered device, so nobody was notified`);
     } catch (err) {
       logFailure(`Push: ${what}`, err);
     }
@@ -59,7 +63,7 @@ function createPusher({ db, messaging }) {
       const snap = await settingsRef(db, bankId).get();
       const uids = snap.exists ? snap.data().manager_uids : [];
       return Array.isArray(uids) ? uids.filter((u) => typeof u === 'string' && u !== '') : [];
-    }),
+    }, { needsDevice: true }),
     toMembers: guarded('toMembers', async (bankId) => (await accountsCol(db, bankId).select().get()).docs.map((d) => d.id)),
   };
 }

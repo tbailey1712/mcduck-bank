@@ -99,6 +99,16 @@ resource "google_service_account_iam_member" "deployer_acts_as_runtime" {
   member             = "serviceAccount:${google_service_account.deployer.email}"
 }
 
+# The deploy CLI (firebase-tools 15.40.0, checkServiceAccountIam, called from the deploy command's before step) requires
+# act-as on the App Engine default account whenever it deploys functions, whatever account they run as, and stops before
+# deploying anything without it. That account holds Editor here, as does the default compute account, which the deployer
+# can already act as, so this adds no new reach. Remove it when the CLI drops the check.
+resource "google_service_account_iam_member" "deployer_acts_as_appspot" {
+  service_account_id = "projects/${var.project_id}/serviceAccounts/${var.project_id}@appspot.gserviceaccount.com"
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.deployer.email}"
+}
+
 # ---- The functions' own runtime account (least privilege) ----
 #
 # The 18 functions run as this account instead of the project's default compute account (which holds Editor). It must

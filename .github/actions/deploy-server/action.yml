@@ -27,9 +27,6 @@ inputs:
   github-token:
     description: The job token (needs deployments read) for the deployment-record lookup.
     required: true
-  firebase-tools-version:
-    description: Exact firebase-tools version; keep equal to ci.yml.
-    required: true
 
 runs:
   using: composite
@@ -40,11 +37,11 @@ runs:
     # Dependencies are installed before any credential exists, so install scripts never run with the deployer identity.
     - name: Install tools and dependencies
       shell: bash
-      env:
-        FIREBASE_TOOLS_VERSION: ${{ inputs.firebase-tools-version }}
       run: |
         set -euo pipefail
-        npm install -g "firebase-tools@${FIREBASE_TOOLS_VERSION}"
+        # The version and its whole dependency tree are locked in .github/tools/firebase (one place for ci.yml too).
+        npm ci --prefix .github/tools/firebase
+        echo "$GITHUB_WORKSPACE/.github/tools/firebase/node_modules/.bin" >> "$GITHUB_PATH"
         npm ci --prefix server/functions
     - name: Find the deployed commits and refuse an older one
       id: last

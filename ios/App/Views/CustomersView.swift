@@ -34,8 +34,11 @@ struct CustomersView: View {
                                     errorTitle: "Couldn't load customers", retry: model.retry,
                                     loading: { SkeletonRows(rows: 2) },
                                     empty: {
-                                        EmptyStateView(symbol: "person.2", title: "No customers yet",
-                                                       message: "Accounts appear here once people sign in.")
+                                        // Accounts that could not be read are not "no customers": the line below says so instead.
+                                        if model.unreadableAccountsText == nil {
+                                            EmptyStateView(symbol: "person.2", title: "No customers yet",
+                                                           message: "Accounts appear here once people sign in.")
+                                        }
                                     }) { rows in
                         VStack(spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
@@ -49,6 +52,13 @@ struct CustomersView: View {
                         }
                         .card()
                         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg))
+                    }
+                    if let unreadable = model.unreadableAccountsText {
+                        Text(unreadable)
+                            .textStyle(Theme.Typography.labelSm)
+                            .foregroundStyle(Theme.onSurfaceVariant)
+                            .padding(.horizontal, Theme.Spacing.gutterXs)
+                            .accessibilityIdentifier("unreadable-accounts")
                     }
                     if let notice = model.markersNotice {
                         Text(notice)

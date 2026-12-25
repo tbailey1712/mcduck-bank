@@ -83,6 +83,18 @@ public final class RequestsModel {
     public static let unknownOwnerName = "Unknown account"
 
     public private(set) var working: Set<String> = []
+    /// "1 request could not be read." for the waiting requests the listener skipped; nil when none (or not loaded).
+    public var unreadableRequestsText: String? {
+        guard case .loaded = requests else { return nil }
+        return DisplayText.couldNotBeRead(requestsSkipped, one: "request", many: "requests")
+    }
+    private var requestsSkipped = 0
+    /// "1 rate proposal could not be read." for the pending rate changes the listener skipped; nil when none (or not loaded).
+    public var unreadableRateChangesText: String? {
+        guard case .loaded = rateChanges else { return nil }
+        return DisplayText.couldNotBeRead(ratesSkipped, one: "rate proposal", many: "rate proposals")
+    }
+    private var ratesSkipped = 0
     public private(set) var errors: [String: BankError] = [:]
     /// Decisions the server accepted whose item the listener has not removed yet: shown as "Approved" / "Rejected", disabled.
     public private(set) var decided: [String: Decision] = [:]
@@ -91,6 +103,17 @@ public final class RequestsModel {
     private var rateChanges: Loadable<[RateChange]> = .loading
     /// Items the listener removed while a decision for them was in flight; they stay so the server's answer can be shown.
     private var retained: [String: Item] = [:]
+    /// Items a server-confirmed delivery lacked while something of ours was kept for them (a key, an error, a decision, a
+    /// busy flag) and no delivery has brought back yet. When one returns it is a new appearance (undone, or proposed
+    /// again): see `startNewAppearance`. It survives `stop`, `start` and `retry`, as the kept things do. An absence in the
+    /// device's saved copy never counts, nor does a confirmed delivery that skipped a document (the item may be the
+    /// unreadable one).
+    @ObservationIgnored private var departed: Set<String> = []
+    /// Which list each item we acted on belongs to (true: a rate change).
+    @ObservationIgnored private var isRate: [String: Bool] = [:]
+    /// Counts the appearances of each item. A call remembers the count it started under; an answer that arrives after the
+    /// count moved on belongs to an earlier appearance and is not written onto this one.
+    @ObservationIgnored private var appearances: [String: Int] = [:]
 
     // The completed list: separate from the waiting list in every way (own state, errors, busy set and keys).
     private var completedRequests: Loadable<[WithdrawalRequest]> = .loading
@@ -157,17 +180,31 @@ public final class RequestsModel {
         accounts = .loading
         rateChanges = .loading
         lastShown = [:]
+        requestsSkipped = 0
+        ratesSkipped = 0
         reloadCompleted(showLoading: true)
         let gen = generation
         listeners = [
-            reads.pendingRequests { [weak self] v in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(v, action: "requests"); self.requests = v; self.listsChanged() }
+            reads.pendingRequestsListed { [weak self] v in
+                MainActor.assumeIsolated {
+                    guard let self, self.live(gen) else { return }
+                    self.failures.failed(v, action: "requests")
+                    self.requests = v.mapLoaded(\.items)
+                    if case .loaded(let l) = v { self.requestsSkipped = l.skipped; self.markDeparted(rate: false, ids: l.items.map(\.id), l) } else { self.requestsSkipped = 0 }
+                    self.listsChanged()
+                }
             },
             reads.accounts { [weak self] v in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(v, action: "accounts"); self.accounts = v; self.listsChanged() }
             },
-            reads.pendingRateChanges { [weak self] v in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(v, action: "rateChanges"); self.rateChanges = v; self.listsChanged() }
+            reads.pendingRateChangesListed { [weak self] v in
+                MainActor.assumeIsolated {
+                    guard let self, self.live(gen) else { return }
+                    self.failures.failed(v, action: "rateChanges")
+                    self.rateChanges = v.mapLoaded(\.items)
+                    if case .loaded(let l) = v { self.ratesSkipped = l.skipped; self.markDeparted(rate: true, ids: l.items.map(\.id), l) } else { self.ratesSkipped = 0 }
+                    self.listsChanged()
+                }
             },
         ]
     }
@@ -194,6 +231,8 @@ public final class RequestsModel {
         requests = .loading
         accounts = .loading
         rateChanges = .loading
+        requestsSkipped = 0
+        ratesSkipped = 0
         start()
     }
 
@@ -250,10 +289,17 @@ public final class RequestsModel {
             if case .withdrawal = item { return !ids.contains(id) && !working.contains(id) && decided[id] == nil }
             return false
         }
+        // Gone for sure is decided when a delivery arrives (`markDeparted`): an absence in the saved copy may only be old, and
+        // such an item keeps its key, so a lost reply is still retried with it and nothing is paid twice.
+        // Back after leaving: a new appearance, with nothing of the old one.
+        for id in departed.intersection(ids) {
+            departed.remove(id)
+            startNewAppearance(id)
+        }
         for id in decided.keys where !ids.contains(id) { decided[id] = nil }
         for id in retained.keys where ids.contains(id) { retained[id] = nil }   // it came back
         // Nothing to keep for an item that is gone (and not being decided, not shown as stale).
-        for id in Set(errors.keys).union(attempts.keys) where !ids.contains(id) && retained[id] == nil && !working.contains(id) {
+        for id in Set(errors.keys).union(attempts.keys) where !ids.contains(id) && departed.contains(id) && retained[id] == nil && !working.contains(id) {
             errors[id] = nil
             attempts[id] = nil
         }
@@ -262,6 +308,29 @@ public final class RequestsModel {
         if leftElsewhere { reloadCompleted(showLoading: false) }
     }
     @ObservationIgnored private var lastShown: [String: Item] = [:]
+
+    /// A server-confirmed delivery without a skipped document proves that every item of its list that is not in it has
+    /// left: those we kept anything for are marked, whether or not an earlier (cached) delivery showed them.
+    private func markDeparted<T: Equatable & Sendable>(rate: Bool, ids: [String], _ list: Listed<T>) {
+        guard list.confirmed, list.skipped == 0 else { return }
+        let present = Set(ids)
+        for (id, kindIsRate) in isRate where kindIsRate == rate && !present.contains(id) {
+            if attempts[id] != nil || errors[id] != nil || decided[id] != nil || retained[id] != nil || working.contains(id) {
+                departed.insert(id)
+            }
+        }
+    }
+
+    /// The item is on the waiting list again after leaving it: its kept key, error, decision and busy state belong to the
+    /// earlier appearance and are dropped, and the call of that appearance (if still out) can no longer write anything.
+    private func startNewAppearance(_ id: String) {
+        appearances[id, default: 0] += 1
+        attempts[id] = nil
+        errors[id] = nil
+        decided[id] = nil
+        retained[id] = nil
+        working.remove(id)
+    }
 
     // MARK: - Words
 
@@ -393,6 +462,7 @@ public final class RequestsModel {
         let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         let note = (trimmed?.isEmpty ?? true) ? nil : trimmed
         if let note, let problem = Self.reasonProblem(note), canReject(id), itemExists(id) {
+            isRate[id] = false
             errors[id] = .refused(problem)
             return false
         }
@@ -406,7 +476,7 @@ public final class RequestsModel {
     @discardableResult
     public func approveRate(_ change: RateChange) async -> Bool {
         let id = change.id
-        return await decide(id: id, decision: .approved, reason: nil) { calls, key in
+        return await decide(id: id, rate: true, decision: .approved, reason: nil) { calls, key in
             try await calls.approveRateChange(key: key, rateChangeId: id)
         }
     }
@@ -414,7 +484,7 @@ public final class RequestsModel {
     @discardableResult
     public func rejectRate(_ change: RateChange) async -> Bool {
         let id = change.id
-        return await decide(id: id, decision: .rejected, reason: nil) { calls, key in
+        return await decide(id: id, rate: true, decision: .rejected, reason: nil) { calls, key in
             try await calls.rejectRateChange(key: key, rateChangeId: id)
         }
     }
@@ -426,7 +496,7 @@ public final class RequestsModel {
 
     /// True only when the server accepted the decision; false when it was refused locally, refused, or its outcome is unknown.
     @discardableResult
-    private func decide(id: String, decision: Decision, reason: String?,
+    private func decide(id: String, rate: Bool = false, decision: Decision, reason: String?,
                         run: @escaping @Sendable (BankCalling, OperationKey) async throws -> Void) async -> Bool {
         guard canDecide(id), itemExists(id), (lockedDecision(for: id) ?? decision) == decision else { return false }
         // The same decision with the same note retries with the same key; anything else is a new action.
@@ -443,8 +513,12 @@ public final class RequestsModel {
         attempts[id] = attempt
         working.insert(id)
         errors[id] = nil
+        let appearance = appearances[id, default: 0]
+        isRate[id] = rate
         do {
             try await attempt.operation.send()
+            // The item left and came back while this call was out: it was decided then (or was not); this appearance is new.
+            guard appearances[id, default: 0] == appearance else { return true }
             attempts[id] = nil
             if retained[id] != nil {
                 retained[id] = nil          // the listener had already removed it: nothing left to show
@@ -453,6 +527,7 @@ public final class RequestsModel {
             }
         } catch {
             failures.failed(error, action: "decide")
+            guard appearances[id, default: 0] == appearance else { return false }
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
             // Only an unknown outcome keeps the key; a definite answer ends the action.
             switch e {

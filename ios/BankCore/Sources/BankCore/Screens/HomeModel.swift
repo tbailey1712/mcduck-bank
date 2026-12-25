@@ -32,6 +32,8 @@ public final class HomeModel {
 
     public static let recentLimit = 5
     public static let pageSize = 100
+    /// The wait before the one more try after a failed reload on reconnect.
+    static let reloadRetryDelay: Duration = .seconds(5)
 
     public private(set) var account: Loadable<Account> = .loading
     public private(set) var pending: Loadable<[WithdrawalRequest]> = .loading
@@ -113,10 +115,22 @@ public final class HomeModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
     @ObservationIgnored private var historyTask: Task<Void, Never>?
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private let pause: @Sendable (Duration) async -> Void
     @ObservationIgnored private var newestRowId: String??       // nil = nothing seen yet; .some(nil) = seen, no rows
     @ObservationIgnored private var operations: [String: BankOperation<Void>] = [:]
+    /// Requests a server-confirmed delivery lacked while something of ours was kept for them (a key, an error, a busy flag)
+    /// and none has brought back yet. A request that returns after that is a new appearance (see `startNewAppearance`); an
+    /// absence in the device's saved copy is not a leave, so a lost reply is still retried with its key. Nor can a confirmed
+    /// delivery that skipped a document prove a leave (the request may be the unreadable one). Survives `stop` and `start`,
+    /// as the kept keys do.
+    @ObservationIgnored private var departedIds: Set<String> = []
+    /// Counts the appearances of each request; a call that started under an older count writes nothing when it ends.
+    @ObservationIgnored private var appearances: [String: Int] = [:]
 
-    public init(identity: Identity, accountUid: String, reads: BankReading, calls: BankCalling, reporter: ErrorReporting = NoOpReporter()) {
+    public init(identity: Identity, accountUid: String, reads: BankReading, calls: BankCalling, reporter: ErrorReporting = NoOpReporter(),
+                pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+        self.pause = pause
         self.reporter = reporter
         self.failures = FailureReporter(screen: "home", reporter: reporter)
         self.identity = identity
@@ -139,8 +153,13 @@ public final class HomeModel {
             reads.bank { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "bank"); self.bank = value }
             },
-            reads.requests(uid: uid, status: .pending) { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.pending = value }
+            reads.requestsListed(uid: uid, status: .pending) { [weak self] value in
+                MainActor.assumeIsolated {
+                    guard let self, self.live(gen) else { return }
+                    self.failures.failed(value, action: "pending")
+                    self.pending = value.mapLoaded(\.items)
+                    if case .loaded(let l) = value { self.pendingChanged(l) }
+                }
             },
             reads.recentRows(uid: uid, limit: Self.recentLimit) { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.recentChanged(value, gen) }
@@ -157,6 +176,7 @@ public final class HomeModel {
         listeners.forEach { $0.stop() }
         listeners = []
         historyTask?.cancel()
+        retryTask?.cancel()
     }
 
     /// Starts everything again from the loading state (after an error).
@@ -170,9 +190,51 @@ public final class HomeModel {
         start()
     }
 
+    /// The connection or the session came back: read the totals again if their last load failed, and only then. A second call
+    /// while that load runs does nothing (the state is `.loading` again). Without a first snapshot there is no baseline to read
+    /// against; that snapshot starts the load by itself.
+    /// If that reload fails too (Firestore is often not reachable the moment the path returns), it is tried once more shortly after.
+    public func reloadFailedTotals() { reload(retryOnce: true) }
+
+    private func reload(retryOnce: Bool) {
+        guard started, case .failed = history, newestRowId != nil else { return }
+        retryTask?.cancel()
+        setHistory(.loading)
+        loadHistory(generation, retryOnce: retryOnce)
+    }
+
+    private func scheduleOneMoreTry(_ gen: Int) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self, pause] in
+            await pause(Self.reloadRetryDelay)
+            guard !Task.isCancelled, let self, self.live(gen) else { return }
+            self.reload(retryOnce: false)
+        }
+    }
+
+    private func pendingChanged(_ list: Listed<WithdrawalRequest>) {
+        let now = Set(list.items.map(\.id))
+        if list.confirmed, list.skipped == 0 {
+            let kept = Set(operations.keys).union(cancelling)
+                .union(actionErrorRequestId.map { [$0] } ?? [])
+            departedIds.formUnion(kept.subtracting(now))
+        }
+        for id in departedIds.intersection(now) { departedIds.remove(id); startNewAppearance(id) }
+    }
+
+    /// The request is waiting again after leaving: the kept key, the error and the busy state of the earlier appearance are
+    /// dropped, and its call, if still out, no longer writes anything.
+    private func startNewAppearance(_ id: String) {
+        appearances[id, default: 0] += 1
+        operations[id] = nil
+        cancelling.remove(id)
+        if actionErrorRequestId == id { actionError = nil; actionErrorRequestId = nil }
+    }
+
     public func cancel(_ request: WithdrawalRequest) async {
         guard canCancel, !cancelling.contains(request.id) else { return }
         let id = request.id
+        let appearance = appearances[id, default: 0]
         let op = operations[id] ?? BankOperation<Void>(delays: []) { [calls] key in
             try await calls.cancelWithdrawalRequest(key: key, requestId: id)
         }
@@ -182,9 +244,11 @@ public final class HomeModel {
         actionErrorRequestId = nil
         do {
             try await op.send()
+            guard appearances[id, default: 0] == appearance else { return }
             operations[id] = nil
         } catch {
             failures.failed(error, action: "cancel")
+            guard appearances[id, default: 0] == appearance else { return }
             let e = (error as? BankError) ?? .retryable(code: "unknown", message: "Something went wrong. Try again.")
             // A refusal is final: the next attempt is a new action. If the outcome is unknown the next tap reuses the key.
             if case .refused = e { operations[id] = nil }
@@ -192,6 +256,12 @@ public final class HomeModel {
             actionErrorRequestId = id
         }
         cancelling.remove(id)
+    }
+
+    /// Lets a test wait for a reload and the one more try after a failed one.
+    func waitForReloads() async {
+        await waitForHistory()
+        if let t = retryTask { await t.value; await waitForHistory() }
     }
 
     /// Lets a test wait for the ledger load that is running.
@@ -227,7 +297,7 @@ public final class HomeModel {
     }
 
     /// Reads every page of the ledger. Nothing is published until the last page has arrived.
-    private func loadHistory(_ gen: Int) {
+    private func loadHistory(_ gen: Int, retryOnce: Bool = false) {
         historyTask?.cancel()
         let uid = accountUid
         let reads = self.reads
@@ -255,6 +325,7 @@ public final class HomeModel {
             }
             guard !Task.isCancelled, let self, self.live(gen) else { return }
             self.setHistory(result)
+            if retryOnce, case .failed = result { self.scheduleOneMoreTry(gen) }
         }
     }
 }

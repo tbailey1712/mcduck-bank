@@ -16,10 +16,16 @@ import AppKit
 final class FirebaseDeviceStore: DeviceStore, @unchecked Sendable {
     private let faults: FaultReporter
 
-    init(reporter: ErrorReporting = NoOpReporter()) { faults = FaultReporter(screen: "devices", reporter: reporter) }
+    /// The Firestore instance of the sign-in these writes belong to: one that arrives after its sign-out goes nowhere.
+    private let store: FirestoreStore.Lease
+
+    init(reporter: ErrorReporting = NoOpReporter(), store: FirestoreStore.Lease = FirestoreStore.shared.lease()) {
+        faults = FaultReporter(screen: "devices", reporter: reporter)
+        self.store = store
+    }
 
     private func document(_ bankId: String, _ uid: String, _ deviceId: String) -> DocumentReference {
-        Firestore.firestore().collection("banks").document(bankId).collection("accounts").document(uid)
+        store.firestore.collection("banks").document(bankId).collection("accounts").document(uid)
             .collection("devices").document(deviceId)
     }
 
@@ -31,11 +37,11 @@ final class FirebaseDeviceStore: DeviceStore, @unchecked Sendable {
             case .timestamp(let d): data[key] = Timestamp(date: d)
             }
         }
-        do { try await document(bankId, uid, deviceId).setData(data) } catch { throw failed(error, action: "set") }
+        do { try await store.write { document(bankId, uid, deviceId).setData(data, completion: $0) } } catch { throw failed(error, action: "set") }
     }
 
     func delete(bankId: String, uid: String, deviceId: String) async throws {
-        do { try await document(bankId, uid, deviceId).delete() } catch { throw failed(error, action: "delete") }
+        do { try await store.write { document(bankId, uid, deviceId).delete(completion: $0) } } catch { throw failed(error, action: "delete") }
     }
 
     /// Judges the raw Firestore error once, here (permission and connectivity outcomes stay unreported), then returns what the
@@ -123,6 +129,12 @@ struct SystemNotificationSystem: NotificationSystem {
         NSApplication.shared.registerForRemoteNotifications()
         #endif
     }
+
+    func clearDelivered() {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllDeliveredNotifications()
+        center.setBadgeCount(0)
+    }
 }
 
 struct UserDefaultsPromptMemory: PromptMemory {
@@ -155,11 +167,10 @@ final class PushBridge: NSObject, MessagingDelegate, UNUserNotificationCenterDel
     private var messagingStarted = false
 
     private override init() {
-        let store = FirebaseDeviceStore(reporter: AppReporting.shared)
         coordinator = PushCoordinator(system: SystemNotificationSystem(), memory: UserDefaultsPromptMemory(), tokens: FirebasePushTokens(),
                                       makeRegistrar: { identity in
             DeviceRegistrar(bankId: identity.bankId, uid: identity.uid, platform: DeviceIdentity.platform,
-                            deviceId: DeviceIdentity.installationId, store: store)
+                            deviceId: DeviceIdentity.installationId, store: FirebaseDeviceStore(reporter: AppReporting.shared))
         }, reporter: AppReporting.shared)
         super.init()
     }

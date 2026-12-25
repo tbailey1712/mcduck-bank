@@ -26,6 +26,9 @@ test('firestore.indexes.json holds exactly these six indexes', () => {
 // Every query in lib/ with an orderBy or a range, exactly as written, and the index it needs.
 // Add or change a query here only together with its entry in firestore.indexes.json.
 const QUERIES = [
+  // created_at only (a single-field index Firestore keeps by itself): the bank's earliest job log, and the logs since the month began
+  "reconcile.js [?]: .orderBy('created_at').limit(1)",
+  "reconcile.js [?]: .where('created_at', '>=', start)",
   // user_id ==, timestamp range, newest first: transactions (user_id, timestamp desc)
   "statements.js [ledgerCol]: .where('user_id', '==', uid).where('timestamp', '>=', start).where('timestamp', '<', end).orderBy('timestamp', 'desc').orderBy(FieldPath.documentId(), 'desc')",
   // user_id ==, timestamp range, newest first: the same index

@@ -7,7 +7,7 @@ const { runInterest } = require('../../lib/interest');
 const { forEachBank } = require('../../lib/jobs');
 const { reverseTransaction } = require('../../lib/adminEntries');
 const {
-  accountRef, bankRef, ledgerCol, operationRef, jobLogsCol, rateChangesCol,
+  accountRef, auditCol, bankRef, ledgerCol, operationRef, jobLogsCol, rateChangesCol,
 } = require('../../lib/paths');
 
 const BANK = 'bank-1';
@@ -98,19 +98,42 @@ test('the month is the Central month', async () => {
   assert.equal((await operationRef(db, BANK, 'interest_member-1_202701').get()).exists, false);
 });
 
-test('zero, tiny and negative balances are skipped and leave no operation', async () => {
+test('zero, tiny and negative balances are skipped and record a zero result for the month', async () => {
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 100 }); // 0.17 cents rounds to 0
   await accountRef(db, BANK, 'member-2').update({ balance_cents: -500 });
   const res = await runInterest(ctx, BANK);
-  assert.deepEqual([res.paid, res.skipped, res.failed.length], [0, 3, 0]);
+  assert.deepEqual([res.paid, res.alreadyPaid, res.skipped, res.failed.length], [0, 0, 3, 0]);
+  assert.equal(res.messages.length, 0);
   assert.equal((await interestRows()).length, 0);
+  assert.equal((await auditCol(db, BANK).get()).size, 0);
+  for (const uid of ['manager-1', 'member-1', 'member-2']) {
+    const op = await operationRef(db, BANK, `interest_${uid}_202701`).get();
+    assert.equal(op.exists, true);
+    assert.equal(op.data().result.amountCents, 0);
+    assert.equal(op.data().result.transferId, null);
+  }
+  // A re-run in the same month does not pay on a balance that has grown since: still skipped.
+  await accountRef(db, BANK, 'member-1').update({ balance_cents: 10000 });
+  const later = await runInterest(ctx, BANK);
+  assert.deepEqual([later.paid, later.alreadyPaid, later.skipped, later.messages.length], [0, 0, 3, 0]);
+  assert.equal((await interestRows()).length, 0);
+  assert.equal(await balance('member-1'), 10000);
+  // The next month starts fresh.
+  ctx.now = () => new Date('2027-02-01T07:00:00Z');
+  const next = await runInterest(ctx, BANK);
+  assert.deepEqual([next.paid, next.skipped], [1, 2]);
+});
+
+test('a 0% rate writes no zero record, so a corrected rate can be run again in the same month', async () => {
+  await setRate(0);
+  const res = await runInterest(ctx, BANK);
+  assert.deepEqual([res.paid, res.alreadyPaid, res.skipped, res.failed.length], [0, 0, 3, 0]);
   for (const uid of ['manager-1', 'member-1', 'member-2']) {
     assert.equal((await operationRef(db, BANK, `interest_${uid}_202701`).get()).exists, false);
   }
-  // A later run in the month can still pay an account that has since grown.
-  await accountRef(db, BANK, 'member-1').update({ balance_cents: 10000 });
-  const later = await runInterest(ctx, BANK);
-  assert.deepEqual([later.paid, later.alreadyPaid, later.skipped], [1, 0, 2]);
+  await setRate(2);
+  const fixed = await runInterest(ctx, BANK);
+  assert.deepEqual([fixed.paid, fixed.skipped], [2, 1]);
 });
 
 test('every account earns, including the house', async () => {

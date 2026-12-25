@@ -5,7 +5,13 @@ const { jobLogsCol } = require('./paths');
 const { logFailure } = require('./errors');
 const { notify } = require('./handlers');
 
-const hasFailures = (result) => Boolean(result) && Array.isArray(result.failed) && result.failed.length > 0;
+// A result is a failure when it lists any of: `failed` (an account could not be done),
+// `mismatches` (an account does not match its ledger), `missing` (a job that should have
+// run did not) or `unchecked` (that check could not be run). Only arrays with entries count.
+const hasEntries = (list) => Array.isArray(list) && list.length > 0;
+const hasFailures = (result) => Boolean(result)
+  && (hasEntries(result.failed) || hasEntries(result.mismatches) || hasEntries(result.missing)
+    || hasEntries(result.unchecked));
 
 // Errors in a log are a code and a message, never the whole object.
 const describeError = (err) => ({
@@ -45,8 +51,10 @@ async function sendMessages(ctx, queued) {
 // Runs run(bankId) for every bank and logs each outcome. run returns its result
 // and the messages to send; messages are stripped from the log and sent last.
 // A failing bank never stops the next one; at the end the call throws if there
-// were no banks, or any bank or account failed, so the scheduled run shows as
-// failed. A finding (a reconcile mismatch) is not a failure.
+// were no banks, or any bank or account failed, or reconcile found a mismatch or
+// a missing interest run, so the scheduled run shows as failed and the alert
+// email fires. Every bank is still checked, and the messages go out, first.
+// The thrown message names banks and counts only, never accounts or amounts.
 async function forEachBank(ctx, job, run) {
   const banks = await ctx.db.collection('banks').select().get();
   if (banks.empty) throw new Error(`${job} found no banks to run`);
@@ -81,4 +89,4 @@ async function forEachBank(ctx, job, run) {
   }
 }
 
-module.exports = { writeJobLog, forEachBank, sendMessages };
+module.exports = { writeJobLog, forEachBank, sendMessages, hasFailures };

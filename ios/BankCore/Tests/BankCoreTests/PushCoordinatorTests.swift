@@ -429,4 +429,171 @@ final class PushCoordinatorTests: XCTestCase {
         XCTAssertFalse(r.push.showsPrePrompt)
         XCTAssertFalse(r.memory.wasOffered)
     }
+
+    // MARK: an unconfirmed delete is retried with nobody signed in
+
+    private func leftUnconfirmed(_ permission: NotificationPermission = .allowed) -> Rig {
+        let memory = FakePromptMemory()
+        memory.setDeleteUnconfirmed(true)
+        return rig(permission, memory: memory)
+    }
+
+    func test_signedOut_foreground_retriesTheDeleteUntilItSucceeds_andRegistersNothing() async {
+        let r = leftUnconfirmed()
+        r.tokens.failDelete = true
+        r.tokens.fetched = "fresh"
+        await r.push.retryRegistration()
+        await r.push.retryRegistration()
+        XCTAssertEqual(r.tokens.events, ["deleteToken", "deleteToken"])
+        XCTAssertTrue(r.memory.deleteUnconfirmed)
+        r.tokens.failDelete = false
+        await r.push.retryRegistration()
+        XCTAssertFalse(r.memory.deleteUnconfirmed)
+        await r.push.retryRegistration()
+        XCTAssertEqual(r.tokens.events, ["deleteToken", "deleteToken", "deleteToken"], "settled: not again")
+        XCTAssertEqual(r.system.remoteRegistrations, 0)
+        XCTAssertTrue(r.device.events.isEmpty)
+    }
+
+    func test_signedOut_connectionReturned_retriesTheDelete() async {
+        let r = leftUnconfirmed()
+        await r.push.connectionReturned()
+        XCTAssertEqual(r.tokens.events, ["deleteToken"])
+        XCTAssertFalse(r.memory.deleteUnconfirmed)
+    }
+
+    func test_connectionReturned_withNothingUnconfirmed_doesNothing() async {
+        let r = rig(.allowed)
+        await r.push.connectionReturned()
+        await r.push.signedIn(robin)
+        let before = r.tokens.events
+        await r.push.connectionReturned()
+        XCTAssertEqual(r.tokens.events, before)
+        XCTAssertEqual(r.system.remoteRegistrations, 1)
+    }
+
+    func test_connectionReturned_signedInWithAnUnsettledDelete_settlesAndRegisters() async {
+        let r = leftUnconfirmed()
+        r.tokens.failDelete = true
+        await r.push.signedIn(pat)
+        r.tokens.failDelete = false
+        r.tokens.fetched = "fresh"
+        await r.push.connectionReturned()
+        XCTAssertEqual(r.device.events, ["register:fresh"])
+    }
+
+    func test_severalWindowsRetryingAtOnce_deleteOnce() async {
+        let r = leftUnconfirmed()
+        let gate = r.tokens.holdDelete()
+        let first = Task { @MainActor in await r.push.retryRegistration() }
+        await gate.waitUntilEntered()
+        let second = Task { @MainActor in await r.push.connectionReturned() }
+        for _ in 0..<50 { await Task.yield() }
+        r.push.signedOut()   // the other window reports the same sign-out
+        gate.release()
+        await first.value; await second.value
+        XCTAssertEqual(r.tokens.events, ["deleteToken"])
+        XCTAssertFalse(r.memory.deleteUnconfirmed)
+    }
+
+    /// The same or another person signs in while the retry is still running: their token is asked for only after that delete
+    /// has ended, so it can never be the one that is deleted.
+    func test_signInDuringARetry_waitsForIt_thenRegistersAFreshToken() async {
+        for person in [robin, pat] {
+            let r = leftUnconfirmed()
+            r.tokens.fetched = "fresh"
+            let gate = r.tokens.holdDelete()
+            let retry = Task { @MainActor in await r.push.retryRegistration() }
+            await gate.waitUntilEntered()
+            let signIn = Task { @MainActor in await r.push.signedIn(person) }
+            for _ in 0..<50 { await Task.yield() }
+            XCTAssertTrue(r.device.events.isEmpty)
+            gate.release()
+            await retry.value; await signIn.value
+            XCTAssertEqual(r.tokens.events, ["deleteToken", "fetch"], "one delete, then the new token")
+            XCTAssertEqual(r.device.events, ["register:fresh"])
+            XCTAssertFalse(r.memory.deleteUnconfirmed)
+        }
+    }
+
+    /// The device row went, but the token delete of the sign-out is still running when the next person signs in.
+    func test_signInDuringTheSignOutsOwnTokenDelete_waitsForIt() async {
+        let r = rig(.allowed)
+        await r.push.signedIn(robin)
+        let gate = r.tokens.holdDelete()
+        let cleanup = Task { @MainActor in await r.push.cleanup() }
+        await gate.waitUntilEntered()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertFalse(r.memory.deleteUnconfirmed, "the device row was removed")
+        r.push.signedOut()
+        r.tokens.fetched = "fresh"
+        let signIn = Task { @MainActor in await r.push.signedIn(pat) }
+        for _ in 0..<50 { await Task.yield() }
+        await r.push.tokenReceived("maybe-old")
+        XCTAssertEqual(r.device.events, ["unregister"], "nothing is registered while the delete runs")
+        gate.release()
+        await cleanup.value; await signIn.value
+        XCTAssertEqual(r.device.events, ["unregister", "register:fresh"])
+    }
+
+    /// Robin's abandoned cleanup answers after Pat has signed in and out again without a connection: Pat's own mark stays.
+    func test_aLateConfirmation_doesNotClearALaterSignOutsMark() async {
+        let r = rig(.allowed)
+        let gate = r.device.holdUnregister()
+        await r.push.signedIn(robin)
+        let late = Task { @MainActor in await r.push.cleanup() }
+        await gate.waitUntilEntered()
+        r.push.signedOut()
+        await r.push.signedIn(pat)
+        r.tokens.failDelete = true
+        r.device.failUnregisterAfterFirst = true
+        let pats = Task { @MainActor in await r.push.cleanup() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(r.memory.deleteUnconfirmed)
+        gate.release()
+        await late.value; await pats.value
+        XCTAssertTrue(r.memory.deleteUnconfirmed)
+    }
+
+    /// The app signed Robin out itself (registration closed, removed): no cleanup ran, but the token is still deleted before Pat registers.
+    func test_signedOutByTheApp_marksTheDelete_andItIsAttemptedBeforeTheNextRegistration() async {
+        let r = rig(.allowed)
+        r.tokens.fetched = "robins"
+        await r.push.signedIn(robin)
+        r.push.signedOut()   // no `cleanup()` first
+        XCTAssertTrue(r.memory.deleteUnconfirmed, "marked at once")
+        r.tokens.fetched = "pats"
+        await r.push.signedIn(pat)
+        XCTAssertEqual(r.tokens.events, ["fetch", "deleteToken", "fetch"], "Robin's token is deleted before Pat's is fetched")
+        XCTAssertEqual(r.device.events.filter { $0.hasPrefix("register") }, ["register:robins", "register:pats"])
+        XCTAssertFalse(r.memory.deleteUnconfirmed)
+    }
+
+    /// The delete that is running was started without a connection and is about to fail: the network's return is not used up by it.
+    func test_connectionReturned_duringAFailingDelete_triesOnceMore() async {
+        for succeeds in [true, false] {
+            let r = leftUnconfirmed()
+            r.tokens.failDelete = true
+            let gate = r.tokens.holdDelete()
+            let first = Task { @MainActor in await r.push.retryRegistration() }
+            await gate.waitUntilEntered()
+            let back = Task { @MainActor in await r.push.connectionReturned() }
+            for _ in 0..<50 { await Task.yield() }
+            r.tokens.failFirstDeletes = succeeds ? 1 : nil
+            gate.release()
+            await first.value; await back.value
+            XCTAssertEqual(r.tokens.events, ["deleteToken", "deleteToken"])
+            XCTAssertEqual(r.memory.deleteUnconfirmed, !succeeds)
+        }
+    }
+
+    func test_signedOutRetryThatSucceeds_removesWhatArrivedMeanwhile() async {
+        let r = leftUnconfirmed()
+        r.tokens.failDelete = true
+        await r.push.retryRegistration()
+        XCTAssertEqual(r.system.clears, 0)
+        r.tokens.failDelete = false
+        await r.push.retryRegistration()
+        XCTAssertEqual(r.system.clears, 1)
+    }
 }

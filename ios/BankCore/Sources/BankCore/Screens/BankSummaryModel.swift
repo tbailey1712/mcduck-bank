@@ -32,6 +32,8 @@ public final class BankSummaryModel {
     }
 
     public static let recentLimit = 5
+    /// The wait before the one more try after a failed reload on reconnect.
+    static let reloadRetryDelay: Duration = .seconds(5)
     public static let defaultPageSize = 100
     /// A person's name when their account is not loaded (the same words Settings uses).
     public static let unknownName = SettingsModel.unknownAccountName
@@ -43,6 +45,14 @@ public final class BankSummaryModel {
     /// True when any counted entry in the ledger is a fee.
     public private(set) var showsFees = false
     private var bank: Loadable<Bank> = .loading
+    /// The lines under "Waiting on you" for pending requests / rate proposals the listeners skipped (nil when none, or not loaded).
+    /// Never "Nothing waiting." while one is shown.
+    public var unreadableWaitingTexts: (requests: String?, rateProposals: String?) {
+        var r: String?, c: String?
+        if case .loaded = requestsState { r = DisplayText.couldNotBeRead(requestsSkipped, one: "request", many: "requests") }
+        if case .loaded = ratesState { c = DisplayText.couldNotBeRead(ratesSkipped, one: "rate proposal", many: "rate proposals") }
+        return (r, c)
+    }
 
     /// "2.00% a year" (the sidebar's words), or nil until the bank has loaded.
     public var rateText: String? {
@@ -64,8 +74,14 @@ public final class BankSummaryModel {
     @ObservationIgnored private var listeners: [Listening] = []
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private let pause: @Sendable (Duration) async -> Void
     @ObservationIgnored private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var accountsState: Loadable<[Account]> = .loading
+    /// How many accounts the accounts listener could not read; any makes the held total and customer count unknown.
+    @ObservationIgnored private var accountsSkipped = 0
+    private var requestsSkipped = 0   // observed: `unreadableWaitingTexts` reads them
+    private var ratesSkipped = 0
     @ObservationIgnored private var settingsState: Loadable<BankSettings> = .loading
     @ObservationIgnored private var requestsState: Loadable<[WithdrawalRequest]> = .loading
     @ObservationIgnored private var ratesState: Loadable<[RateChange]> = .loading
@@ -76,11 +92,13 @@ public final class BankSummaryModel {
 
     public init(identity: Identity, reads: BankReading, now: @escaping () -> Date = { Date() },
                 timeZone: TimeZone = TimeZone(identifier: "America/Chicago")!, pageSize: Int = BankSummaryModel.defaultPageSize,
-                reporter: ErrorReporting = NoOpReporter()) {
+                reporter: ErrorReporting = NoOpReporter(),
+                pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.identity = identity
         self.reads = reads
         self.now = now
         self.timeZone = timeZone
+        self.pause = pause
         self.pageSize = max(pageSize, 1)
         self.failures = FailureReporter(screen: "bank-summary", reporter: reporter)
     }
@@ -93,8 +111,14 @@ public final class BankSummaryModel {
         loadedNewest = nil
         lastPassMonth = nil
         listeners = [
-            reads.accounts { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "accounts"); self.accountsState = value; self.rebuild() }
+            reads.accountsListed { [weak self] value in
+                MainActor.assumeIsolated {
+                    guard let self, self.live(gen) else { return }
+                    self.failures.failed(value, action: "accounts")
+                    self.accountsState = value.mapLoaded(\.items)
+                    if case .loaded(let l) = value { self.accountsSkipped = l.skipped } else { self.accountsSkipped = 0 }
+                    self.rebuild()
+                }
             },
             reads.settings { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.settingsChanged(value, gen) }
@@ -102,11 +126,23 @@ public final class BankSummaryModel {
             reads.bank { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "bank"); self.bank = value }
             },
-            reads.pendingRequests { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.requestsState = value; self.rebuild() }
+            reads.pendingRequestsListed { [weak self] value in
+                MainActor.assumeIsolated {
+                    guard let self, self.live(gen) else { return }
+                    self.failures.failed(value, action: "pending")
+                    self.requestsState = value.mapLoaded(\.items)
+                    if case .loaded(let l) = value { self.requestsSkipped = l.skipped } else { self.requestsSkipped = 0 }
+                    self.rebuild()
+                }
             },
-            reads.pendingRateChanges { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "rates"); self.ratesState = value; self.rebuild() }
+            reads.pendingRateChangesListed { [weak self] value in
+                MainActor.assumeIsolated {
+                    guard let self, self.live(gen) else { return }
+                    self.failures.failed(value, action: "rates")
+                    self.ratesState = value.mapLoaded(\.items)
+                    if case .loaded(let l) = value { self.ratesSkipped = l.skipped } else { self.ratesSkipped = 0 }
+                    self.rebuild()
+                }
             },
             reads.recentAllRows(limit: Self.recentLimit) { [weak self] value in
                 MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.recentChanged(value, gen) }
@@ -122,12 +158,16 @@ public final class BankSummaryModel {
         listeners.forEach { $0.stop() }
         listeners = []
         historyTask?.cancel()
+        retryTask?.cancel()
     }
 
     /// Starts everything again from the loading state (after an error).
     public func retry() {
         stop()
         accountsState = .loading
+        accountsSkipped = 0
+        requestsSkipped = 0
+        ratesSkipped = 0
         settingsState = .loading
         requestsState = .loading
         ratesState = .loading
@@ -138,6 +178,33 @@ public final class BankSummaryModel {
         setTotals(.loading)
         rebuild()
         start()
+    }
+
+    /// Lets a test wait for a reload and the one more try after a failed one.
+    func waitForReloads() async {
+        await waitForHistory()
+        if let t = retryTask { await t.value; await waitForHistory() }
+    }
+
+    /// The connection or the session came back: total the ledger again if the last load failed, and only then. A second call while
+    /// that load runs does nothing (the totals are `.loading` again).
+    /// If that reload fails too (Firestore is often not reachable the moment the path returns), it is tried once more shortly after.
+    public func reloadFailedTotals() { reload(retryOnce: true) }
+
+    private func reload(retryOnce: Bool) {
+        guard started, case .failed = totals, let house = houseUid, case .loaded = rawRecent else { return }
+        retryTask?.cancel()
+        setTotals(.loading)
+        loadHistory(generation, house: house, retryOnce: retryOnce)
+    }
+
+    private func scheduleOneMoreTry(_ gen: Int) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self, pause] in
+            await pause(Self.reloadRetryDelay)
+            guard !Task.isCancelled, let self, self.live(gen) else { return }
+            self.reload(retryOnce: false)
+        }
     }
 
     /// The app became active. "This month" moves on at the Chicago month boundary without any new row, so when the month
@@ -207,6 +274,9 @@ public final class BankSummaryModel {
         // held
         switch (accountsState, houseUid, settingsState) {
         case (.failed(let e), _, _): held = .failed(e)
+        case (.loaded, _?, _) where accountsSkipped > 0:
+            // Never a total or a count that looks complete when an account could not be read (the next good delivery fixes it).
+            held = .failed(.retryable(code: "incomplete-accounts", message: "Some accounts could not be read."))
         case (.loaded(let all), let house?, _):
             let customers = all.filter { $0.id != house }
             held = .loaded((total: Cents(value: customers.reduce(0) { $0 + $1.balance.value }), customers: customers.count))
@@ -263,7 +333,7 @@ public final class BankSummaryModel {
     }
 
     /// Reads every page of the ledger. Nothing is published until the last page has arrived.
-    private func loadHistory(_ gen: Int, house: String) {
+    private func loadHistory(_ gen: Int, house: String, retryOnce: Bool = false) {
         historyTask?.cancel()
         let reads = self.reads
         let limit = pageSize
@@ -301,6 +371,7 @@ public final class BankSummaryModel {
             guard !Task.isCancelled, let self, self.live(gen) else { return }
             self.showsFees = result.hasFees && skipped == 0
             self.setTotals(outcome)
+            if retryOnce, case .failed = outcome { self.scheduleOneMoreTry(gen) }
         }
     }
 }

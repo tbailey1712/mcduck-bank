@@ -10,6 +10,7 @@
 ## Commands
 - `scripts/generate.sh` generates `McDuckBank.xcodeproj` (git-ignored) and restores the committed pins (`ios/Package.resolved`) into it.
 - `scripts/test-core.sh` runs the BankCore package tests.
+- `scripts/test-release-checks.sh` tests the archive release checks (the Sentry DSN form) on made-up values; it needs no Xcode, archive or network.
 - `scripts/test-app.sh` builds for Mac, iPhone 17 Pro and iPad Air 11-inch (M4) simulators (newest available runtime, resolved by `scripts/sim-destination.sh`; override with `IOS_SIM_UDID` / `IPAD_SIM_UDID`) and runs the app unit tests on Mac and on the iPhone simulator. Full output of each step is in `build/logs/`; a failure prints the last 60 lines. `test-app.sh` first fetches packages into `build/` (works from a fresh clone) and fails if the resolved pins differ from the tracked file; the builds then do not re-resolve packages: `scripts/update-pins.sh` is the deliberate way to upgrade and refresh `ios/Package.resolved`.
 
 ## Environments
@@ -28,6 +29,10 @@ Debug builds run against the emulator (`-environment emulator`, the default; por
 - Seed: `manager-1` Pat (house account), `member-1` Robin (100000 cents, pending request `seed-request-member-1-0001` of 2000 "Birthday gift"), `member-2` Sam (5000); rate 2.00, premium -2.14, benchmark 4.14, registration closed, one pending rate change to 2.25.
 - To sign in as a seeded user in the emulator build: `try await FirebaseAuthClient().signInAsTestUser("member-1")` (any other uid is a brand-new Google user without an account).
 
+## Sign-out and saved data
+- A completed sign-out terminates Firestore, deletes its saved data and opens a new instance in the same launch. `SavedDataKeeper` (BankCore) decides when; `App/Firebase/FirestoreStore.swift` does it. Never call `Firestore.firestore()` anywhere else: ask `FirestoreStore.shared.lease()` and start requests through the lease, because using a terminated instance crashes the app.
+- A clear that failed or never ran is done at the next launch with nobody signed in, or before a different person's first read.
+
 ## Error reporting (Sentry, Task 19)
 - Errors and crashes only; nothing personal leaves the device. `BankCore` decides what is reported (`ReportPolicy`) and scrubs text; only `App/Firebase/SentryReporter.swift` touches the SDK.
 - Without a DSN it is a complete no-op, and the SDK never starts in the emulator environment (Debug) or under tests. A fresh clone builds with no `Config/Secrets.xcconfig`.
@@ -44,7 +49,7 @@ Debug builds run against the emulator (`-environment emulator`, the default; por
 
 ## TestFlight builds (Stage and Production)
 - `scripts/archive.sh stage archive [build-number]` regenerates the project and archives the Stage scheme (staging backend, bundle id `com.mcducklabs.mcduckbank.stage`); the build number defaults to a UTC timestamp (`date -u +%Y%m%d%H%M`) and must increase with every upload. `archive-stage.sh` still works as a wrapper for it.
-- `scripts/archive.sh production archive [build-number]` archives the `McDuckBank` scheme in Release (bundle id `com.mcducklabs.mcduckbank`); refuses unless `App/GoogleService-Info.plist` exists. Every archive is checked for the right bundle id and icon.
+- `scripts/archive.sh production archive [build-number]` archives the `McDuckBank` scheme in Release (bundle id `com.mcducklabs.mcduckbank`); refuses unless `App/GoogleService-Info.plist` exists. Every archive is checked for the right bundle id, icon and a present, well-formed Sentry DSN (the value is never printed).
 - `scripts/archive.sh <stage|production> export` makes a local `.ipa` in `build/archives/export-<target>`; uploads nothing.
 - `MCDUCK_CONFIRM_UPLOAD=yes scripts/archive.sh stage upload` sends the Stage archive to App Store Connect for TestFlight; without the variable it only refuses.
 - `MCDUCK_CONFIRM_UPLOAD=yes MCDUCK_CONFIRM_PRODUCTION=yes scripts/archive.sh production upload` uploads the PRODUCTION app; both variables are required.

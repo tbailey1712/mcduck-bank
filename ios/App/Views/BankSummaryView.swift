@@ -159,11 +159,12 @@ struct BankSummaryView: View {
             case .failed(let error):
                 ErrorStateView(title: "Couldn't load what is waiting", message: ErrorStateView.message(for: error), retry: model.retry)
             case .loaded(let w):
-                if w.requests == 0 && w.rateProposals == 0 {
+                let unreadable = model.unreadableWaitingTexts
+                if w.requests == 0 && w.rateProposals == 0 && unreadable.requests == nil && unreadable.rateProposals == nil {
                     Text("Nothing waiting.")
                         .textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant)
                         .padding(.horizontal, Theme.Spacing.gutterXs)
-                } else {
+                } else if w.requests > 0 || w.rateProposals > 0 {
                     VStack(spacing: 0) {
                         if w.requests > 0 {
                             waitingLine((w.requests == 1 ? "1 request" : "\(w.requests) requests") + " · " + Money.format(w.requestsTotal),
@@ -177,6 +178,12 @@ struct BankSummaryView: View {
                     }
                     .card()
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg))
+                }
+                ForEach([unreadable.requests, unreadable.rateProposals].compactMap { $0 }, id: \.self) { line in
+                    Text(line)
+                        .textStyle(Theme.Typography.labelSm)
+                        .foregroundStyle(Theme.onSurfaceVariant)
+                        .padding(.horizontal, Theme.Spacing.gutterXs)
                 }
             }
         }

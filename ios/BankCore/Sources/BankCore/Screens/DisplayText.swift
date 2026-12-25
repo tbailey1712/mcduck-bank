@@ -2,6 +2,11 @@ import Foundation
 
 /// Wording helpers that screens share and tests can pin.
 public enum DisplayText {
+    /// "1 account could not be read." / "2 accounts could not be read."; nil when nothing was skipped.
+    public static func couldNotBeRead(_ count: Int, one: String, many: String) -> String? {
+        count <= 0 ? nil : "\(count) \(count == 1 ? one : many) could not be read."
+    }
+
     private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
     /// "12/23/2026": two-digit month and day, four-digit year, in the given zone (the device's), whatever the locale.

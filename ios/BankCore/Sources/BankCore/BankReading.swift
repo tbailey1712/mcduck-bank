@@ -8,6 +8,32 @@ extension Loadable: Sendable where T: Sendable {}
 
 public protocol Listening: Sendable { func stop() }
 
+extension Loadable {
+    /// The same state with the loaded value changed.
+    public func mapLoaded<U>(_ transform: (T) -> U) -> Loadable<U> {
+        switch self {
+        case .loading: return .loading
+        case .loaded(let v): return .loaded(transform(v))
+        case .failed(let e): return .failed(e)
+        }
+    }
+}
+
+/// A list a listener delivered, with what the listener knows about it besides the readable items.
+public struct Listed<Item: Equatable & Sendable>: Equatable, Sendable {
+    public let items: [Item]
+    /// How many of the documents the server sent could not be read (not decoded); they are not in `items`.
+    public let skipped: Int
+    /// True when this delivery was confirmed by the server, false when it came from the device's saved copy. Only a
+    /// confirmed delivery says an item is really gone. Part of equality, so the gate delivers the confirmation of a list
+    /// that was first seen from the saved copy.
+    public let confirmed: Bool
+    public init(_ items: [Item], skipped: Int = 0, confirmed: Bool = true) {
+        self.items = items; self.skipped = skipped; self.confirmed = confirmed
+    }
+    public static func == (l: Self, r: Self) -> Bool { l.items == r.items && l.skipped == r.skipped && l.confirmed == r.confirmed }
+}
+
 /// Opaque paging cursors. The adapter wraps a document snapshot; fakes wrap an index.
 public struct LedgerCursor: @unchecked Sendable {
     public let token: Any
@@ -83,4 +109,12 @@ public protocol BankReading: Sendable {
     /// time from the server.
     func decidedRequestsPage(after: RequestCursor?, limit: Int) async throws -> RequestPage
     func auditPage(archive: Bool, after: AuditCursor?, limit: Int) async throws -> AuditPage
+
+    /// The same four lists as `accounts`, `requests`, `pendingRequests` and `pendingRateChanges`, with the count of documents
+    /// that could not be read and whether the server confirmed the delivery. The plain versions drop both. Every reader (and every
+    /// wrapper of one) implements these: there is no default, so none can lose the two silently.
+    func accountsListed(onChange: @escaping (Loadable<Listed<Account>>) -> Void) -> Listening
+    func requestsListed(uid: String, status: RequestStatus, onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening
+    func pendingRequestsListed(onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening
+    func pendingRateChangesListed(onChange: @escaping (Loadable<Listed<RateChange>>) -> Void) -> Listening
 }

@@ -124,3 +124,19 @@ test('no devices means no messaging call', async () => {
   await pusher.toManagers(BANK, MSG);
   assert.equal(messaging.calls.length, 0);
 });
+
+test('a message for the managers that finds no device logs one line, without uids or tokens', async () => {
+  const messaging = fakeMessaging();
+  const pusher = createPusher({ db, messaging });
+  await pusher.toManagers(BANK, MSG);
+  assert.equal(messaging.calls.length, 0);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /no registered device/i);
+  assert.doesNotMatch(logged[0], /manager-1|member-|tok-/);
+  logged.length = 0;
+  await addDevice('manager-1', 'd', 'tok-m1');
+  await pusher.toManagers(BANK, MSG);
+  assert.equal(logged.length, 0); // a manager with a device: nothing logged
+  await pusher.toUser(BANK, 'member-2', MSG); // a member without a device is normal
+  assert.equal(logged.length, 0);
+});

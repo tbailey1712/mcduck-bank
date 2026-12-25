@@ -1056,7 +1056,7 @@ final class EmulatorTests: XCTestCase {
     // MARK: device registration (Task 15)
 
     private func devices(_ uid: String) -> CollectionReference {
-        Firestore.firestore().collection("banks").document("bank-1").collection("accounts").document(uid).collection("devices")
+        FirestoreStore.shared.lease().firestore.collection("banks").document("bank-1").collection("accounts").document(uid).collection("devices")
     }
 
     private func isPermissionDenied(_ error: Error) -> Bool {
@@ -1110,5 +1110,195 @@ final class EmulatorTests: XCTestCase {
         do { try await wrong.register(token: "t"); XCTFail("registered under another uid") }
         catch let error as BankError { XCTAssertEqual(error, .retryable(code: "unknown", message: "Notifications could not be set up on this device.")) }
         catch { XCTFail("not a BankError: \(error)") }
+    }
+
+    // MARK: sign-out clears the saved data
+
+    /// The app saves data on disk; the emulator environment normally keeps it in memory. These tests need the disk.
+    private func useSavedDataOnDisk() async throws {
+        let store = FirestoreStore.shared
+        store.setSettings { McDuckBankApp.emulatorFirestoreSettings(cache: PersistentCacheSettings()) }
+        try await store.clearSavedData()
+        reads = FirebaseBankReads(bankId: "bank-1")
+        addTeardownBlock {
+            store.setSettings { McDuckBankApp.emulatorFirestoreSettings(cache: MemoryCacheSettings()) }
+            try await store.clearSavedData()
+        }
+    }
+
+    /// Files of Firestore's store on this device.
+    private func savedFiles() throws -> Int {
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let found = FileManager.default.enumerator(at: support.appendingPathComponent("firestore"), includingPropertiesForKeys: [.isRegularFileKey])
+        return (found?.allObjects as? [URL] ?? []).filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }.count
+    }
+
+    private func isCached(account uid: String) async -> Bool {
+        let ref = FirestoreStore.shared.lease().firestore.collection("banks").document("bank-1").collection("accounts").document(uid)
+        return (try? await ref.getDocument(source: .cache))?.exists == true
+    }
+
+    /// The whole path through `Session`, with two windows listening when the person signs out: nothing of Robin's is left on
+    /// the device, and Sam, then Robin again, sign in during the same launch and read from the server.
+    @MainActor
+    func test_signOut_clearsTheSavedData_andTheNextPersonReadsInTheSameLaunch() async throws {
+        try await useSavedDataOnDisk()
+        let name = "EmulatorTests.savedData"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let owners = UserDefaultsSavedDataOwnerStore(defaults: defaults)
+        let session = Session(auth: auth, calls: calls, savedData: SavedDataKeeper(data: FirestoreStore.shared, owners: owners))
+
+        try await auth.signInAsTestUser("member-1")
+        await session.start()
+        guard case .signedIn(let robin) = session.state else { return XCTFail("\(session.state)") }
+        XCTAssertEqual(robin.uid, "member-1")
+        XCTAssertEqual(owners.load(), .person(uid: "member-1"))
+        let otherWindow = FirebaseBankReads(bankId: "bank-1")
+        let first = watch { self.reads.account(uid: "member-1", onChange: $0) }
+        let second = watch { otherWindow.account(uid: "member-1", onChange: $0) }
+        let rows = watch { otherWindow.recentRows(uid: "member-1", limit: 5, onChange: $0) }
+        for box in [first, second] { _ = await waitUntil(box) { if case .loaded = $0 { return true } else { return false } } }
+        _ = await waitUntil(rows) { if case .loaded(let r) = $0 { return !r.isEmpty } else { return false } }
+        let cachedWhileSignedIn = await isCached(account: "member-1")
+        XCTAssertTrue(cachedWhileSignedIn)
+        XCTAssertGreaterThan(try savedFiles(), 0, "the data really is on disk")
+
+        await session.signOut(before: {})
+        XCTAssertEqual(session.state, .signedOut)
+        XCTAssertEqual(owners.load(), .nobody)
+        XCTAssertEqual(try savedFiles(), 0)
+        let cachedAfter = await isCached(account: "member-1")
+        XCTAssertFalse(cachedAfter)
+        let cachedRows = try await FirestoreStore.shared.lease().firestore.collection("banks").document("bank-1")
+            .collection("transactions").whereField("user_id", isEqualTo: "member-1").getDocuments(source: .cache)
+        XCTAssertTrue(cachedRows.isEmpty)
+
+        for (uid, balanceIsPositive) in [("member-2", true), ("member-1", true)] {
+            try await auth.signInAsTestUser(uid)
+            await session.start()
+            guard case .signedIn(let id) = session.state else { return XCTFail("\(session.state)") }
+            XCTAssertEqual(id.uid, uid)
+            let windows = [FirebaseBankReads(bankId: "bank-1"), FirebaseBankReads(bankId: "bank-1")]
+            for window in windows {
+                let mine = watch { window.account(uid: uid, onChange: $0) }
+                let value = await waitUntil(mine) { if case .loaded = $0 { return true } else { return false } }
+                guard case .loaded(let account) = value else { return }
+                XCTAssertEqual(account.balance.value > 0, balanceIsPositive)
+                let page = try await window.rowsPage(uid: uid, after: nil, limit: 1)
+                XCTAssertEqual(page.rows.count, 1)
+            }
+            await session.signOut(before: {})
+            XCTAssertEqual(try savedFiles(), 0)
+        }
+    }
+
+    /// What a window or a slow task still does with reads made before the clear: an answer, never a crash, a hang, or a query
+    /// on the next person's store.
+    func test_readsFromBeforeAClear_answerOffline() async throws {
+        try await useSavedDataOnDisk()
+        try await signIn("member-1")
+        let old = try XCTUnwrap(reads)
+        let live = old.account(uid: "member-1") { _ in }
+        let page = try await old.rowsPage(uid: "member-1", after: nil, limit: 1)
+        XCTAssertNotNil(page.next)
+        let oldDevices = FirebaseDeviceStore()   // of the sign-in that is about to end
+        // A request that can get no answer, open when the store is cleared.
+        try await FirestoreStore.shared.lease().firestore.disableNetwork()
+        let device = Task { try await FirebaseDeviceStore().delete(bankId: "bank-1", uid: "member-1", deviceId: "never-answered") }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await FirestoreStore.shared.clearSavedData()
+        do { try await device.value; XCTFail("no server had it") } catch { XCTAssertEqual(error as? BankError, .offline) }
+
+        do {
+            try await oldDevices.set(bankId: "bank-1", uid: "member-1", deviceId: "late", fields: ["token": .string("t"), "platform": .string("ios"), "updated_at": .timestamp(Date())])
+            XCTFail("a late write of an ended sign-in reached the new store")
+        } catch { XCTAssertEqual(error as? BankError, .offline) }
+
+        live.stop()
+        let late = watch { old.account(uid: "member-1", onChange: $0) }
+        let lateList = watch { old.recentRows(uid: "member-1", limit: 5, onChange: $0) }
+        let a = await waitUntil(late) { if case .loading = $0 { return false } else { return true } }
+        let b = await waitUntil(lateList) { if case .loading = $0 { return false } else { return true } }
+        XCTAssertEqual(a, .failed(.offline))
+        XCTAssertEqual(b, .failed(.offline))
+        do { _ = try await old.rowsPage(uid: "member-1", after: page.next, limit: 1); XCTFail("read on a closed store") }
+        catch { XCTAssertEqual(error as? BankError, .offline) }
+
+        reads = FirebaseBankReads(bankId: "bank-1")
+        let again = await account("member-1")
+        XCTAssertEqual(again?.displayName, "Robin")
+    }
+
+    // MARK: unreadable documents
+
+    /// Writes (or deletes) a document in the Firestore emulator as its owner, which bypasses the rules: the only way to make
+    /// a document the app cannot read, because the server's own writes never produce one.
+    private func emulatorDocument(_ path: String, fields: [String: Any]?) async throws {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:8181/v1/projects/demo-mcduck/databases/(default)/documents/\(path)")!)
+        request.setValue("Bearer owner", forHTTPHeaderField: "Authorization")
+        if let fields {
+            request.httpMethod = "PATCH"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["fields": fields])
+        } else {
+            request.httpMethod = "DELETE"
+        }
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "emulator write of \(path)")
+    }
+
+    /// One made-up account without its balance fields and one made-up pending request without its amount: the readable ones
+    /// still show, each list says how many could not be read, and the bank's held total is not shown as if complete. When
+    /// the documents are gone the lines go and the total is back.
+    @MainActor
+    func test_manager_unreadableAccountAndRequest_areCountedAndSaid_andTheHeldTotalIsNotShownAsComplete() async throws {
+        let accountPath = "banks/bank-1/accounts/unreadable-test-account"
+        let requestPath = "banks/bank-1/withdrawal_tasks/unreadable-test-request"
+        try await emulatorDocument(accountPath, fields: ["displayName": ["stringValue": "Corrupt Test"]])
+        try await emulatorDocument(requestPath, fields: ["status": ["stringValue": "pending"], "user_id": ["stringValue": "member-1"],
+                                                         "created_at": ["timestampValue": "2026-12-01T12:00:00Z"]])
+        var cleaned = false
+        func clean() async {
+            guard !cleaned else { return }
+            cleaned = true
+            try? await emulatorDocument(accountPath, fields: nil)
+            try? await emulatorDocument(requestPath, fields: nil)
+        }
+        addTeardownBlock { await clean() }
+        try await signIn("manager-1")
+
+        let customers = CustomersModel(identity: manager, reads: reads)
+        customers.start()
+        defer { customers.stop() }
+        let requests = RequestsModel(identity: manager, reads: reads, calls: calls)
+        requests.start()
+        defer { requests.stop() }
+        let summary = BankSummaryModel(identity: manager, reads: reads)
+        summary.start()
+        defer { summary.stop() }
+
+        func eventually(_ what: String, _ ok: @MainActor () -> Bool) async {
+            for _ in 0..<200 where !ok() { try? await Task.sleep(nanoseconds: 50_000_000) }
+            XCTAssertTrue(ok(), what)
+        }
+        await eventually("accounts line") { customers.unreadableAccountsText == "1 account could not be read." }
+        await eventually("requests line") { requests.unreadableRequestsText == "1 request could not be read." }
+        guard case .loaded(let rows) = customers.rows else { return XCTFail("customers \(customers.rows)") }
+        XCTAssertTrue(["member-1", "member-2"].allSatisfy { id in rows.contains { $0.id == id } }, "the readable customers still show")
+        XCTAssertFalse(rows.contains { $0.id == "unreadable-test-account" })
+        guard case .loaded(let items) = requests.items else { return XCTFail("requests \(requests.items)") }
+        XCTAssertTrue(items.contains { $0.id == "seed-request-member-1-0001" }, "the readable request still shows")
+        XCTAssertFalse(items.contains { $0.id == "unreadable-test-request" })
+        await eventually("waiting line") { summary.unreadableWaitingTexts.requests == "1 request could not be read." }
+        await eventually("held is not shown as complete") {
+            if case .failed(let e) = summary.held { return e == .retryable(code: "incomplete-accounts", message: "Some accounts could not be read.") }
+            return false
+        }
+
+        await clean()
+        await eventually("lines go away") { customers.unreadableAccountsText == nil && requests.unreadableRequestsText == nil }
+        await eventually("held is back") { if case .loaded = summary.held { return true } else { return false } }
     }
 }

@@ -280,3 +280,161 @@ test('a reversal posted in a later month leaves the earlier statement unchanged'
   assert.equal(s.interestRatePercent, 2);
   assert.match(renderStatement(s, { ...DEC, now: NOW }), /Interest Paid<\/div>\s*<div class="card-value">\$10\.00</);
 });
+
+// ---- the scheduled run never emails the same account twice for a month ----
+const ONCE = { ...DEC, skipEmpty: false, once: true };
+const marker = (uid, ym = '202612') => operationRef(db, BANK, `statement_${uid}_${ym}`).get();
+
+test('a scheduled re-run in the same month sends only what was not sent', async () => {
+  const first = await runStatements(ctx, BANK, ONCE);
+  assert.equal(first.sent, 3);
+  assert.equal((await marker('member-1')).exists, true);
+  const again = await runStatements(ctx, BANK, ONCE);
+  assert.deepEqual(again, {
+    sent: 0, skipped: 3, failed: [], sentUids: [], skippedUids: ['manager-1', 'member-1', 'member-2'],
+  });
+  assert.equal(mails.length, 3);
+});
+
+test('a failed send releases the marker, so a re-run sends it; the others are not sent twice', async () => {
+  let fail = true;
+  ctx.sendEmail = async (to, subject, html) => {
+    if (fail && to === 'member-1@example.com') throw Object.assign(new Error('refused'), { code: 'email/http-500' });
+    mails.push({ to, subject, html });
+  };
+  const first = await runStatements(ctx, BANK, ONCE);
+  assert.deepEqual(first.failed, [{ uid: 'member-1', code: 'email/http-500' }]);
+  assert.equal((await marker('member-1')).exists, false);
+  assert.equal((await marker('member-2')).exists, true);
+  fail = false;
+  const again = await runStatements(ctx, BANK, ONCE);
+  assert.deepEqual([again.sentUids, again.skippedUids], [['member-1'], ['manager-1', 'member-2']]);
+  assert.equal(mails.length, 3);
+});
+
+test('a marker left by a crash between claim and send means no second email', async () => {
+  await operationRef(db, BANK, 'statement_member-2_202612').set({ action: 'statementEmail' });
+  const res = await runStatements(ctx, BANK, ONCE);
+  assert.deepEqual(res.skippedUids, ['member-2']);
+  assert.deepEqual(mails.map((m) => m.to).sort(), ['manager-1@example.com', 'member-1@example.com']);
+});
+
+test('two scheduled runs at once send each account once', async () => {
+  await Promise.all([runStatements(ctx, BANK, ONCE), runStatements(ctx, BANK, ONCE)]);
+  assert.equal(mails.length, 3);
+});
+
+test('an empty month or an account without an email leaves no marker', async () => {
+  await accountRef(db, BANK, 'manager-1').update({ email: null });
+  await runStatements(ctx, BANK, { ...DEC, skipEmpty: true, once: true });
+  for (const uid of ['manager-1', 'member-1', 'member-2']) assert.equal((await marker(uid)).exists, false);
+});
+
+test('the marker is per month', async () => {
+  await runStatements(ctx, BANK, ONCE);
+  const nov = await runStatements(ctx, BANK, { year: 2026, month: 11, skipEmpty: false, once: true });
+  assert.equal(nov.sent, 3);
+  assert.equal((await marker('member-1', '202611')).exists, true);
+});
+
+test('the manager\'s send ignores and leaves the markers: it always sends', async () => {
+  await runStatements(ctx, BANK, ONCE);
+  const res = await sendStatements(ctx, manager, { key: KEY, ...DEC, uid: 'member-1' });
+  assert.deepEqual(res.sentUids, ['member-1']);
+  assert.equal(mails.length, 4);
+  const all = await sendStatements(ctx, manager, { key: 'stmt-key-0000000009', ...DEC });
+  assert.equal(all.sent, 3);
+  assert.equal(mails.length, 7);
+  assert.equal((await marker('member-1')).exists, true);
+});
+
+test('a caller cannot claim a marker key', async () => {
+  await assert.rejects(
+    sendStatements(ctx, manager, { key: 'statement_member-1_202612', ...DEC }),
+    (e) => e.code === 'invalid-argument',
+  );
+});
+
+// ---- a failed send keeps the marker unless the email was surely not sent ----
+const failWith = (code) => async () => { throw Object.assign(new Error('x'), { code }); };
+
+test('after a timeout or a network error the marker stays: the run alarms, a re-run sends nothing more', async () => {
+  for (const code of ['email/timeout', 'email/network', 'weird/unknown']) {
+    // eslint-disable-next-line no-await-in-loop
+    await resetDb();
+    // eslint-disable-next-line no-await-in-loop
+    await seedBank(db, { accounts: { 'manager-1': 0, 'member-1': 0, 'member-2': 0 } });
+    mails.length = 0;
+    const real = ctx.sendEmail;
+    ctx.sendEmail = async (to, s, h) => { if (to === 'member-1@example.com') await failWith(code)(); return real(to, s, h); };
+    // eslint-disable-next-line no-await-in-loop
+    const first = await runStatements(ctx, BANK, ONCE);
+    assert.deepEqual(first.failed, [{ uid: 'member-1', code }]);
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal((await marker('member-1')).exists, true, code);
+    ctx.sendEmail = real;
+    // eslint-disable-next-line no-await-in-loop
+    const again = await runStatements(ctx, BANK, ONCE);
+    assert.deepEqual([again.sent, again.failed, again.unconfirmedUids], [0, [], ['member-1']], code);
+    assert.equal(mails.length, 2); // member-1 got nothing, the others one each
+  }
+});
+
+test('after a refusal or a missing key the marker is released and a re-run sends', async () => {
+  for (const code of ['email/http-500', 'email/http-401', 'email/not-configured']) {
+    // eslint-disable-next-line no-await-in-loop
+    await resetDb();
+    // eslint-disable-next-line no-await-in-loop
+    await seedBank(db, { accounts: { 'manager-1': 0, 'member-1': 0, 'member-2': 0 } });
+    mails.length = 0;
+    const real = ctx.sendEmail;
+    ctx.sendEmail = async (to, s, h) => { if (to === 'member-1@example.com') await failWith(code)(); return real(to, s, h); };
+    // eslint-disable-next-line no-await-in-loop
+    await runStatements(ctx, BANK, ONCE);
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal((await marker('member-1')).exists, false, code);
+    ctx.sendEmail = real;
+    // eslint-disable-next-line no-await-in-loop
+    const again = await runStatements(ctx, BANK, ONCE);
+    assert.deepEqual(again.sentUids, ['member-1'], code);
+    assert.equal('unconfirmedUids' in again, false);
+  }
+});
+
+test('a sent statement marks sent_at; a re-run does not list it as unconfirmed', async () => {
+  await runStatements(ctx, BANK, ONCE);
+  assert.ok((await marker('member-1')).data().sent_at);
+  const again = await runStatements(ctx, BANK, ONCE);
+  assert.equal('unconfirmedUids' in again, false);
+});
+
+test('a marker without sent_at is skipped and listed as unconfirmed, without failing the run', async () => {
+  await operationRef(db, BANK, 'statement_member-2_202612').set({ action: 'statementEmail' });
+  const res = await runStatements(ctx, BANK, ONCE);
+  assert.deepEqual(res.skippedUids, ['member-2']);
+  assert.deepEqual(res.unconfirmedUids, ['member-2']);
+  assert.deepEqual(res.failed, []);
+});
+
+test('a failed sent_at write is logged and neither fails the account nor releases the marker', async () => {
+  const wrap = (obj) => new Proxy(obj, {
+    get: (t, k) => {
+      if (typeof t.path === 'string' && t.path.includes('/operations/statement_') && k === 'update') {
+        return async () => { throw new Error('write failed'); };
+      }
+      const v = t[k];
+      if (typeof v !== 'function') return v;
+      return (...a) => { const r = v.apply(t, a); return r && typeof r === 'object' && typeof r.path === 'string' ? wrap(r) : r; };
+    },
+  });
+  const res = await runStatements({ ...ctx, db: wrap(db) }, BANK, ONCE);
+  assert.equal(res.sent, 3);
+  assert.deepEqual(res.failed, []);
+  assert.equal((await marker('member-1')).exists, true);
+  assert.equal((await marker('member-1')).data().sent_at, undefined);
+});
+
+test('the manager\'s response has no unconfirmedUids', async () => {
+  const res = await sendStatements(ctx, manager, { key: KEY, ...DEC });
+  assert.equal('unconfirmedUids' in res, false);
+});

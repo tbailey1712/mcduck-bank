@@ -3,6 +3,9 @@ import Foundation
 public protocol BankCalling: Sendable {
     /// `signIn` is true only right after the person completed the Google sign-in sheet in this run.
     func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool)
+    /// The check-in at app launch for a person who is already signed in: `createAccount(signIn: false)` with a short limit
+    /// (`Session.launchCheckInTimeout`), so a slow server cannot hold the launch screen for a minute. Nothing else uses the limit.
+    func launchCheckIn() async throws -> (bankId: String, created: Bool)
     func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String
     func cancelWithdrawalRequest(key: OperationKey, requestId: String) async throws
     /// returns the transferId
@@ -22,4 +25,9 @@ public protocol BankCalling: Sendable {
     func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String?
     func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult
     func setupAdmin(key: OperationKey, uid: String) async throws
+}
+
+extension BankCalling {
+    /// Without a transport of its own (fakes, previews) the launch check-in is the ordinary one.
+    public func launchCheckIn() async throws -> (bankId: String, created: Bool) { try await createAccount(signIn: false) }
 }

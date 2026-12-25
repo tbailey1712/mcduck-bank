@@ -131,7 +131,22 @@ Do this for each project (staging, then production) before the merge in the roll
 
 Use only if GitHub Actions is unavailable. For an emergency rollback do not use this section: use the script in "Emergency rollback" below. Always pass `--project`.
 
-Always deploy by hand from a clean checkout of a commit that is on `main`, never from a working tree with edits:
+Always deploy by hand from a clean checkout of a commit that is on `main`, never from a working tree with edits.
+
+A commit older than this version has no `.github/tools/firebase`, so the two lines below that use it fail. Install the tool from `main` first, into a folder outside the checkout, and use that one:
+
+```sh
+git fetch origin main
+repo="$PWD"
+mkdir -p ../firebase-tool && cd ../firebase-tool
+git --git-dir="$repo/.git" show origin/main:.github/tools/firebase/package.json > package.json
+git --git-dir="$repo/.git" show origin/main:.github/tools/firebase/package-lock.json > package-lock.json
+npm ci
+export PATH="$PWD/node_modules/.bin:$PATH"
+cd "$repo"
+```
+
+Then leave out the `npm ci --prefix .github/tools/firebase` and `export PATH` lines in the steps below.
 
 ```sh
 git fetch origin main
@@ -139,7 +154,12 @@ git switch --detach <commit-on-main>
 git status --short            # must print nothing
 git merge-base --is-ancestor HEAD origin/main && echo "on main: OK"
 npm ci --prefix server/functions
+npm ci --prefix .github/tools/firebase
+export PATH="$PWD/.github/tools/firebase/node_modules/.bin:$PATH"
+firebase --version            # must print 15.40.0, the version locked in .github/tools/firebase
 ```
+
+The pipeline installs the Firebase tool the same way (`npm ci`, so its whole dependency tree is locked). To change the version, edit `.github/tools/firebase/package.json`, run `npm install --package-lock-only --ignore-scripts --registry=https://registry.npmjs.org/` there, and commit both files: that is the one place the version lives.
 
 You need `server/functions/.env.<project-id>` with `FROM_EMAIL` and `DEFAULT_BANK_ID` (git-ignored; never commit it), `firebase login` and `gcloud auth login`. Then, in `server/`, in this order: indexes, then functions, then rules.
 
@@ -172,6 +192,26 @@ Why it matters: while the default compute account holds Editor (which includes `
 - *Permission denied at run time* (a callable fails with `PERMISSION_DENIED` in the logs, for example on a user lookup, a claims update, a push send, a Firestore access or a secret): the account lacks a permission. First action: roll back (below) if production, then add that one permission in `server/terraform/identity.tf` (custom role `functionsRuntime`), never a broad role, and apply with the owner's go-ahead. Do not grant the default account's roles to it.
 
 **Rollback (redeploy without the option):** remove `serviceAccount` from the shared options in `index.js` (or roll back to an older commit) and deploy. The test in `server/functions/test/unit/index.test.js` that asserts every function runs as `functions-runtime` must change in the same pull request, or CI fails. Removing the option alone is recognised as a rollback by the verify step (it looks at the option's use, not at the constant). The functions return to the default compute account and the CLI re-points each invoker to it. Then `align-schedules.js` moves the four job tokens back to the account their functions run as (the pipeline does it; by hand and in the emergency rollback it is part of the steps). The verify step run with the older `index.js` reports a job token that differs from its function's account, so a missed job shows up. The account and its grants can stay.
+
+## Re-run a scheduled job
+
+Each of the four jobs can be run again by hand. Cloud Scheduler calls the function the same way it does on schedule:
+
+```sh
+gcloud scheduler jobs run firebase-schedule-rateCheck-us-central1 --location=us-central1 --project=<project-id>
+gcloud scheduler jobs run firebase-schedule-payInterest-us-central1 --location=us-central1 --project=<project-id>
+gcloud scheduler jobs run firebase-schedule-sendMonthlyStatements-us-central1 --location=us-central1 --project=<project-id>
+gcloud scheduler jobs run firebase-schedule-reconcile-us-central1 --location=us-central1 --project=<project-id>
+```
+
+Look at the bank's `job_logs` afterwards.
+
+**Runs made before this version.** Jobs that ran on the older server left no statement markers and no zero-interest records. If a month's jobs ran on the older version, do not re-run that month's statements (resend to one person instead, below): with no markers, a re-run would email everyone again. Re-running interest for such a month may also pay an account that had nothing to pay on the 1st, because no zero record says it was already looked at.
+
+- **Interest: re-run it within the same Central month.** Each account is paid at most once per month, and the month is taken from the clock when the job runs. Run in the same month, it pays only the accounts that failed and skips the rest. An account with nothing to pay (a zero or negative balance, or interest that rounds to zero) is recorded as done for the month, so it is not paid later in the month on a balance that has grown. The exception is a 0% rate: nothing is recorded then, so after correcting a mistaken zero rate you can run the job again in the same month and it pays everyone. Run after midnight on the 1st of the next month, the job pays that month instead, and the missed month is never paid. The nightly reconcile reports `Interest has not run this month` and fails (so you get the alert email every night) until a `payInterest` run succeeds.
+- **Statements: a re-run sends only what was not sent.** Before each email the job records that it is sending that account's statement for that month. An account already recorded is skipped. After a send the record gets a `sent_at` time. If the email service refused the message (or no key is set), the record is removed and the next run sends it. After a timeout, a network error or any unknown error the message may still have been delivered, so the record stays and the account is listed under `failed` (the job fails and alerts you). If the function is killed between recording and sending, that one email is lost and never sent twice. In both cases the next run skips the account and lists it under `unconfirmedUids` in the job log result (a record without `sent_at`): check whether that person got it, and if not, resend it as below.
+- **Resend one person's statement.** A manager uses "send statements" in the app and picks the person: that always sends and ignores the records. Or call the `sendStatements` callable with that `uid`, a new `key`, and the `year` and `month`.
+- **Reconcile** changes no money and can be run any number of times. It fails the run whenever an account does not match its ledger.
 
 ## Roll back
 

@@ -71,4 +71,6 @@ function isValidBusinessDate(text, now) {
   return text <= today;
 }
 
-module.exports = { businessDateOf, isValidBusinessDate, monthKey, monthRange, previousMonth };
+module.exports = {
+  businessDateOf, centralParts, isValidBusinessDate, monthKey, monthRange, previousMonth,
+};

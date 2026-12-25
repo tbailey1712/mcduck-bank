@@ -5,12 +5,12 @@ import FirebaseAuth
 /// Switches on the session: sign-in, working, failure, or the signed-in tabs.
 struct RootView: View {
     let session: Session
+    let offline: OfflineNotice
+    let connectivity: ConnectivityWatcher
     let auth: FirebaseAuthClient
     let calls: BankCalling
     let push: PushCoordinator
     @Environment(\.scenePhase) private var scenePhase
-    /// Runs while someone is signed in: when the connection returns and the session opened from saved data, it verifies.
-    @State private var connectivity = ConnectivityWatcher()
 
     #if DEBUG
     /// Screenshots only (emulator environment): `-standInRole manager|member` shows this screen for Pat or Robin on the
@@ -28,7 +28,7 @@ struct RootView: View {
             #if DEBUG
             if let id = Self.standInIdentity {
                 SignedInView(identity: id, reads: Self.standInBank, calls: Self.standInBank, session: PreviewSigningOut(),
-                             push: push, photoURL: nil, onSignOut: {})
+                             push: push, offline: offline, photoURL: nil, onSignOut: {})
             } else { realContent }
             #else
             realContent
@@ -36,6 +36,10 @@ struct RootView: View {
         }
         .background(Theme.surface)
         .preferredColorScheme(.dark)
+        #if DEBUG
+        // `-offlineNotice` (screenshots only): the line, as when the device has no connection; the real path monitor is ignored.
+        .onAppear { if DebugLaunch.arguments.contains("-offlineNotice") { offline.setDeviceOnline(false) } }
+        #endif
         .task { await launch() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -45,6 +49,8 @@ struct RootView: View {
             }
         }
         .onChange(of: session.state) { _, state in sessionChanged(state) }
+        // The line follows the session: unverified until the bank has answered the check-in.
+        .onChange(of: session.isUnverified, initial: true) { _, unverified in offline.setSessionUnverified(unverified) }
         .sheet(isPresented: Binding(get: { push.showsPrePrompt }, set: { if !$0 { push.notNow() } })) {
             NotificationPromptView(onAllow: { Task { await push.allow() } }, onNotNow: { push.notNow() })
                 .macSheetSize(height: 460)
@@ -63,8 +69,9 @@ struct RootView: View {
                 FailureView(error: error, onRetry: retry, onSignOut: signOut)
             case .signedIn(let identity):
                 SignedInView(identity: identity, reads: Self.liveReads(FirebaseBankReads(bankId: identity.bankId, reporter: AppReporting.shared)), calls: Self.liveCalls(calls),
-                             session: session, push: push, photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
-                    .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)")
+                             session: session, push: push, offline: offline, photoURL: Auth.auth().currentUser?.photoURL, onSignOut: signOut)
+                    // The generation: a hidden window may never have drawn the sign-out, and its models' listeners ended with it.
+                    .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)|\(session.signInGeneration)")
             }
         }
     }
@@ -72,13 +79,9 @@ struct RootView: View {
     /// Registers the device after sign-in. A failed state keeps the device row (its sign-out still removes it);
     /// a finished sign-out, or a launch that ended with nobody signed in, drops a tap that was waiting.
     private func sessionChanged(_ state: Session.State) {
-        if case .signedIn = state {
-            connectivity.start { if session.isUnverified { Task { await session.refreshRole() } } }
-        } else {
-            connectivity.stop()
-        }
         switch state {
         case .signedIn(let identity):
+            watchConnection(signedIn: true)
             Task {
                 await push.signedIn(identity)
                 #if DEBUG
@@ -87,11 +90,17 @@ struct RootView: View {
             }
         case .signedOut, .registrationClosed:
             push.signedOut()
+            watchConnection(signedIn: false)
         case .failed:
             push.launchEndedSignedOut()
+            watchConnection(signedIn: false)
         case .working:
             break
         }
+    }
+
+    private func watchConnection(signedIn: Bool) {
+        connectivity.start(signedIn: signedIn)   // the app's one watcher: see McDuckBankApp
     }
 
     #if DEBUG
@@ -165,7 +174,11 @@ struct RootView: View {
         #endif
         await session.start()
         // A tap that opened the app waits for the sign-in; if there is none, it is dropped.
-        if case .signedIn = session.state {} else { push.launchEndedSignedOut() }
+        if case .signedIn = session.state {} else {
+            push.launchEndedSignedOut()
+            watchConnection(signedIn: false)   // no state change announces a launch that stays signed out
+            await push.retryRegistration()     // the last sign-out's token, if its removal was never confirmed
+        }
     }
 }
 
@@ -175,6 +188,7 @@ struct SignedInView: View {
     let photoURL: URL?
     let calls: BankCalling
     let push: PushCoordinator
+    let offline: OfflineNotice
     let onSignOut: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     /// Which sending sheets are open (see `SheetGate`): a notification tap waits for them, and so does Sign Out.
@@ -209,7 +223,8 @@ struct SignedInView: View {
     private let reads: BankReading
 
     init(identity: Identity, reads: BankReading, calls: BankCalling, session: SigningOut, push: PushCoordinator,
-         photoURL: URL?, onSignOut: @escaping () -> Void) {
+         offline: OfflineNotice, photoURL: URL?, onSignOut: @escaping () -> Void) {
+        self.offline = offline
         self.identity = identity
         self.calls = calls
         self.push = push
@@ -273,10 +288,19 @@ struct SignedInView: View {
     private var requestsBadge: Int { requests?.badgeCount ?? 0 }
 
     var body: some View {
-        Group {
-            if usesSidebar { sidebarLayout } else { tabLayout }
+        // The offline line takes real space above the layout (an inset would not reach inside a TabView or a split view and would
+        // cover titles and buttons). It is the first child of a stack whose second child is always the layout, so the layout's
+        // identity does not change when the line comes or goes: an open sheet, a scroll position and a navigation path survive.
+        // While a sending sheet is open the line waits, so nothing moves under a person who is typing or whose send is in flight.
+        VStack(spacing: 0) {
+            if offline.isShown && gate.mayFollowRoute { OfflineLine(text: offline.text) }
+            Group {
+                if usesSidebar { sidebarLayout } else { tabLayout }
+            }
         }
         .tint(Theme.gold)
+        // The connection or the session came back: totals whose last load failed are read again (and only those).
+        .onChange(of: offline.recoveries) { _, _ in home?.reloadFailedTotals(); summary?.reloadFailedTotals() }
         .environment(gate)
         // The Mac app-menu Sign Out: offered only with nobody mid-send, and it asks the same question the Profile button asks.
         .focusedSceneValue(\.signOutAction, profile.canSignOut && (settings?.canSignOut ?? true) && gate.mayOfferSignOut ? { confirmingSignOut = true } : nil)
@@ -422,6 +446,12 @@ private struct NoNewAuditEntries: BankReading {
     }
     func pendingRequests(onChange: @escaping (Loadable<[WithdrawalRequest]>) -> Void) -> Listening { inner.pendingRequests(onChange: onChange) }
     func pendingRateChanges(onChange: @escaping (Loadable<[RateChange]>) -> Void) -> Listening { inner.pendingRateChanges(onChange: onChange) }
+    func accountsListed(onChange: @escaping (Loadable<Listed<Account>>) -> Void) -> Listening { inner.accountsListed(onChange: onChange) }
+    func requestsListed(uid: String, status: RequestStatus, onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening {
+        inner.requestsListed(uid: uid, status: status, onChange: onChange)
+    }
+    func pendingRequestsListed(onChange: @escaping (Loadable<Listed<WithdrawalRequest>>) -> Void) -> Listening { inner.pendingRequestsListed(onChange: onChange) }
+    func pendingRateChangesListed(onChange: @escaping (Loadable<Listed<RateChange>>) -> Void) -> Listening { inner.pendingRateChangesListed(onChange: onChange) }
     func recentRows(uid: String, limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
         inner.recentRows(uid: uid, limit: limit, onChange: onChange)
     }

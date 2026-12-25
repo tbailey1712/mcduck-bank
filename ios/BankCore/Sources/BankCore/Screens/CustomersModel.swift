@@ -51,6 +51,8 @@ public final class CustomersModel {
     /// The accounts as listed (same order as `rows`); empty until they have loaded.
     public private(set) var accounts: [Account] = []
     public private(set) var houseUid: String?
+    /// "1 account could not be read." under the list when the accounts listener skipped some; nil when none (or not loaded).
+    public private(set) var unreadableAccountsText: String?
     private var pendingState: Loadable<[WithdrawalRequest]> = .loading
     private var accountsState: Loadable<[Account]> = .loading
 
@@ -82,11 +84,11 @@ public final class CustomersModel {
         generation += 1
         let gen = generation
         listeners = [
-            reads.accounts { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "accounts"); self.accountsState = value; self.rebuild() }
+            reads.accountsListed { [weak self] value in
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "accounts"); self.accountsListed(value); self.rebuild() }
             },
-            reads.pendingRequests { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.pendingState = value; self.rebuild() }
+            reads.pendingRequestsListed { [weak self] value in
+                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.failures.failed(value, action: "pending"); self.pendingState = value.mapLoaded(\.items); self.rebuild() }
             },
             reads.settings { [weak self] value in
                 MainActor.assumeIsolated {
@@ -111,11 +113,21 @@ public final class CustomersModel {
         stop()
         accountsState = .loading
         pendingState = .loading
+        unreadableAccountsText = nil
         rebuild()
         start()
     }
 
     private func live(_ gen: Int) -> Bool { gen == generation && started }
+
+    private func accountsListed(_ value: Loadable<Listed<Account>>) {
+        accountsState = value.mapLoaded(\.items)
+        if case .loaded(let l) = value {
+            unreadableAccountsText = DisplayText.couldNotBeRead(l.skipped, one: "account", many: "accounts")
+        } else {
+            unreadableAccountsText = nil
+        }
+    }
 
     private func rebuild() {
         switch accountsState {

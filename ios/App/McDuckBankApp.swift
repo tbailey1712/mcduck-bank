@@ -14,8 +14,13 @@ struct McDuckBankApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     #endif
     @State private var session: Session
+    /// One for the whole app: every window shows the same offline line.
+    @State private var offline: OfflineNotice
     private let auth: FirebaseAuthClient
     private let calls: FirebaseBankCalls
+    /// One watcher for the whole app, owned here and not by any window. It feeds the shared offline notice and verifies a session
+    /// opened from saved data; an unconfirmed push-token removal is retried when the connection returns.
+    private let connectivity: ConnectivityWatcher
 
     init() {
         AppReporting.startIfConfigured()
@@ -25,13 +30,30 @@ struct McDuckBankApp: App {
         let calls = FirebaseBankCalls(reporter: AppReporting.shared)
         self.auth = auth
         self.calls = calls
-        _session = State(initialValue: Session(auth: auth, calls: calls, reporter: AppReporting.shared,
-                                                    identityStore: UserDefaultsIdentityStore()))
+        let session = Session(auth: auth, calls: calls, reporter: AppReporting.shared,
+                              identityStore: UserDefaultsIdentityStore(),
+                              savedData: Self.savedDataKeeper(),
+                              clearNotices: { SystemNotificationSystem().clearDelivered() })
+        let offline = OfflineNotice()
+        let push = PushBridge.shared.coordinator
+        connectivity = ConnectivityWatcher(
+            onUsable: {
+                #if DEBUG
+                if DebugLaunch.arguments.contains("-offlineNotice") { return }   // screenshots: the line stays up
+                #endif
+                offline.setDeviceOnline($0)
+            },
+            onSatisfied: {
+                if session.isUnverified { Task { await session.refreshRole() } }
+                Task { await push.connectionReturned() }
+            })
+        _session = State(initialValue: session)
+        _offline = State(initialValue: offline)
     }
 
     var body: some Scene {
         WindowGroup {
-            RootView(session: session, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
+            RootView(session: session, offline: offline, connectivity: connectivity, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
                 // Google sign-in returns through the app's reversed-client-id URL scheme.
                 .onOpenURL { url in _ = GIDSignIn.sharedInstance.handle(url) }
                 #if os(macOS)
@@ -47,6 +69,22 @@ struct McDuckBankApp: App {
         #endif
     }
 
+    /// Not in a test host: its launch would clear the store under the tests that are using it.
+    private static func savedDataKeeper() -> SavedDataKeeper? {
+        guard !AppReporting.isRunningTests else { return nil }
+        return SavedDataKeeper(data: FirestoreStore.shared, owners: UserDefaultsSavedDataOwnerStore(), reporter: AppReporting.shared)
+    }
+
+    #if DEBUG
+    nonisolated static func emulatorFirestoreSettings(cache: LocalCacheSettings & NSObject) -> FirestoreSettings {
+        let settings = FirestoreSettings()
+        settings.host = "127.0.0.1:8181"
+        settings.isSSLEnabled = false
+        settings.cacheSettings = cache
+        return settings
+    }
+    #endif
+
     static func configureFirebase(for environment: AppEnvironment) {
         switch environment {
         case .emulator:
@@ -59,11 +97,8 @@ struct McDuckBankApp: App {
             FirebaseApp.configure(options: options)
 
             Auth.auth().useEmulator(withHost: "127.0.0.1", port: 9099)
-            let settings = Firestore.firestore().settings
-            settings.host = "127.0.0.1:8181"
-            settings.isSSLEnabled = false
-            settings.cacheSettings = MemoryCacheSettings()
-            Firestore.firestore().settings = settings
+            FirestoreStore.shared.setSettings { emulatorFirestoreSettings(cache: MemoryCacheSettings()) }
+            FirestoreStore.shared.open()
             Functions.functions(region: "us-central1").useEmulator(withHost: "127.0.0.1", port: 5001)
             #else
             fatalError("The emulator environment exists only in Debug builds.")

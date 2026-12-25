@@ -66,6 +66,8 @@ public protocol NotificationSystem: NotificationStatus {
     func requestAuthorization() async -> Bool
     /// Asks the system for a push token (it answers later, through the app delegate).
     func registerForRemoteNotifications() async
+    /// Removes this app's delivered notifications from the system's list and sets the badge to zero.
+    func clearDelivered()
 }
 
 /// The push service's token for this installation.
