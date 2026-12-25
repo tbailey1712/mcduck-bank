@@ -170,13 +170,18 @@ public final class PushCoordinator {
     }
 
     /// After an unconfirmed delete the token held may still belong to the previous person: invalidate it before any registration.
-    /// Waits for a delete that is already running, whoever started it.
+    /// Waits for a delete that is already running, whoever started it. If that one fails it is tried once more: it may have
+    /// started before the connection came back.
     private func settleStaleToken() async {
         guard memory.deleteUnconfirmed || deletion != nil else { return }
         token = nil
         writtenToken = nil
+        let joined = deletion != nil
         let mark = unconfirmedMark
-        if await deleteToken().value { confirm(mark) }
+        if await deleteToken().value { confirm(mark); return }
+        guard joined, memory.deleteUnconfirmed else { return }
+        let again = unconfirmedMark
+        if await deleteToken().value { confirm(again) }
     }
 
     private func deleteToken() -> Task<Bool, Never> {

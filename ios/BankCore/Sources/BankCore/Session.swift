@@ -52,6 +52,9 @@ public final class Session {
     /// Signed in from the identity saved on this device because the bank could not be reached at launch. The data shown is only
     /// what is cached here; the next time the app is active the check-in runs again and this turns false. False in every other state.
     public private(set) var isUnverified = false
+    /// Raised each time the saved data's store is closed with nobody signed in (every completed sign-out). A window's signed-in
+    /// screen must be made again when it changes, even for the same person: listeners from before it are dead.
+    public private(set) var signInGeneration = 0
 
     @ObservationIgnored private let auth: AuthClient
     @ObservationIgnored private let calls: BankCalling
@@ -107,6 +110,7 @@ public final class Session {
         state = .working
         epoch += 1
         let e = epoch
+        if auth.currentUid == nil { savedData?.nobodyIsSignedIn() }
         do {
             try await auth.signInWithGoogle()
         } catch is SignInCancelled {
@@ -188,6 +192,7 @@ public final class Session {
         lastCheckIn = nil
         signOutPending = !clean
         var clean = clean
+        if clean { signInGeneration += 1 }
         if clean, let savedData {
             state = .working
             await savedData.clear()   // on failure the keeper remembers: see `clearLeftovers` and `prepare`
@@ -207,6 +212,7 @@ public final class Session {
         epoch += 1
         let e = epoch
         state = .working
+        signInGeneration += 1
         clearNotices()
         await savedData.clear()
         if e == epoch { state = before }
@@ -222,11 +228,11 @@ public final class Session {
         state = .working
         guard let uid = auth.currentUid else { state = .signedOut; return }
         if let savedData {
-            let ready = await savedData.prepare(for: uid, freshSignIn: freshSignIn)
+            let ready = await savedData.prepare(for: uid, freshSignIn: freshSignIn, isCurrent: { self.epoch == e })
             guard e == epoch else { return }
             guard ready else {
                 state = .failed(.retryable(code: "saved-data-not-cleared",
-                    message: "The last person's data is still on this device. Try again, or close the app and open it again."))
+                    message: "Saved data on this device could not be cleared yet. Try again, or close the app and open it again."))
                 return
             }
         }

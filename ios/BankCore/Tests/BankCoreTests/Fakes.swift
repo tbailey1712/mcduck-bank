@@ -745,6 +745,8 @@ final class FakePushTokens: PushTokenControl, @unchecked Sendable {
     var fetched: String? { get { lock.withLock { _fetched } } set { lock.withLock { _fetched = newValue } } }
     var failDelete: Bool { get { lock.withLock { _failDelete } } set { lock.withLock { _failDelete = newValue } } }
     private var _deleteGate: Gate?
+    /// Set: only calls up to this number fail, and `failDelete` is not looked at.
+    var failFirstDeletes: Int?
     /// The next deleteToken waits on the gate (one shot) before it answers.
     func holdDelete() -> Gate { let g = Gate(); lock.withLock { _deleteGate = g }; return g }
     func deleteToken() async throws {
@@ -753,8 +755,9 @@ final class FakePushTokens: PushTokenControl, @unchecked Sendable {
             defer { _deleteGate = nil }
             return _deleteGate
         }
+        let mine = events.count
         await gate?.wait()
-        if failDelete { throw BankError.offline }
+        if let first = failFirstDeletes { if mine <= first { throw BankError.offline } } else if failDelete { throw BankError.offline }
     }
     func currentToken() async throws -> String? { lock.withLock { _events.append("fetch"); return _fetched } }
 }

@@ -555,6 +555,24 @@ final class PushCoordinatorTests: XCTestCase {
         XCTAssertTrue(r.memory.deleteUnconfirmed)
     }
 
+    /// The delete that is running was started without a connection and is about to fail: the network's return is not used up by it.
+    func test_connectionReturned_duringAFailingDelete_triesOnceMore() async {
+        for succeeds in [true, false] {
+            let r = leftUnconfirmed()
+            r.tokens.failDelete = true
+            let gate = r.tokens.holdDelete()
+            let first = Task { @MainActor in await r.push.retryRegistration() }
+            await gate.waitUntilEntered()
+            let back = Task { @MainActor in await r.push.connectionReturned() }
+            for _ in 0..<50 { await Task.yield() }
+            r.tokens.failFirstDeletes = succeeds ? 1 : nil
+            gate.release()
+            await first.value; await back.value
+            XCTAssertEqual(r.tokens.events, ["deleteToken", "deleteToken"])
+            XCTAssertEqual(r.memory.deleteUnconfirmed, !succeeds)
+        }
+    }
+
     func test_signedOutRetryThatSucceeds_removesWhatArrivedMeanwhile() async {
         let r = leftUnconfirmed()
         r.tokens.failDelete = true

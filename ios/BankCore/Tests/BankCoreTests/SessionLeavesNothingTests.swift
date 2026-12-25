@@ -245,6 +245,96 @@ final class SessionLeavesNothingTests: XCTestCase {
         XCTAssertEqual(s.load(), .unknown)
         s.save(.person(uid: "member-1")); XCTAssertEqual(s.load(), .person(uid: "member-1"))
         s.save(.nobody); XCTAssertEqual(s.load(), .nobody)
+        s.save(.somebody); XCTAssertEqual(s.load(), .somebody)
         s.save(.unknown); XCTAssertEqual(s.load(), .unknown)
+    }
+
+    // MARK: fix round 1
+
+    /// Updated from a version that kept no owner, with nobody signed in, and the clear fails: whoever signs in is not let in by
+    /// a second try or a relaunch.
+    func test_unknownLeftovers_failedClear_nobodyGetsInByTryingAgainOrRelaunching() async {
+        for relaunch in [false, true] {
+            for launchedSignedOut in [true, false] {
+                let r = Rig(uid: nil, owner: .unknown)
+                r.data.fail = true
+                if launchedSignedOut { await r.session.start() }
+                await r.signInAs("member-2")
+                guard case .failed(.retryable) = r.session.state else { return XCTFail("\(r.session.state)") }
+                let session = relaunch ? r.makeSession() : r.session
+                await session.start()
+                guard case .failed(.retryable) = session.state else { return XCTFail("let in: \(session.state)") }
+                XCTAssertEqual(r.owners.load(), .somebody)
+                r.data.fail = false
+                await session.start()
+                guard case .signedIn = session.state else { return XCTFail("\(session.state)") }
+                XCTAssertEqual(r.owners.load(), .person(uid: "member-2"))
+            }
+        }
+    }
+
+    /// Killed after the Google sign-in, before the clear ended: the mark was already on the device.
+    func test_unknownLeftovers_areMarkedBeforeTheGoogleSheetOpens() async {
+        let r = Rig(uid: nil, owner: .unknown)
+        let gate = r.auth.holdSignIn()
+        let t = Task { @MainActor in await r.session.signIn() }
+        await gate.waitUntilEntered()
+        XCTAssertEqual(r.owners.load(), .somebody)
+        gate.release()
+        await t.value
+        XCTAssertEqual(r.data.clears, 1)
+    }
+
+    func test_signInGeneration_risesWithEachCompletedSignOut_only() async {
+        let r = Rig(uid: "member-1", owner: .person(uid: "member-1"))
+        await r.session.start()
+        await r.session.refreshRole()
+        XCTAssertEqual(r.session.signInGeneration, 0)
+        r.auth.signOutFailures = 2
+        await r.session.signOut(before: {})
+        XCTAssertEqual(r.session.signInGeneration, 0, "not completed")
+        await r.session.start()
+        XCTAssertEqual(r.session.signInGeneration, 1)
+        await r.signInAs("member-1")
+        XCTAssertEqual(r.session.signInGeneration, 1)
+        await r.session.signOut(before: {})
+        XCTAssertEqual(r.session.signInGeneration, 2)
+    }
+
+    /// Firebase dropped the user without a sign-out, and another window's launch then clears what was left.
+    func test_signInGeneration_risesWhenLeftoversAreCleared() async {
+        let r = Rig(uid: "member-1", owner: .person(uid: "member-1"))
+        r.calls.inner.enqueueError(.createAccount, BankError.notSignedIn)
+        await r.session.start()
+        r.auth.setUid(nil)
+        await r.session.start()
+        XCTAssertEqual(r.data.clears, 1)
+        XCTAssertEqual(r.session.signInGeneration, 1)
+    }
+
+    /// Signed out while the clear before their first read was running: they are not recorded as the owner.
+    func test_signedOutWhilePreparing_isNotRecordedAsOwner() async {
+        let r = Rig(uid: nil, owner: .person(uid: "member-1"))
+        let gate = r.data.hold()
+        r.auth.signInUid = "member-2"
+        let signIn = Task { @MainActor in await r.session.signIn() }
+        await gate.waitUntilEntered()
+        let out = Task { @MainActor in await r.session.signOut(before: {}) }
+        for _ in 0..<100 { await Task.yield() }
+        gate.release()
+        await signIn.value; await out.value
+        XCTAssertEqual(r.session.state, .signedOut)
+        XCTAssertEqual(r.owners.load(), .nobody)
+    }
+
+    func test_notClearedMessage_doesNotSayWhoseDataItIs() async {
+        let r = Rig(uid: "member-1", owner: .person(uid: "member-1"), limit: .milliseconds(50))
+        await r.session.start()
+        let gate = r.data.hold()
+        await r.session.signOut(before: {})
+        await r.signInAs("member-1")
+        guard case .failed(let error) = r.session.state else { return XCTFail("\(r.session.state)") }
+        XCTAssertFalse(error.message.contains("person"), error.message)
+        gate.release()
     }
 }

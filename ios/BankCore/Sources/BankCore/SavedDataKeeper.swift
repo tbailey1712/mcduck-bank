@@ -12,6 +12,8 @@ public enum SavedDataOwner: Equatable, Sendable {
     case unknown
     /// Cleared, and nobody has signed in since.
     case nobody
+    /// Somebody's data from before the app kept track, with nobody signed in: nobody may read it, so it is clean for no one.
+    case somebody
     case person(uid: String)
 }
 
@@ -20,10 +22,11 @@ public protocol SavedDataOwnerStore: Sendable {
     func save(_ owner: SavedDataOwner)
 }
 
-/// One string in `UserDefaults`: the uid, or empty for nobody.
+/// One string in `UserDefaults`: the uid, empty for nobody, or a mark that is no uid for somebody unknown.
 public final class UserDefaultsSavedDataOwnerStore: SavedDataOwnerStore, @unchecked Sendable {
     private let defaults: UserDefaults
     private let key: String
+    private static let somebody = "?somebody"
 
     public init(defaults: UserDefaults = .standard, key: String = "com.mcducklabs.mcduckbank.savedDataOwner") {
         self.defaults = defaults
@@ -32,6 +35,7 @@ public final class UserDefaultsSavedDataOwnerStore: SavedDataOwnerStore, @unchec
 
     public func load() -> SavedDataOwner {
         guard let text = defaults.string(forKey: key) else { return .unknown }
+        if text == Self.somebody { return .somebody }
         return text.isEmpty ? .nobody : .person(uid: text)
     }
 
@@ -39,6 +43,7 @@ public final class UserDefaultsSavedDataOwnerStore: SavedDataOwnerStore, @unchec
         switch owner {
         case .unknown: defaults.removeObject(forKey: key)
         case .nobody: defaults.set("", forKey: key)
+        case .somebody: defaults.set(Self.somebody, forKey: key)
         case .person(let uid): defaults.set(uid, forKey: key)
         }
     }
@@ -69,9 +74,16 @@ public final class SavedDataKeeper {
     /// With nobody signed in: true when there may be something to clear.
     public var mayHoldLeftovers: Bool { clearing != nil || owners.load() != .nobody }
 
+    /// Nobody is signed in, so data with no recorded owner can no longer be taken for the next person's own. Recorded before the
+    /// clear, so a failure, a second try or a relaunch does not forget it.
+    public func nobodyIsSignedIn() {
+        if owners.load() == .unknown { owners.save(.somebody) }
+    }
+
     /// Deletes the saved copy. False when that failed or is taking too long.
     @discardableResult
     public func clear() async -> Bool {
+        nobodyIsSignedIn()   // whoever's it is, it is on its way out
         let job = clearing ?? Task { @MainActor in
             var done = false
             do {
@@ -90,18 +102,19 @@ public final class SavedDataKeeper {
 
     /// Before `uid` reads anything: true when the saved copy is theirs or empty. Somebody else's copy is cleared first; the
     /// person's own copy never is. An unknown owner at a launch is the person who was already signed in; at a fresh sign-in it
-    /// could be anybody.
-    public func prepare(for uid: String, freshSignIn: Bool) async -> Bool {
+    /// could be anybody. A sign-in that is no longer current by the end is not recorded as the owner (and gets false).
+    public func prepare(for uid: String, freshSignIn: Bool, isCurrent: () -> Bool = { true }) async -> Bool {
         if let clearing { _ = await answer(of: clearing) }
-        guard clearing == nil else { return false }
+        guard clearing == nil, isCurrent() else { return false }
         let clean: Bool
         switch owners.load() {
         case .nobody: clean = true
         case .person(let owner): clean = owner == uid
         case .unknown: clean = !freshSignIn
+        case .somebody: clean = false
         }
         if !clean {
-            guard await clear() else { return false }
+            guard await clear(), isCurrent() else { return false }
         }
         owners.save(.person(uid: uid))
         return true
