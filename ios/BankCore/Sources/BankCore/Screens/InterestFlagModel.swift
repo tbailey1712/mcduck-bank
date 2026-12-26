@@ -24,7 +24,11 @@ public final class InterestFlagModel {
     public init(uid: String, customers: CustomersModel, calls: BankCalling, reporter: ErrorReporting = NoOpReporter()) {
         self.uid = uid; self.customers = customers; self.calls = calls
         self.failures = FailureReporter(screen: "customer", reporter: reporter)
-        customers.observeAccounts { [weak self] in self?.dropSettledAttempt() }
+        customers.observeAccounts { [weak self] in
+            guard let self else { return false }
+            self.dropSettledAttempt()
+            return true
+        }
     }
 
     /// The account shows what an unconfirmed attempt asked for: its outcome is known and its key is spent, so a later
@@ -92,7 +96,6 @@ public final class InterestFlagModel {
         attempt = nil
         isChanging = true
         failure = nil
-        defer { isChanging = false }
         do {
             try await current.operation.send()
         } catch {
@@ -105,5 +108,8 @@ public final class InterestFlagModel {
             }
             failure = e
         }
+        isChanging = false
+        // The account may have shown the asked-for value while the call was out; then the outcome is known.
+        dropSettledAttempt()
     }
 }

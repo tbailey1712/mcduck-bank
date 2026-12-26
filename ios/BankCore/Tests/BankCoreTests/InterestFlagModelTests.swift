@@ -125,6 +125,42 @@ final class InterestFlagModelTests: XCTestCase {
         XCTAssertNil(m.failureText)
     }
 
+    func test_valueShownWhileTheCallIsOut_thenOfflineReply_isSettled() async {
+        let (m, reads, calls) = loaded()
+        let held = calls.enqueuePending(.setInterestBearing)
+        let t = Task { await m.set(false) }
+        await held.waitUntilEntered()
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", interest: false), account("manager-1", "Pat", interest: false)]))
+        held.fail(BankError.offline)
+        await t.value
+        XCTAssertFalse(m.outcomeUnknown)
+        XCTAssertNil(m.failureText)
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", interest: true), account("manager-1", "Pat", interest: false)]))
+        await m.set(false)
+        let s = sent(calls)
+        XCTAssertEqual(s.count, 2)
+        XCTAssertNotEqual(s[0].key, s[1].key)
+    }
+
+    func test_observersAreReleasedWithTheirModel_andTwoModelsBothWork() async {
+        let reads = FakeBankReading(), calls = FakeBankCalling()
+        let customers = CustomersModel(identity: pat, reads: reads, timeZone: TimeZone(identifier: "America/Chicago")!)
+        customers.start()
+        reads.settingsListeners.push(.loaded(settings()))
+        let accounts = [account("member-1", "Robin"), account("member-2", "Sam"), account("manager-1", "Pat", interest: false)]
+        var a: InterestFlagModel? = InterestFlagModel(uid: "member-1", customers: customers, calls: calls)
+        let b = InterestFlagModel(uid: "member-2", customers: customers, calls: calls)
+        reads.accountsListeners.push(.loaded(accounts))
+        XCTAssertEqual(customers.accountObserverCount, 2)
+        await a?.set(false)
+        await b.set(false)
+        XCTAssertEqual(sent(calls).map(\.uid), ["member-1", "member-2"])
+        a = nil
+        reads.accountsListeners.push(.loaded(accounts))
+        XCTAssertEqual(customers.accountObserverCount, 1)
+        _ = b
+    }
+
     func test_waitsForTheHouseUid_beforeAllowingAChange() async {
         let (m, reads, calls) = make(uid: "manager-1")
         reads.accountsListeners.push(.loaded([account("member-1", "Robin"), account("manager-1", "Pat", interest: false)]))
