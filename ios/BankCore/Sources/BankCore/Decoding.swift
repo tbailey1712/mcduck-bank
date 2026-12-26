@@ -30,7 +30,8 @@ public enum Decode {
         guard held.value >= 0 else { throw DecodeError(path: r.path, field: "held_cents") }
         return Account(id: id, displayName: r.optString("displayName") ?? "", email: r.optString("email") ?? "",
                        balance: try r.cents("balance_cents"), held: held,
-                       photoURL: httpsURL(r.optString("photoURL")), lastLoginAt: r.optDate("last_login_at"))
+                       photoURL: httpsURL(r.optString("photoURL")), lastLoginAt: r.optDate("last_login_at"),
+                       interestBearing: (try? r.bool("interest_bearing")) == true)
     }
 
     /// A profile picture address: only a well-formed https URL with a host; anything else is no picture.
@@ -160,6 +161,7 @@ public enum Decode {
         out.rate = (try? r.optPercent("proposed_rate_percent")) ?? (try? r.optPercent("to_rate_percent")) ?? nil
         out.previousRate = (try? r.optPercent("current_rate_percent")) ?? (try? r.optPercent("from_rate_percent")) ?? nil
         if let b = d["allow_new_users"], Reader.isBool(b) { out.allowNewUsers = b as? Bool }
+        if let b = d["interest_bearing"], Reader.isBool(b) { out.interestBearing = b as? Bool }
         if let y = d["year"].flatMap(Reader.wholeNumber) { out.year = y }
         if let m = d["month"].flatMap(Reader.wholeNumber), (1...12).contains(m) { out.month = m }
         // A transfer: the leg on the target's account (the first leg when none matches).

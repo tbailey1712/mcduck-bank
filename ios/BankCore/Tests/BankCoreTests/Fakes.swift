@@ -318,7 +318,7 @@ enum FakeMethod: String {
     case createAccount, createWithdrawalRequest, cancelWithdrawalRequest, approveWithdrawalRequest
     case rejectWithdrawalRequest, adminCreateTransaction, reverseTransaction, approveRateChange
     case rejectRateChange, updateBankSettings, sendStatements, setupAdmin
-    case reopenWithdrawalRequest, cancelDecidedWithdrawalRequest
+    case reopenWithdrawalRequest, cancelDecidedWithdrawalRequest, setInterestBearing
 }
 
 enum FakeCall: Equatable {
@@ -336,6 +336,7 @@ enum FakeCall: Equatable {
     case setupAdmin(key: OperationKey, uid: String)
     case reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String)
     case cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String)
+    case setInterestBearing(key: OperationKey, uid: String, interestBearing: Bool)
 
     /// The idempotency key, for every call except createAccount.
     var key: OperationKey? {
@@ -346,7 +347,8 @@ enum FakeCall: Equatable {
              .adminCreateTransaction(let k, _, _, _, _, _), .reverseTransaction(let k, _, _),
              .approveRateChange(let k, _), .rejectRateChange(let k, _), .updateBankSettings(let k, _, _),
              .sendStatements(let k, _, _, _), .setupAdmin(let k, _),
-             .reopenWithdrawalRequest(let k, _, _), .cancelDecidedWithdrawalRequest(let k, _, _):
+             .reopenWithdrawalRequest(let k, _, _), .cancelDecidedWithdrawalRequest(let k, _, _),
+             .setInterestBearing(let k, _, _):
             return k
         }
     }
@@ -447,6 +449,9 @@ final class FakeBankCalling: BankCalling, @unchecked Sendable {
     }
     func cancelDecidedWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws {
         try await result(.cancelDecidedWithdrawalRequest(key: key, requestId: requestId, reason: reason), .cancelDecidedWithdrawalRequest, default: ())
+    }
+    func setInterestBearing(key: OperationKey, uid: String, interestBearing: Bool) async throws {
+        try await result(.setInterestBearing(key: key, uid: uid, interestBearing: interestBearing), .setInterestBearing, default: ())
     }
 }
 
@@ -648,6 +653,9 @@ final class GatedBankCalling: BankCalling, @unchecked Sendable {
     }
     func setupAdmin(key: OperationKey, uid: String) async throws {
         try await inner.setupAdmin(key: key, uid: uid)
+    }
+    func setInterestBearing(key: OperationKey, uid: String, interestBearing: Bool) async throws {
+        try await inner.setInterestBearing(key: key, uid: uid, interestBearing: interestBearing)
     }
 }
 

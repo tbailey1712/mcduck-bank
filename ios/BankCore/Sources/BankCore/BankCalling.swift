@@ -25,6 +25,8 @@ public protocol BankCalling: Sendable {
     func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String?
     func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult
     func setupAdmin(key: OperationKey, uid: String) async throws
+    /// Turns interest on or off for one account (managers). The house account is refused.
+    func setInterestBearing(key: OperationKey, uid: String, interestBearing: Bool) async throws
 }
 
 extension BankCalling {

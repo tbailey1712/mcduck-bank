@@ -19,11 +19,14 @@ public struct Account: Equatable, Sendable {
     public let photoURL: URL?
     /// When the person last signed in, as the server recorded it; nil when it never has (older accounts and older servers).
     public let lastLoginAt: Date?
+    /// Whether the account is paid interest on the 1st. Only a stored boolean `true` counts.
+    public let interestBearing: Bool
     public var available: Cents { Cents(value: balance.value - held.value) }
     public init(id: String, displayName: String, email: String, balance: Cents, held: Cents, photoURL: URL? = nil,
-                lastLoginAt: Date? = nil) {
+                lastLoginAt: Date? = nil, interestBearing: Bool = false) {
         self.id = id; self.displayName = displayName; self.email = email
         self.balance = balance; self.held = held; self.photoURL = photoURL; self.lastLoginAt = lastLoginAt
+        self.interestBearing = interestBearing
     }
 }
 
@@ -145,6 +148,8 @@ public struct AuditDetails: Equatable, Sendable {
     public var previousRate: Decimal?
     /// `bank.settings`: whether registration was opened.
     public var allowNewUsers: Bool?
+    /// `account.interest_bearing`: whether interest was turned on.
+    public var interestBearing: Bool?
     public var year: Int?
     public var month: Int?
     /// An old `cloud_function_executed` entry: the function that ran.
@@ -156,11 +161,12 @@ public struct AuditDetails: Equatable, Sendable {
     public var email: String?
     public init(amount: Cents? = nil, entryType: String? = nil, text: String? = nil, reason: String? = nil,
                 rate: Decimal? = nil, previousRate: Decimal? = nil, allowNewUsers: Bool? = nil,
-                year: Int? = nil, month: Int? = nil, functionName: String? = nil, hasSuccessor: Bool? = nil, email: String? = nil) {
+                year: Int? = nil, month: Int? = nil, functionName: String? = nil, hasSuccessor: Bool? = nil, email: String? = nil,
+                interestBearing: Bool? = nil) {
         self.amount = amount; self.entryType = entryType; self.text = text; self.reason = reason
         self.rate = rate; self.previousRate = previousRate; self.allowNewUsers = allowNewUsers
         self.year = year; self.month = month; self.functionName = functionName; self.hasSuccessor = hasSuccessor
-        self.email = email
+        self.email = email; self.interestBearing = interestBearing
     }
 }
 
