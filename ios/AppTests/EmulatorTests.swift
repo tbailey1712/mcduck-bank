@@ -946,6 +946,39 @@ final class EmulatorTests: XCTestCase {
         XCTAssertEqual(model.registrationOpen, false)
     }
 
+    /// The manager turns a member's interest flag off and the accounts listener shows it; a member is refused. The seeded
+    /// value (true) is restored on every path: other tests share the seed.
+    func test_manager_setsInterestFlag_listenerShowsIt_memberIsRefused() async throws {
+        try await signIn("manager-1")
+        let box = watch { self.reads.accounts(onChange: $0) }
+        func flag(_ r: Loadable<[Account]>) -> Bool? {
+            if case .loaded(let all) = r { return all.first { $0.id == "member-2" }?.interestBearing }
+            return nil
+        }
+        _ = await waitUntil(box) { flag($0) != nil }
+        XCTAssertEqual(flag(box.latest), true, "seeded on")
+        do {
+            try await calls.setInterestBearing(key: OperationKey.new(), uid: "member-2", interestBearing: false)
+            _ = await waitUntil(box) { flag($0) == false }
+            XCTAssertEqual(flag(box.latest), false)
+        } catch {
+            XCTFail("manager could not turn the flag off: \(error)")
+        }
+        // Restore on every path.
+        try await calls.setInterestBearing(key: OperationKey.new(), uid: "member-2", interestBearing: true)
+        _ = await waitUntil(box) { flag($0) == true }
+        XCTAssertEqual(flag(box.latest), true)
+        try signOutNow()
+
+        try await signIn("member-1")
+        do {
+            try await calls.setInterestBearing(key: OperationKey.new(), uid: "member-2", interestBearing: false)
+            XCTFail("a member must be refused")
+        } catch let e as BankError {
+            XCTAssertEqual(e, .managersOnly)
+        }
+    }
+
     /// Statements for a past month. The emulator sends no email (functions/lib/wiring.js: `lazyEmailSender` returns a function
     /// that only logs "Email skipped: running in the emulator" when `FUNCTIONS_EMULATOR` is set), so nothing leaves the machine;
     /// the accounts that have an address count as sent. Every account is accounted for, and the same key again is a replay.

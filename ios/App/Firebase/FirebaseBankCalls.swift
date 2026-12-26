@@ -205,6 +205,10 @@ final class FirebaseBankCalls: BankCalling, @unchecked Sendable {
         _ = try await send("rejectRateChange", ["key": key.value, "rateChangeId": rateChangeId])
     }
 
+    func setInterestBearing(key: OperationKey, uid: String, interestBearing: Bool) async throws {
+        _ = try await send("setInterestBearing", ["key": key.value, "uid": uid, "interestBearing": interestBearing])
+    }
+
     func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? {
         var data: [String: Any] = ["key": key.value]
         if let premiumPercent { data["premiumPercent"] = NSDecimalNumber(decimal: premiumPercent) }
