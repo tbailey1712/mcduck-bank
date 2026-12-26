@@ -21,25 +21,28 @@ function planFlags(accounts, houseUid) {
 }
 
 // Reads the bank's settings and accounts, plans the flags and, with write, sets only the
-// flag field on each account, one at a time. A failed write is collected, not thrown. Throws
-// before any write when the bank has no house account.
+// flag field on each account, one at a time, only if it is unchanged since it was read. A failed
+// write is collected, not thrown. Throws before any write when the bank has no house account.
 async function runSetup({ db, bankId, write, log = console.log }) {
   const houseUid = houseUidFrom(await settingsRef(db, bankId).get(), `bank ${bankId} interest flag setup`);
   const snap = await accountsCol(db, bankId).get();
-  const accounts = snap.docs.map((d) => ({ uid: d.id, data: d.data() }));
+  const accounts = snap.docs.map((d) => ({ uid: d.id, data: d.data(), updateTime: d.updateTime }));
   const toSet = planFlags(accounts, houseUid);
   log(`accounts: ${accounts.length}, to set: ${toSet.length}`);
   let written = 0;
   const failed = [];
   if (write) {
+    const updateTimes = new Map(accounts.map((a) => [a.uid, a.updateTime]));
     for (const { uid, value } of toSet) {
       try {
-        await accountRef(db, bankId, uid).update({ [FLAG]: value });
+        // The update time from the read is a precondition: an account changed since is left as
+        // its other writer made it and counts as failed. Running again plans afresh.
+        await accountRef(db, bankId, uid).update({ [FLAG]: value }, { lastUpdateTime: updateTimes.get(uid) });
         written += 1;
         log(`set ${uid} ${value}`);
       } catch (err) {
         failed.push(uid);
-        log(`failed ${uid}`);
+        log(`failed ${uid} (${String(err.code || 'unknown')})`);
       }
     }
   } else {

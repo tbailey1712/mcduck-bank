@@ -55,3 +55,24 @@ test('a bank with no house account throws before any write', async () => {
   assert.match(String(console.error.mock.calls[0].arguments[0]), /no house account/);
   for (const uid of Object.keys(NONE)) assert.equal('interest_bearing' in await read(uid), false);
 });
+
+test('a flag changed after the read and before the write is not overwritten and counts as failed', async () => {
+  // The other writer acts just before the script's own write to member-1, which is after its reads.
+  const proto = Object.getPrototypeOf(accountRef(db, BANK, 'member-1'));
+  const realUpdate = proto.update;
+  let injected = false;
+  mock.method(proto, 'update', async function update(...args) {
+    if (!injected && this.id === 'member-1') {
+      injected = true;
+      await realUpdate.call(this, { interest_bearing: false });
+    }
+    return realUpdate.apply(this, args);
+  });
+  const lines = [];
+  const res = await runSetup({ db, bankId: BANK, write: true, log: (l) => lines.push(l) });
+  assert.equal(injected, true);
+  assert.deepEqual(res.failed, ['member-1']);
+  assert.equal(res.written, 2);
+  assert.equal((await read('member-1')).interest_bearing, false);
+  assert.match(lines.find((l) => l.startsWith('failed')), /^failed member-1 \(\S+\)$/);
+});
