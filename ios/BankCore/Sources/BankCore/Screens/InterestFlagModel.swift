@@ -24,6 +24,13 @@ public final class InterestFlagModel {
     public init(uid: String, customers: CustomersModel, calls: BankCalling, reporter: ErrorReporting = NoOpReporter()) {
         self.uid = uid; self.customers = customers; self.calls = calls
         self.failures = FailureReporter(screen: "customer", reporter: reporter)
+        customers.observeAccounts { [weak self] in self?.dropSettledAttempt() }
+    }
+
+    /// The account shows what an unconfirmed attempt asked for: its outcome is known and its key is spent, so a later
+    /// change, even to the same value, must use a new key.
+    private func dropSettledAttempt() {
+        if let a = attempt, !isChanging, a.target == isOn { attempt = nil; failure = nil }
     }
 
     private var account: Account? { customers.accounts.first { $0.id == uid } }
@@ -33,8 +40,8 @@ public final class InterestFlagModel {
 
     public var isHouse: Bool { customers.houseUid == uid }
 
-    /// False for the house account, while a change is out, and until the account has loaded.
-    public var canChange: Bool { !isHouse && !isChanging && account != nil }
+    /// False for the house account, while a change is out, and until the account and the house account's uid have loaded.
+    public var canChange: Bool { customers.houseUid != nil && !isHouse && !isChanging && account != nil }
 
     /// A change may have been saved, and the account does not yet show it.
     public var outcomeUnknown: Bool {
@@ -68,7 +75,10 @@ public final class InterestFlagModel {
 
     /// Does nothing for the house account, when the account already shows that value, or while a change is out.
     public func set(_ on: Bool) async {
-        guard canChange, isOn != on else { return }
+        guard canChange else { return }
+        // The account shows what an earlier, unconfirmed attempt asked for: that outcome is known and its key is spent.
+        dropSettledAttempt()
+        guard isOn != on else { return }
         let retrying = attempt?.target == on
         let current: Attempt
         if let kept = attempt, kept.target == on {

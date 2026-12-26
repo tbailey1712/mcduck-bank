@@ -62,6 +62,11 @@ public final class CustomersModel {
         return nil
     }
 
+    @ObservationIgnored private var accountObservers: [@MainActor () -> Void] = []
+    /// Calls `change` after every delivery that rebuilds `accounts`, so a model that keeps state about an account
+    /// can see each value the account shows, not only the last one before it looks.
+    public func observeAccounts(_ change: @escaping @MainActor () -> Void) { accountObservers.append(change) }
+
     public let identity: Identity
     @ObservationIgnored private let timeZone: TimeZone
     @ObservationIgnored private let reads: BankReading
@@ -153,6 +158,7 @@ public final class CustomersModel {
                     lastLoginAt: $0.lastLoginAt, showsBalance: $0.id != house, timeZone: timeZone)
             })
         }
+        accountObservers.forEach { $0() }
     }
 }
 

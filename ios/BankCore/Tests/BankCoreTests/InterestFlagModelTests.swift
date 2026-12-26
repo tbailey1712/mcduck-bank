@@ -105,9 +105,39 @@ final class InterestFlagModelTests: XCTestCase {
         calls.enqueueError(.setInterestBearing, BankError.retryable(code: "unavailable", message: "Try again."))
         await m.set(false)
         XCTAssertTrue(m.outcomeUnknown)
+        XCTAssertEqual(m.failureText, "We could not confirm that the change was saved. The switch shows what the bank says now. Trying again uses the same request, so it cannot be applied twice.")
         await m.set(false)
         let s = sent(calls)
         XCTAssertEqual(s[0].key, s[1].key)
+    }
+
+    func test_settledAttempt_isDropped_soALaterChangeUsesANewKey() async {
+        let (m, reads, calls) = loaded()
+        calls.enqueueError(.setInterestBearing, BankError.offline)
+        await m.set(false)
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", interest: false), account("manager-1", "Pat", interest: false)]))
+        XCTAssertFalse(m.outcomeUnknown)
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", interest: true), account("manager-1", "Pat", interest: false)]))
+        await m.set(false)
+        let s = sent(calls)
+        XCTAssertEqual(s.count, 2)
+        XCTAssertNotEqual(s[0].key, s[1].key)
+        XCTAssertNil(m.failureText)
+    }
+
+    func test_waitsForTheHouseUid_beforeAllowingAChange() async {
+        let (m, reads, calls) = make(uid: "manager-1")
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin"), account("manager-1", "Pat", interest: false)]))
+        XCTAssertFalse(m.canChange, "the house uid is not known yet")
+        await m.set(true)
+        XCTAssertTrue(sent(calls).isEmpty)
+        reads.settingsListeners.push(.loaded(settings()))
+        XCTAssertFalse(m.canChange, "now known to be the house")
+        let (member, reads2, _) = make()
+        reads2.accountsListeners.push(.loaded([account("member-1", "Robin")]))
+        XCTAssertFalse(member.canChange)
+        reads2.settingsListeners.push(.loaded(settings()))
+        XCTAssertTrue(member.canChange)
     }
 
     func test_refusal_showsTheServersMessage_andTheNextAttemptUsesANewKey() async {
