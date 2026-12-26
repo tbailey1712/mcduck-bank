@@ -7,6 +7,9 @@ struct InterestFlagRow: View {
     let model: InterestFlagModel
     @State private var target: Bool?
 
+    /// What the switch and VoiceOver show: the account's value, and never on for the house account.
+    private var shownOn: Bool { model.isHouse ? false : (model.isOn ?? false) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) {
             HStack(spacing: Theme.Spacing.gutterMd) {
@@ -14,14 +17,14 @@ struct InterestFlagRow: View {
                 Spacer(minLength: Theme.Spacing.gutterSm)
                 if model.isChanging { ProgressView().controlSize(.small) }
                 Toggle(InterestFlagModel.label, isOn: Binding(
-                    get: { model.isOn ?? false },
+                    get: { shownOn },
                     set: { target = $0 }))   // asks first; the switch keeps showing what the account says
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .tint(Theme.green)
                     .disabled(!model.canChange)
                     .accessibilityLabel(InterestFlagModel.label)
-                    .accessibilityValue(model.isOn == true ? "On" : "Off")
+                    .accessibilityValue(shownOn ? "On" : "Off")
             }
             if model.isHouse {
                 Text(InterestFlagModel.houseNote)

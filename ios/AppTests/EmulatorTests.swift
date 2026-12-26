@@ -971,11 +971,19 @@ final class EmulatorTests: XCTestCase {
         try signOutNow()
 
         try await signIn("member-1")
+        var memberSucceeded = false
         do {
             try await calls.setInterestBearing(key: OperationKey.new(), uid: "member-2", interestBearing: false)
+            memberSucceeded = true
             XCTFail("a member must be refused")
         } catch let e as BankError {
             XCTAssertEqual(e, .managersOnly)
+        }
+        if memberSucceeded {
+            // Put the shared seed back as the manager.
+            try signOutNow()
+            try await signIn("manager-1")
+            try await calls.setInterestBearing(key: OperationKey.new(), uid: "member-2", interestBearing: true)
         }
     }
 

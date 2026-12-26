@@ -53,6 +53,7 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
         deliver(mode == .empty ? [] : [
             Account(id: "member-1", displayName: "Robin", email: "robin@example.com", balance: Cents(value: 100_000), held: Cents(value: 2_000), interestBearing: true),
             Account(id: "member-2", displayName: "Sam", email: "sam@example.com", balance: Cents(value: 5_000), held: Cents(value: 0), interestBearing: true),
+            Account(id: "manager-1", displayName: "Pat", email: "pat@example.com", balance: Cents(value: 0), held: Cents(value: 0), interestBearing: false),
         ], onChange)
     }
     func accountsListed(onChange: @escaping (Loadable<Listed<Account>>) -> Void) -> Listening { accounts { onChange($0.mapLoaded { Listed($0) }) } }
