@@ -34,6 +34,8 @@ The gate is the owner's GitHub login. That login can merge to `main`, approve a 
 4. The `production` job then waits for approval. In GitHub: Actions, open the "Deploy server" run, click "Review deployments", tick `production`, "Approve and deploy".
 5. After approval the `production` job deploys and verifies.
 
+After the first deploy of version 1.5 (the interest bearing flag), run the setup script for the flag (dry run first, then `--write`) before the 1st of the next month. An account without a flag is not paid, and the interest job reports each one.
+
 ### Waiting runs
 
 What is certain: a newer run never cancels a deploy that is already running (the concurrency groups `deploy-staging` and `deploy-production` do not cancel in-progress runs), and the guard (below) refuses any run whose commit is older than a deploy that may be live.
@@ -177,7 +179,7 @@ The align line moves each scheduled job's token to its function's account (see "
 
 ## Functions run as `functions-runtime`
 
-The 18 functions run as their own least-privilege account, not the default compute account (which holds Editor). Terraform creates it (`server/terraform/README.md`); `index.js` names it in the shared options as `functions-runtime@` plus the project id. It is written as an expression, not the bare `functions-runtime@` shorthand, because firebase-tools 15.40.0 completes the bare form only for the function's own API call and the invoker grant, not for the Cloud Scheduler job token or the secret-access check.
+The 19 functions run as their own least-privilege account, not the default compute account (which holds Editor). Terraform creates it (`server/terraform/README.md`); `index.js` names it in the shared options as `functions-runtime@` plus the project id. It is written as an expression, not the bare `functions-runtime@` shorthand, because firebase-tools 15.40.0 completes the bare form only for the function's own API call and the invoker grant, not for the Cloud Scheduler job token or the secret-access check.
 
 **It must exist before any deploy that names it** (otherwise the deploy fails part-way, see the first failure below). Apply Terraform on a project before the first deploy from this commit to it (step 2 of "Rollout from today"), by hand or by pipeline.
 

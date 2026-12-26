@@ -1,5 +1,6 @@
 'use strict';
 const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
 const { assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
 const { setLogLevel } = require('firebase/firestore');
 const { resetDb, rulesEnv } = require('../helpers');
@@ -37,7 +38,7 @@ before(async () => {
     await db.doc(`${B}/private/settings`).set({ house_account_uid: 'manager-1', manager_uids: ['manager-1'] });
     for (const uid of ['member-1', 'member-2', 'manager-1']) {
       await db.doc(`${B}/accounts/${uid}`).set({
-        user_id: uid, email: `${uid}@example.com`, displayName: uid, balance_cents: 100, held_cents: 0,
+        user_id: uid, email: `${uid}@example.com`, displayName: uid, balance_cents: 100, held_cents: 0, interest_bearing: uid !== 'manager-1',
       });
     }
     await db.doc(`${B}/accounts/member-1/devices/dev-1`).set({ token: 'tok', platform: 'ios', updated_at: 1 });
@@ -164,9 +165,14 @@ for (const field of Object.keys(PROFILE)) {
 for (const bad of [
   { balance_cents: 999999 }, { held_cents: 1 }, { email: 'me@example.com' }, { user_id: 'member-2' },
   { role: 'manager' }, { displayName: 'ok', balance_cents: 5 }, { createdAt: 1 }, { merged_into: 'x' },
+  { interest_bearing: false }, // member-1 holds true: a write of true would change nothing and be allowed
 ]) {
   cells(`update member-1 with ${Object.keys(bad).join('+')}`, none, (db) => db.doc(`${B}/accounts/member-1`).update(bad));
 }
+test('a member reads the interest_bearing flag on their own account', async () => {
+  const snap = await assertSucceeds(dbFor('owner').doc(`${B}/accounts/member-1`).get());
+  assert.equal(snap.data().interest_bearing, true);
+});
 test('manager updates only their own profile', async () => {
   await assertSucceeds(dbFor('manager').doc(`${B}/accounts/manager-1`).update({ displayName: 'Boss' }));
   await assertFails(dbFor('manager').doc(`${B}/accounts/member-1`).update({ displayName: 'Boss' }));

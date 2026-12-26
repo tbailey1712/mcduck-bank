@@ -173,6 +173,7 @@ async function main() {
   const house = (await db.doc(`banks/${BANK}/accounts/manager-1`).get()).data();
   const closed = (await bank.get()).data().allow_new_users === false;
   if (m1.balance_cents !== 100000 || m1.held_cents !== 2000 || m2.balance_cents !== 5000 || house.balance_cents !== 0 || !closed
+      || m1.interest_bearing !== true || m2.interest_bearing !== true || m3.interest_bearing !== true || house.interest_bearing !== false
       || m3.balance_cents !== member3Balance || m3Rows !== MEMBER3_ENTRIES + 1) {
     throw new Error('the seeded data is not what was expected');
   }

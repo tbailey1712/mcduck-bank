@@ -1,6 +1,6 @@
 'use strict';
 
-// The functions the Swift app is built against: fourteen callables and four scheduled jobs.
+// The functions the Swift app is built against: fifteen callables and four scheduled jobs.
 // Loading this file needs no credentials, no network and no parameter values.
 
 const { onCall } = require('firebase-functions/v2/https');
@@ -28,6 +28,7 @@ const {
   runRateCheck, approveRateChange, rejectRateChange, updateBankSettings,
 } = require('./lib/rates');
 const { createAccount, setupAdmin } = require('./lib/members');
+const { setInterestBearing } = require('./lib/interestFlag');
 const { runStatements, sendStatements } = require('./lib/statements');
 const { runInterest } = require('./lib/interest');
 const { runReconcile } = require('./lib/reconcile');
@@ -103,6 +104,7 @@ exports.updateBankSettings = callable('updateBankSettings', updateBankSettings);
 exports.createAccount = callable('createAccount', (ctx, auth, data) => createAccount(ctx, auth, data));
 exports.sendStatements = callable('sendStatements', sendStatements, { timeoutSeconds: 300, secrets: [SENDGRID_API_KEY] });
 exports.setupAdmin = callable('setupAdmin', setupAdmin);
+exports.setInterestBearing = callable('setInterestBearing', setInterestBearing);
 
 exports.rateCheck = scheduled('rateCheck', '0 9 25 * *', 120, runRateCheck);
 exports.payInterest = scheduled('payInterest', '0 1 1 * *', 540, runInterest);
