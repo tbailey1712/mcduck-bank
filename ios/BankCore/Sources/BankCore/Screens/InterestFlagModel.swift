@@ -15,6 +15,11 @@ public final class InterestFlagModel {
 
     private struct Attempt { let target: Bool; let operation: BankOperation<Void> }
     private var attempt: Attempt?
+    /// Whether any accounts delivery showed the current attempt's target (in flight or kept). Such an attempt is settled:
+    /// its key is spent and it is never kept or reused. A new attempt, and a retry of a kept one, start false.
+    private var targetSeen = false
+    /// The target of the attempt in flight, or of the kept one.
+    private var watching: Bool?
 
     public let uid: String
     @ObservationIgnored private let customers: CustomersModel
@@ -26,15 +31,21 @@ public final class InterestFlagModel {
         self.failures = FailureReporter(screen: "customer", reporter: reporter)
         customers.observeAccounts { [weak self] in
             guard let self else { return false }
-            self.dropSettledAttempt()
+            self.noteAccount()
             return true
         }
     }
 
-    /// The account shows what an unconfirmed attempt asked for: its outcome is known and its key is spent, so a later
-    /// change, even to the same value, must use a new key.
-    private func dropSettledAttempt() {
-        if let a = attempt, !isChanging, a.target == isOn { attempt = nil; failure = nil }
+    /// Notes whether the account shows the target of the attempt in flight or kept. When it does, the outcome is known and
+    /// the key is spent: idle, the attempt and its failure go at once; mid-call, they go when the call ends.
+    private func noteAccount() {
+        guard let w = watching, isOn == w else { return }
+        targetSeen = true
+        if !isChanging { discardAttempt() }
+    }
+
+    private func discardAttempt() {
+        attempt = nil; failure = nil; watching = nil; targetSeen = false
     }
 
     private var account: Account? { customers.accounts.first { $0.id == uid } }
@@ -81,7 +92,7 @@ public final class InterestFlagModel {
     public func set(_ on: Bool) async {
         guard canChange else { return }
         // The account shows what an earlier, unconfirmed attempt asked for: that outcome is known and its key is spent.
-        dropSettledAttempt()
+        noteAccount()
         guard isOn != on else { return }
         let retrying = attempt?.target == on
         let current: Attempt
@@ -94,6 +105,8 @@ public final class InterestFlagModel {
             })
         }
         attempt = nil
+        watching = on
+        targetSeen = false
         isChanging = true
         failure = nil
         do {
@@ -109,7 +122,8 @@ public final class InterestFlagModel {
             failure = e
         }
         isChanging = false
-        // The account may have shown the asked-for value while the call was out; then the outcome is known.
-        dropSettledAttempt()
+        // The account showed the asked-for value at some point while the call was out: the outcome is known, whatever
+        // the call's result and whatever the account shows now.
+        if targetSeen { discardAttempt() } else if attempt == nil { watching = nil }
     }
 }

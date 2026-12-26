@@ -142,6 +142,23 @@ final class InterestFlagModelTests: XCTestCase {
         XCTAssertNotEqual(s[0].key, s[1].key)
     }
 
+    func test_valueShownThenFlippedBackWhileTheCallIsOut_thenOfflineReply_isSettled() async {
+        let (m, reads, calls) = loaded()
+        let held = calls.enqueuePending(.setInterestBearing)
+        let t = Task { await m.set(false) }
+        await held.waitUntilEntered()
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", interest: false), account("manager-1", "Pat", interest: false)]))
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", interest: true), account("manager-1", "Pat", interest: false)]))
+        held.fail(BankError.offline)
+        await t.value
+        XCTAssertFalse(m.outcomeUnknown)
+        XCTAssertNil(m.failureText)
+        await m.set(false)
+        let s = sent(calls)
+        XCTAssertEqual(s.count, 2)
+        XCTAssertNotEqual(s[0].key, s[1].key)
+    }
+
     func test_observersAreReleasedWithTheirModel_andTwoModelsBothWork() async {
         let reads = FakeBankReading(), calls = FakeBankCalling()
         let customers = CustomersModel(identity: pat, reads: reads, timeZone: TimeZone(identifier: "America/Chicago")!)
@@ -158,7 +175,17 @@ final class InterestFlagModelTests: XCTestCase {
         a = nil
         reads.accountsListeners.push(.loaded(accounts))
         XCTAssertEqual(customers.accountObserverCount, 1)
-        _ = b
+        // The one that is left still settles an attempt: offline, the target shown, flipped back, a new key.
+        calls.enqueueError(.setInterestBearing, BankError.offline)
+        await b.set(false)
+        XCTAssertTrue(b.outcomeUnknown)
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin"), account("member-2", "Sam", interest: false), account("manager-1", "Pat", interest: false)]))
+        reads.accountsListeners.push(.loaded(accounts))
+        XCTAssertFalse(b.outcomeUnknown)
+        await b.set(false)
+        let s = sent(calls).filter { $0.uid == "member-2" }
+        XCTAssertEqual(s.count, 3)
+        XCTAssertNotEqual(s[1].key, s[2].key)
     }
 
     func test_waitsForTheHouseUid_beforeAllowingAChange() async {
