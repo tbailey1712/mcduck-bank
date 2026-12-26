@@ -31,11 +31,19 @@ public enum ActivityText {
     }
 
     /// The server's scheduled jobs (`system:interest`, `system:rate_check`) and the old app's `system` user.
-    private static func isSystem(_ uid: String?) -> Bool { uid == "system" || uid?.hasPrefix("system:") == true }
+    static func isSystem(_ uid: String?) -> Bool { uid == "system" || uid?.hasPrefix("system:") == true }
 
-    private static func name(_ uid: String?, _ names: [String: String]) -> String? {
+    static func name(_ uid: String?, _ names: [String: String]) -> String? {
         guard let uid, let n = names[uid]?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty else { return nil }
         return n
+    }
+
+    /// What a person typed as a description, trimmed; nil when empty or when it only repeats one of the type's own `defaults`
+    /// ("Deposit" on a deposit). Used by both the sentence and the row.
+    static func typedDescription(_ d: AuditDetails, defaults: [String] = []) -> String? {
+        guard let t = d.text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty,
+              !defaults.contains(where: { $0.caseInsensitiveCompare(t) == .orderedSame }) else { return nil }
+        return t
     }
 
     private struct Writer {
@@ -173,11 +181,7 @@ public enum ActivityText {
         func created() -> String {
             let type = d.entryType?.lowercased()
             // Wording of a description only when a person typed something other than the type's own default.
-            func custom(_ defaults: String...) -> String? {
-                guard let t = d.text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty,
-                      !defaults.contains(where: { $0.caseInsensitiveCompare(t) == .orderedSame }) else { return nil }
-                return t
-            }
+            func custom(_ defaults: String...) -> String? { ActivityText.typedDescription(d, defaults: defaults) }
             switch type {
             case "interest":
                 return "Interest" + with(" of ") + " was paid to \(target)."

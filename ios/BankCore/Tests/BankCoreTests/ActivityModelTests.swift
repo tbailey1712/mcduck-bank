@@ -155,6 +155,19 @@ final class ActivityModelTests: XCTestCase {
         XCTAssertEqual(d[0].items[0].sentence, "widget.frobnicate")
     }
 
+    func test_itemsCarryTheRowParts() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1", action: "withdrawal_request.approve", details: AuditDetails(amount: Cents(value: 2000)))]))
+        await started(m)
+        reads.accountsListeners.push(.loaded(people))
+        guard case .loaded(let d) = m.days, let item = d.first?.items.first else { return XCTFail("\(m.days)") }
+        XCTAssertEqual(item.title, "Withdrawal approved")
+        XCTAssertEqual(item.value, .money(Cents(value: 2000), .debit))
+        XCTAssertNil(item.note)
+        XCTAssertEqual(item.subtitle, "Robin · 11:59 AM · Pat")
+        XCTAssertEqual(item.spoken, item.sentence + " " + item.timeText)
+    }
+
     func test_namesFromTheAccountsListener_fillTheSentences_whenTheyArrive() async {
         let (m, reads) = make()
         reads.enqueueAuditPage(page([entry("n1", action: "withdrawal_request.approve", details: AuditDetails(amount: Cents(value: 2000)))]))
