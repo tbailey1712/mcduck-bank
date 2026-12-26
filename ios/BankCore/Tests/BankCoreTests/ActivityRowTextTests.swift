@@ -78,6 +78,26 @@ final class ActivityRowTextTests: XCTestCase {
                        ActivityRowText(title: "Sign-in refused", about: nil, value: nil, note: "pat@example.com"))
         XCTAssertNil(row(e("auth.sign_in_refused", actor: nil)).note)
     }
+    func test_oldBankDeniedSignInShowsTheAddressToo() {
+        XCTAssertEqual(row(e("login_denied", AuditDetails(email: "pat@example.com"))).note, "pat@example.com")
+        XCTAssertNil(row(e("login_denied")).note)
+    }
+    func test_valuesAndDirectionsForEveryMoneyAndRateRow() {
+        func value(_ action: String, type: String? = nil) -> ActivityValue? {
+            row(e(action, target: "member-1", AuditDetails(amount: cents(1234), entryType: type))).value
+        }
+        XCTAssertEqual(value("transaction.create", type: "withdrawal"), .money(cents(1234), .debit))
+        XCTAssertEqual(value("transaction.create", type: "service_charge"), .money(cents(1234), .debit))
+        XCTAssertEqual(value("transaction.create", type: "bankfee"), .money(cents(1234), .debit))
+        XCTAssertEqual(value("transaction.create", type: "adjustment"), .money(cents(1234), nil))
+        XCTAssertEqual(value("withdrawal_request.cancel"), .money(cents(1234), nil))
+        XCTAssertEqual(value("withdrawal_request.reopen"), .money(cents(1234), nil))
+        XCTAssertEqual(value("withdrawal_request.cancel_by_manager"), .money(cents(1234), nil))
+        XCTAssertEqual(value("transaction_deleted"), .money(cents(1234), nil))
+        let rate = AuditDetails(rate: Decimal(string: "4.25"))
+        XCTAssertEqual(row(e("rate_change.propose", rate)).value, .text("4.25%"))
+        XCTAssertEqual(row(e("rate_change.reject", rate)).value, .text("4.25%"))
+    }
     func test_theSentenceIsStillThere() {
         let entry = e("withdrawal_request.approve", target: "member-1", AuditDetails(amount: cents(2000)))
         XCTAssertEqual(ActivityText.sentence(for: entry, names: names), "Pat approved Robin's withdrawal of $20.00.")

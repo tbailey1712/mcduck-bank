@@ -97,7 +97,7 @@ extension ActivityText {
 
             // MARK: sign-in and a manager's change to a decided request
             case "auth.sign_in": return make("Signed in")
-            case "auth.sign_in_refused": return make("Sign-in refused", nil, typed(d.email))
+            case "auth.sign_in_refused", "login_denied": return make("Sign-in refused", nil, typed(d.email))
             case "withdrawal_request.reopen": return make("Request reopened", money(nil), typed(d.reason))
             case "withdrawal_request.cancel_by_manager": return make("Request cancelled by banker", money(nil), typed(d.reason))
 
@@ -117,7 +117,6 @@ extension ActivityText {
                 }
             case "profile_updated": return make("Profile updated")
             case "unauthorized_access_attempt", "permission_denied": return make("Permission refused")
-            case "login_denied": return make("Sign-in refused")
             case "account_merged": return make("Accounts merged")
             default:
                 let raw = entry.action.trimmingCharacters(in: .whitespacesAndNewlines)
