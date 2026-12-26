@@ -173,6 +173,18 @@ test('a member reads the interest_bearing flag on their own account', async () =
   const snap = await assertSucceeds(dbFor('owner').doc(`${B}/accounts/member-1`).get());
   assert.equal(snap.data().interest_bearing, true);
 });
+test('a member cannot turn interest on for their own account that holds false', async () => {
+  const path = `${B}/accounts/member-1`;
+  await seed((db) => db.doc(path).update({ interest_bearing: false }));
+  try {
+    await assertFails(dbFor('owner').doc(path).update({ interest_bearing: true }));
+    let stored;
+    await seed(async (db) => { stored = (await db.doc(path).get()).data().interest_bearing; });
+    assert.equal(stored, false);
+  } finally {
+    await seed((db) => db.doc(path).update({ interest_bearing: true }));
+  }
+});
 test('manager updates only their own profile', async () => {
   await assertSucceeds(dbFor('manager').doc(`${B}/accounts/manager-1`).update({ displayName: 'Boss' }));
   await assertFails(dbFor('manager').doc(`${B}/accounts/member-1`).update({ displayName: 'Boss' }));
