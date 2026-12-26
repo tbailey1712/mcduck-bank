@@ -3,6 +3,7 @@ const { test, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const { adminDb, resetDb, seedBank, fakePush } = require('../helpers');
 const { runReconcile } = require('../../lib/reconcile');
+const { runInterest } = require('../../lib/interest');
 const { forEachBank } = require('../../lib/jobs');
 const { Timestamp } = require('firebase-admin/firestore');
 const { adminCreateTransaction, reverseTransaction } = require('../../lib/adminEntries');
@@ -363,4 +364,17 @@ test('if the interest check cannot read the logs the run fails, after every acco
   assert.equal(logs[0].status, 'failed');
   assert.equal(logs[0].result.checked, 3);
   assert.doesNotMatch(JSON.stringify(push.sent), /member-|manager-1/);
+});
+
+test('an interest run that leaves a member unflagged is logged ok and reconciles clean', async () => {
+  await logAt(OLD, 'reconcile');
+  await accountRef(db, BANK, 'member-2').update({ interest_bearing: false });
+  at('2027-01-05T09:00:00Z');
+  await forEachBank(ctx, 'payInterest', (bankId) => runInterest(ctx, bankId));
+  const [log] = (await jobLogsCol(db, BANK).get()).docs.map((d) => d.data()).filter((l) => l.job === 'payInterest');
+  assert.equal(log.status, 'ok');
+  const res = await runReconcile(ctx, BANK);
+  assert.equal('missing' in res, false);
+  assert.equal(res.mismatches.length, 0);
+  await job();
 });

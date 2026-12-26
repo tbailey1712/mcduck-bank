@@ -6,6 +6,7 @@ const { postTransfer } = require('./ledger');
 const { isSafe, broken, logFailure } = require('./errors');
 const { formatCents, monthlyInterestCents } = require('./money');
 const { monthKey } = require('./dates');
+const { flagOf } = require('./interestFlag');
 const { accountRef, accountsCol, bankRef } = require('./paths');
 
 const ACTOR = 'system:interest';
@@ -28,6 +29,9 @@ async function readRate(db, bankId) {
 // zero is recorded and a corrected rate can be run again in the same month.
 class NothingToPay extends Error {}
 
+// Thrown inside the operation for an account flagged false: same roll-back, nothing recorded.
+class NotInterestBearing extends Error {}
+
 // Pays one account its month's interest, at most once per (account, month).
 // An account with nothing to pay records a zero result under its month key (an
 // operation document only: no ledger row, no audit row, no message), so a re-run
@@ -41,6 +45,13 @@ async function payAccount(ctx, bankId, uid, month, rate) {
     bankId, key, action: 'interest', actorUid: ACTOR, input: { uid, month },
   }, async (txn) => {
     const snap = await txn.get(accountRef(db, bankId, uid));
+    const flag = snap.exists ? flagOf(snap.data()) : null;
+    if (flag === false) throw new NotInterestBearing();
+    if (flag === null) {
+      const err = new Error(`bank ${bankId} interest ${key}: the account has no interest flag`);
+      err.code = 'no-interest-flag';
+      throw err;
+    }
     const balance = snap.exists ? snap.data().balance_cents : undefined;
     if (!isSafe(balance)) throw broken(`bank ${bankId} interest ${key}: stored balance is not a whole number of cents`);
     const amountCents = monthlyInterestCents(balance, rate);
@@ -102,7 +113,7 @@ async function payBank(ctx, bankId) {
   const month = monthKey(ctx.now());
   const uids = (await accountsCol(db, bankId).select().get()).docs.map((d) => d.id);
   const out = {
-    ratePercent, paid: 0, alreadyPaid: 0, skipped: 0, failed: [], messages: [],
+    ratePercent, paid: 0, alreadyPaid: 0, skipped: 0, notBearing: 0, failed: [], messages: [],
   };
   for (const uid of uids) {
     try {
@@ -115,6 +126,8 @@ async function payBank(ctx, bankId) {
     } catch (err) {
       if (err instanceof NothingToPay) {
         out.skipped += 1;
+      } else if (err instanceof NotInterestBearing) {
+        out.notBearing += 1;
       } else {
         out.failed.push({ uid, code: String(err.code || 'unknown') });
         logFailure(`Interest: bank ${bankId} account ${uid}`, err);

@@ -16,6 +16,7 @@ const { writeMigration, verifyMigration } = require('../../lib/migration/write')
 const { run } = require('../../scripts/migrate');
 const { runReconcile } = require('../../lib/reconcile');
 const { runInterest } = require('../../lib/interest');
+const { accountRef } = require('../../lib/paths');
 const { createAccount } = require('../../lib/members');
 const { reverseTransaction } = require('../../lib/adminEntries');
 const { runRateCheck, updateBankSettings, rejectRateChange } = require('../../lib/rates');
@@ -303,8 +304,13 @@ test('interest run in the switch month pays nobody already paid; next month pays
   assert.equal(await run({ ...OPTIONS, write: true }, deps()), 0);
   const december = await runInterest({ db: dst, now: () => new Date('2026-12-20T07:00:00Z') }, BANK);
   assert.deepEqual([december.paid, december.alreadyPaid, december.failed], [0, 3, []]);
+  // The migration does not write the interest flag; the owner's setup step does. Stand in for it here.
+  for (const [uid, flag] of [['manager-1', false], ['member-1', true], ['member-2', true]]) {
+    // eslint-disable-next-line no-await-in-loop
+    await accountRef(dst, BANK, uid).update({ interest_bearing: flag });
+  }
   const january = await runInterest({ db: dst, now: () => new Date('2027-01-01T07:00:00Z') }, BANK);
-  assert.deepEqual([january.paid, january.alreadyPaid, january.failed], [3, 0, []]);
+  assert.deepEqual([january.paid, january.alreadyPaid, january.notBearing, january.failed], [2, 0, 1, []]);
   assert.deepEqual(await runReconcile({ db: dst }, BANK).then((r) => r.mismatches), []);
 });
 
