@@ -34,7 +34,7 @@ The gate is the owner's GitHub login. That login can merge to `main`, approve a 
 4. The `production` job then waits for approval. In GitHub: Actions, open the "Deploy server" run, click "Review deployments", tick `production`, "Approve and deploy".
 5. After approval the `production` job deploys and verifies.
 
-After the first deploy of version 1.5 (the interest bearing flag), run the setup script for the flag (dry run first, then `--write`) before the 1st of the next month. An account without a flag is not paid, and the interest job reports each one.
+After the first deploy of version 1.5 (the interest bearing flag), run the setup script for the flag before the 1st of the next month. From `server/functions/`, run `node scripts/set-interest-flags.js --project <project-id> --bank <bank-id>` (a dry run that prints what it would set), then the same command with `--write`. An account without a flag is not paid, and the interest job reports each one.
 
 ### Waiting runs
 
