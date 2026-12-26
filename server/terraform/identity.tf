@@ -111,7 +111,7 @@ resource "google_service_account_iam_member" "deployer_acts_as_appspot" {
 
 # ---- The functions' own runtime account (least privilege) ----
 #
-# The 18 functions run as this account instead of the project's default compute account (which holds Editor). It must
+# The 19 functions run as this account instead of the project's default compute account (which holds Editor). It must
 # exist before any deploy that names it: the functions' options name functions-runtime. Every grant below is additive.
 resource "google_service_account" "runtime" {
   project      = var.project_id

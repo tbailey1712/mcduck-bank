@@ -11,6 +11,7 @@ struct CustomerAccountView: View {
     let calls: BankCalling
     @State private var home: HomeModel
     @State private var transactions: TransactionsModel
+    @State private var interestFlag: InterestFlagModel
     @State private var adding: AddTransactionModel?
     @State private var showHistory = false
 
@@ -22,6 +23,7 @@ struct CustomerAccountView: View {
         let models = CustomerAccount.models(identity: identity, uid: uid, reads: reads, calls: calls, reporter: AppReporting.shared)
         _home = State(initialValue: models.home)
         _transactions = State(initialValue: models.transactions)
+        _interestFlag = State(initialValue: InterestFlagModel(uid: uid, customers: customers, calls: calls, reporter: AppReporting.shared))
     }
 
     private var title: String {
@@ -30,7 +32,7 @@ struct CustomerAccountView: View {
 
     var body: some View {
         HomeView(model: home, photoURL: customers.accounts.first { $0.id == uid }?.photoURL, onSeeAll: { showHistory = true }, onAddTransaction: openAdd,
-                 canAddTransaction: !customers.accounts.isEmpty)
+                 canAddTransaction: !customers.accounts.isEmpty, accountFooter: AnyView(InterestFlagRow(model: interestFlag)))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

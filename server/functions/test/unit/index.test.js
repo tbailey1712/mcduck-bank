@@ -9,6 +9,7 @@ const CALLABLES = [
   'reopenWithdrawalRequest', 'cancelDecidedWithdrawalRequest',
   'adminCreateTransaction', 'reverseTransaction', 'approveRateChange', 'rejectRateChange',
   'updateBankSettings', 'createAccount', 'sendStatements', 'setupAdmin',
+  'setInterestBearing',
 ];
 const SCHEDULED = {
   rateCheck: ['0 9 25 * *', 120],
@@ -41,7 +42,7 @@ function loadEndpoints() {
 
 const endpoints = loadEndpoints();
 
-test('exactly the eighteen contract names are exported', () => {
+test('exactly the nineteen contract names are exported', () => {
   assert.deepEqual(Object.keys(endpoints).sort(), [...CALLABLES, ...Object.keys(SCHEDULED)].sort());
 });
 

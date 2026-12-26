@@ -86,7 +86,7 @@ struct CustomersView: View {
             .onChange(of: openUid) { _, _ in openRequestedCustomer() }
             #if DEBUG
             // `-openCustomer <uid>` (screenshots only): open that customer's account once the list has loaded.
-            .onChange(of: model.accounts.count) { _, count in
+            .onChange(of: model.accounts.count, initial: true) { _, count in
                 let args = DebugLaunch.arguments
                 if count > 0, path.isEmpty, let i = args.firstIndex(of: "-openCustomer"), i + 1 < args.count { path = [args[i + 1]] }
             }

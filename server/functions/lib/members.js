@@ -7,7 +7,8 @@ const { runOperation } = require('./operation');
 const { writeAudit } = require('./audit');
 const { businessDateOf } = require('./dates');
 const { broken, logFailure } = require('./errors');
-const { strip } = require('./handlers');
+const { strip, houseUidFrom } = require('./handlers');
+const { FLAG } = require('./interestFlag');
 const {
   bankRef, settingsRef, accountRef, userRef, auditCol,
 } = require('./paths');
@@ -140,6 +141,7 @@ async function createAccount(ctx, auth, data) {
       balance_cents: 0,
       held_cents: 0,
       last_login_at: Timestamp.fromDate(ctx.now()),
+      [FLAG]: uid !== houseUidFrom(settingsSnap, `${where} bank ${bankId}`),
     });
     txn.create(userRef(db, uid), { bank_id: bankId, created_at: Timestamp.fromDate(ctx.now()) });
     writeAudit(txn, db, bankId, { action: 'account.create', actorUid: uid, targetUid: uid });

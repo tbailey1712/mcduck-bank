@@ -34,6 +34,15 @@ The gate is the owner's GitHub login. That login can merge to `main`, approve a 
 4. The `production` job then waits for approval. In GitHub: Actions, open the "Deploy server" run, click "Review deployments", tick `production`, "Approve and deploy".
 5. After approval the `production` job deploys and verifies.
 
+Version 1.5 (the interest bearing flag) needs the setup script for the flag run once in each project, before the 1st of the next month. From `server/functions/`, run `node scripts/set-interest-flags.js --project <project-id> --bank <bank-id>` (a dry run that prints what it would set), then the same command with `--write`. An account without a flag is not paid, and the interest job reports each one.
+
+- Run it before the deploy where you can: the earlier server ignores the flag and members cannot write it, so no account is ever without one once 1.5 is live. Then run it once more after the deploy, to catch anyone who signed up in between.
+- This applies to each project in turn. Production: before approving the production deploy, and again after it. Staging deploys by itself on merge: before the merge, or right after it.
+- `--project` is that project's id, `--bank` is that project's `DEFAULT_BANK_ID` value, and the script uses the machine's Application Default Credentials for that project.
+- The dry run should show exactly one `would set <uid> false` line (the house account) and one `would set <uid> true` line per member.
+- An account that changed while the script ran is left as its other writer made it and is listed as `failed`; run the script again and it plans afresh.
+- If the 1st of the month arrives before the script has run: run it (dry run, then `--write`), then run `payInterest` again within the same Central-time month, as in [Re-run a scheduled job](#re-run-a-scheduled-job). Until that re-run succeeds, expect the managers' message that interest was not paid to everyone and a nightly reconcile alarm that interest has not run this month. Once the next month has started, the missed month is never paid.
+
 ### Waiting runs
 
 What is certain: a newer run never cancels a deploy that is already running (the concurrency groups `deploy-staging` and `deploy-production` do not cancel in-progress runs), and the guard (below) refuses any run whose commit is older than a deploy that may be live.
@@ -177,7 +186,7 @@ The align line moves each scheduled job's token to its function's account (see "
 
 ## Functions run as `functions-runtime`
 
-The 18 functions run as their own least-privilege account, not the default compute account (which holds Editor). Terraform creates it (`server/terraform/README.md`); `index.js` names it in the shared options as `functions-runtime@` plus the project id. It is written as an expression, not the bare `functions-runtime@` shorthand, because firebase-tools 15.40.0 completes the bare form only for the function's own API call and the invoker grant, not for the Cloud Scheduler job token or the secret-access check.
+The 19 functions run as their own least-privilege account, not the default compute account (which holds Editor). Terraform creates it (`server/terraform/README.md`); `index.js` names it in the shared options as `functions-runtime@` plus the project id. It is written as an expression, not the bare `functions-runtime@` shorthand, because firebase-tools 15.40.0 completes the bare form only for the function's own API call and the invoker grant, not for the Cloud Scheduler job token or the secret-access check.
 
 **It must exist before any deploy that names it** (otherwise the deploy fails part-way, see the first failure below). Apply Terraform on a project before the first deploy from this commit to it (step 2 of "Rollout from today"), by hand or by pipeline.
 

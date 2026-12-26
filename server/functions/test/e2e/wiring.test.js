@@ -234,6 +234,18 @@ test('the other seven callables each work once through the wire', async () => {
   assert.deepEqual((await adminAuth().getUser(promotee.uid())).customClaims, { bank_id: BANK, role: 'manager' });
 });
 
+test('a manager turns interest off and on for a member through the wire', async () => {
+  const path = accountPath(member.uid());
+  assert.equal((await adminDb().doc(path).get()).data().interest_bearing, true); // createAccount started it on
+  assert.deepEqual(
+    await manager.call('setInterestBearing', { key: key(), uid: member.uid(), interestBearing: false }),
+    { uid: member.uid(), interestBearing: false },
+  );
+  assert.equal((await adminDb().doc(path).get()).data().interest_bearing, false);
+  await manager.call('setInterestBearing', { key: key(), uid: member.uid(), interestBearing: true });
+  assert.equal((await adminDb().doc(path).get()).data().interest_bearing, true);
+});
+
 test('the run was isolated and the emulators reported no contact with a real service', () => {
   assert.equal(process.env.FIREBASE_TOKEN, undefined);
   assert.match(process.env.XDG_CONFIG_HOME, /mcduck-e2e-/);

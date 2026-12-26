@@ -81,6 +81,7 @@ async function seedBank(
     benchmark = 4.14,
     house = 'manager-1',
     accounts = { 'manager-1': 0, 'member-1': 10000, 'member-2': 5000 },
+    flags = {}, // uid -> true | false | null (null leaves the field out)
   } = {},
 ) {
   requireHost('FIRESTORE_EMULATOR_HOST');
@@ -100,11 +101,13 @@ async function seedBank(
     manager_uids: [house],
   });
   for (const [uid, cents] of Object.entries(accounts)) {
+    const flag = uid in flags ? flags[uid] : uid !== house;
     await accountRef(db, bankId, uid).set({
       email: `${uid}@example.com`,
       displayName: uid,
       balance_cents: cents,
       held_cents: 0,
+      ...(flag === null ? {} : { interest_bearing: flag }),
     });
     if (cents !== 0) {
       const id = `opening-${uid}`;

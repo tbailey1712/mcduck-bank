@@ -45,14 +45,15 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
 
     func account(uid: String, onChange: @escaping (Loadable<Account>) -> Void) -> Listening {
         deliver(mode == .empty
-                ? Account(id: "member-2", displayName: "Sam", email: "sam@example.com", balance: Cents(value: 0), held: Cents(value: 0))
-                : Account(id: "member-1", displayName: "Robin", email: "robin@example.com", balance: Cents(value: 100_000), held: Cents(value: 2_000)),
+                ? Account(id: "member-2", displayName: "Sam", email: "sam@example.com", balance: Cents(value: 0), held: Cents(value: 0), interestBearing: true)
+                : Account(id: "member-1", displayName: "Robin", email: "robin@example.com", balance: Cents(value: 100_000), held: Cents(value: 2_000), interestBearing: true),
                 onChange)
     }
     func accounts(onChange: @escaping (Loadable<[Account]>) -> Void) -> Listening {
         deliver(mode == .empty ? [] : [
-            Account(id: "member-1", displayName: "Robin", email: "robin@example.com", balance: Cents(value: 100_000), held: Cents(value: 2_000)),
-            Account(id: "member-2", displayName: "Sam", email: "sam@example.com", balance: Cents(value: 5_000), held: Cents(value: 0)),
+            Account(id: "member-1", displayName: "Robin", email: "robin@example.com", balance: Cents(value: 100_000), held: Cents(value: 2_000), interestBearing: true),
+            Account(id: "member-2", displayName: "Sam", email: "sam@example.com", balance: Cents(value: 5_000), held: Cents(value: 0), interestBearing: true),
+            Account(id: "manager-1", displayName: "Pat", email: "pat@example.com", balance: Cents(value: 0), held: Cents(value: 0), interestBearing: false),
         ], onChange)
     }
     func accountsListed(onChange: @escaping (Loadable<Listed<Account>>) -> Void) -> Listening { accounts { onChange($0.mapLoaded { Listed($0) }) } }
@@ -196,6 +197,7 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
     func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] { try await ok(); return [] }
     func approveRateChange(key: OperationKey, rateChangeId: String) async throws { try await ok() }
     func rejectRateChange(key: OperationKey, rateChangeId: String) async throws { try await ok() }
+    func setInterestBearing(key: OperationKey, uid: String, interestBearing: Bool) async throws { try await ok() }
     func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? { try await ok(); return nil }
     func sendStatements(key: OperationKey, uid: String?, year: Int?, month: Int?) async throws -> StatementsResult {
         try await ok(); return StatementsResult(year: 2026, month: 11, sent: 0, skipped: 0)
@@ -226,6 +228,7 @@ final class FirstCreateTimesOut: BankCalling, @unchecked Sendable {
     func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] { try await inner.reverseTransaction(key: key, transferId: transferId, reason: reason) }
     func approveRateChange(key: OperationKey, rateChangeId: String) async throws { try await inner.approveRateChange(key: key, rateChangeId: rateChangeId) }
     func rejectRateChange(key: OperationKey, rateChangeId: String) async throws { try await inner.rejectRateChange(key: key, rateChangeId: rateChangeId) }
+    func setInterestBearing(key: OperationKey, uid: String, interestBearing: Bool) async throws { try await inner.setInterestBearing(key: key, uid: uid, interestBearing: interestBearing) }
     func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? {
         try await inner.updateBankSettings(key: key, premiumPercent: premiumPercent, allowNewUsers: allowNewUsers)
     }
@@ -254,6 +257,7 @@ final class ApproveFailsInternally: BankCalling, @unchecked Sendable {
     func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] { try await inner.reverseTransaction(key: key, transferId: transferId, reason: reason) }
     func approveRateChange(key: OperationKey, rateChangeId: String) async throws { try await inner.approveRateChange(key: key, rateChangeId: rateChangeId) }
     func rejectRateChange(key: OperationKey, rateChangeId: String) async throws { try await inner.rejectRateChange(key: key, rateChangeId: rateChangeId) }
+    func setInterestBearing(key: OperationKey, uid: String, interestBearing: Bool) async throws { try await inner.setInterestBearing(key: key, uid: uid, interestBearing: interestBearing) }
     func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? {
         try await inner.updateBankSettings(key: key, premiumPercent: premiumPercent, allowNewUsers: allowNewUsers)
     }

@@ -136,6 +136,20 @@ final class DecodingTests: XCTestCase {
         XCTAssertNil(try login(42), "number")
     }
 
+    func test_accountInterestBearing_onlyARealTrueCounts() throws {
+        func flag(_ v: Any?) throws -> Bool {
+            var d: [String: Any] = ["balance_cents": 0, "held_cents": 0, "displayName": "Robin"]
+            if let v { d["interest_bearing"] = v }
+            return try Decode.account(id: "member-1", d).interestBearing
+        }
+        XCTAssertTrue(try flag(true))
+        XCTAssertFalse(try flag(false))
+        XCTAssertFalse(try flag(nil), "missing")
+        XCTAssertFalse(try flag("true"), "a string")
+        XCTAssertFalse(try flag(1), "a number")
+        XCTAssertFalse(try flag(NSNull()), "null")
+    }
+
     func test_accountAvailableAndMigratedProfile() throws {
         let a = try Decode.account(id: "member-1", ["balance_cents": 10000, "held_cents": 2500])
         XCTAssertEqual(a.available, Cents(value: 7500))

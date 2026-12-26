@@ -127,6 +127,7 @@ final class HoldingCalls: BankCalling, @unchecked Sendable {
     func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] { try await inner.reverseTransaction(key: key, transferId: transferId, reason: reason) }
     func approveRateChange(key: OperationKey, rateChangeId: String) async throws { try await inner.approveRateChange(key: key, rateChangeId: rateChangeId) }
     func rejectRateChange(key: OperationKey, rateChangeId: String) async throws { try await inner.rejectRateChange(key: key, rateChangeId: rateChangeId) }
+    func setInterestBearing(key: OperationKey, uid: String, interestBearing: Bool) async throws { try await inner.setInterestBearing(key: key, uid: uid, interestBearing: interestBearing) }
     func updateBankSettings(key: OperationKey, premiumPercent: Decimal?, allowNewUsers: Bool?) async throws -> String? {
         try await inner.updateBankSettings(key: key, premiumPercent: premiumPercent, allowNewUsers: allowNewUsers)
     }

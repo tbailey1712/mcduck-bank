@@ -124,6 +124,12 @@ public enum ActivityText {
                 case false?: return "\(actor) closed registration."
                 case nil: return "\(actor) changed a bank setting."
                 }
+            case "account.interest_bearing":
+                switch d.interestBearing {
+                case true?: return "\(actor) turned interest on for \(targetAccount)."
+                case false?: return "\(actor) turned interest off for \(targetAccount)."
+                case nil: return "\(actor) changed interest on \(targetAccount)."
+                }
             case "statements.send": return statements()
 
             // MARK: sign-in and a manager's change to a decided request

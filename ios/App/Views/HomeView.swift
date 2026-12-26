@@ -10,6 +10,8 @@ struct HomeView: View {
     var onAddTransaction: (() -> Void)?
     /// False while the list of accounts the sheet needs is not available.
     var canAddTransaction = true
+    /// Shown directly under the account summary once it has loaded (the manager's customer page puts the interest switch here).
+    var accountFooter: AnyView? = nil
     @State private var requestModel: RequestWithdrawalModel?
 
     var body: some View {
@@ -18,6 +20,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
                 accountSection
                 if case .loaded = model.account {
+                    accountFooter
                     pendingSection
                     recentSection.id("recent")
                 }

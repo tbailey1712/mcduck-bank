@@ -39,7 +39,7 @@ test('pays one twelfth, half up', async () => {
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 100000 });
   const res = bare(await runInterest(ctx, BANK));
   assert.deepEqual(res, {
-    ratePercent: 2, paid: 2, alreadyPaid: 0, skipped: 1, failed: [],
+    ratePercent: 2, paid: 2, alreadyPaid: 0, skipped: 0, notBearing: 1, failed: [],
   });
   const rows = await interestRows();
   assert.deepEqual(rows.map((r) => [r.user_id, r.amount_cents, r.balance_after_cents]), [
@@ -56,7 +56,7 @@ test('a second run in the month posts nothing', async () => {
   assert.equal(first.messages.length, 2);
   const again = await runInterest(ctx, BANK);
   assert.deepEqual(bare(again), {
-    ratePercent: 2, paid: 0, alreadyPaid: 2, skipped: 1, failed: [],
+    ratePercent: 2, paid: 0, alreadyPaid: 2, skipped: 0, notBearing: 1, failed: [],
   });
   assert.equal(again.messages.length, 0); // no second round of pushes
   assert.equal((await interestRows()).length, 2);
@@ -102,11 +102,11 @@ test('zero, tiny and negative balances are skipped and record a zero result for 
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 100 }); // 0.17 cents rounds to 0
   await accountRef(db, BANK, 'member-2').update({ balance_cents: -500 });
   const res = await runInterest(ctx, BANK);
-  assert.deepEqual([res.paid, res.alreadyPaid, res.skipped, res.failed.length], [0, 0, 3, 0]);
+  assert.deepEqual([res.paid, res.alreadyPaid, res.skipped, res.notBearing, res.failed.length], [0, 0, 2, 1, 0]);
   assert.equal(res.messages.length, 0);
   assert.equal((await interestRows()).length, 0);
   assert.equal((await auditCol(db, BANK).get()).size, 0);
-  for (const uid of ['manager-1', 'member-1', 'member-2']) {
+  for (const uid of ['member-1', 'member-2']) {
     const op = await operationRef(db, BANK, `interest_${uid}_202701`).get();
     assert.equal(op.exists, true);
     assert.equal(op.data().result.amountCents, 0);
@@ -115,32 +115,71 @@ test('zero, tiny and negative balances are skipped and record a zero result for 
   // A re-run in the same month does not pay on a balance that has grown since: still skipped.
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 10000 });
   const later = await runInterest(ctx, BANK);
-  assert.deepEqual([later.paid, later.alreadyPaid, later.skipped, later.messages.length], [0, 0, 3, 0]);
+  assert.deepEqual([later.paid, later.alreadyPaid, later.skipped, later.messages.length], [0, 0, 2, 0]);
   assert.equal((await interestRows()).length, 0);
   assert.equal(await balance('member-1'), 10000);
   // The next month starts fresh.
   ctx.now = () => new Date('2027-02-01T07:00:00Z');
   const next = await runInterest(ctx, BANK);
-  assert.deepEqual([next.paid, next.skipped], [1, 2]);
+  assert.deepEqual([next.paid, next.skipped], [1, 1]);
 });
 
 test('a 0% rate writes no zero record, so a corrected rate can be run again in the same month', async () => {
   await setRate(0);
   const res = await runInterest(ctx, BANK);
-  assert.deepEqual([res.paid, res.alreadyPaid, res.skipped, res.failed.length], [0, 0, 3, 0]);
+  assert.deepEqual([res.paid, res.alreadyPaid, res.skipped, res.notBearing, res.failed.length], [0, 0, 2, 1, 0]);
   for (const uid of ['manager-1', 'member-1', 'member-2']) {
     assert.equal((await operationRef(db, BANK, `interest_${uid}_202701`).get()).exists, false);
   }
   await setRate(2);
   const fixed = await runInterest(ctx, BANK);
-  assert.deepEqual([fixed.paid, fixed.skipped], [2, 1]);
+  assert.deepEqual([fixed.paid, fixed.skipped, fixed.notBearing], [2, 0, 1]);
 });
 
-test('every account earns, including the house', async () => {
-  await accountRef(db, BANK, 'manager-1').update({ balance_cents: 24000 });
+test('an account flagged false is not paid and leaves no record', async () => {
+  await accountRef(db, BANK, 'member-2').update({ interest_bearing: false });
+  const res = bare(await runInterest(ctx, BANK));
+  assert.deepEqual(res, {
+    ratePercent: 2, paid: 1, alreadyPaid: 0, skipped: 0, notBearing: 2, failed: [],
+  });
+  assert.equal(await balance('member-2'), 5000);
+  assert.equal((await operationRef(db, BANK, 'interest_member-2_202701').get()).exists, false);
+});
+
+test('the house account with money is not paid', async () => {
+  await accountRef(db, BANK, 'manager-1').update({ balance_cents: 100000 });
+  await runInterest(ctx, BANK);
+  assert.equal(await balance('manager-1'), 100000);
+});
+
+test('an account with no flag is not paid and is reported', async () => {
+  await accountRef(db, BANK, 'member-2').update({ interest_bearing: FieldValue.delete() });
   const res = await runInterest(ctx, BANK);
-  assert.equal(res.paid, 3);
-  assert.equal(await balance('manager-1'), 24040);
+  assert.deepEqual(res.failed, [{ uid: 'member-2', code: 'no-interest-flag' }]);
+  assert.equal(await balance('member-2'), 5000);
+  assert.ok(res.messages.some((m) => m.to === 'managers' && m.msg.title === 'Interest not paid to everyone'));
+});
+
+test('a flag that is not a boolean is treated as no flag', async () => {
+  await accountRef(db, BANK, 'member-2').update({ interest_bearing: 'true' });
+  assert.deepEqual((await runInterest(ctx, BANK)).failed, [{ uid: 'member-2', code: 'no-interest-flag' }]);
+});
+
+test('turning the flag off after the month was paid changes nothing on a re-run', async () => {
+  await runInterest(ctx, BANK);
+  await accountRef(db, BANK, 'member-1').update({ interest_bearing: false });
+  const again = bare(await runInterest(ctx, BANK));
+  assert.equal(again.alreadyPaid, 2);
+  assert.equal((await interestRows()).length, 2);
+});
+
+test('an account turned off is paid again from the month it is turned back on', async () => {
+  await accountRef(db, BANK, 'member-2').update({ interest_bearing: false });
+  await runInterest(ctx, BANK);
+  await accountRef(db, BANK, 'member-2').update({ interest_bearing: true });
+  ctx.now = () => FEB;
+  await runInterest(ctx, BANK);
+  assert.deepEqual((await interestRows()).filter((r) => r.user_id === 'member-2').map((r) => r.transfer_id), ['interest_member-2_202702']);
 });
 
 test('a missing, negative or non-number rate pays nobody and fails', async () => {
@@ -174,7 +213,7 @@ test('a pending rate change is ignored', async () => {
 test('one broken account fails alone; the retry pays only it', async () => {
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 100.5 });
   const res = await runInterest(ctx, BANK);
-  assert.deepEqual([res.paid, res.failed.length, res.skipped], [1, 1, 1]);
+  assert.deepEqual([res.paid, res.failed.length, res.skipped], [1, 1, 0]);
   assert.equal(await balance('member-2'), 5008);
   assert.equal((await operationRef(db, BANK, 'interest_member-1_202701').get()).exists, false);
   await accountRef(db, BANK, 'member-1').update({ balance_cents: 10000 });

@@ -57,7 +57,7 @@ test('creates account, user record and member claims while registration is open'
     { ...account, createdAt: undefined, last_login_at: undefined },
     {
       user_id: 'new-1', email: 'new-1@example.com', displayName: 'Name new-1', photoURL: 'https://example.com/new-1.png',
-      createdAt: undefined, balance_cents: 0, held_cents: 0, last_login_at: undefined,
+      createdAt: undefined, balance_cents: 0, held_cents: 0, last_login_at: undefined, interest_bearing: true,
     },
   );
   assert.equal(account.createdAt.toDate().getTime(), NOW.getTime());
@@ -66,6 +66,13 @@ test('creates account, user record and member claims while registration is open'
   const [audit] = await audits('account.create');
   assert.deepEqual([audit.actor_uid, audit.target_uid], ['new-1', 'new-1']);
   assert.equal((await ledgerCol(db, BANK).where('user_id', '==', 'new-1').get()).size, 0);
+});
+
+test('a new account that is the house account starts not interest bearing', async () => {
+  await settingsRef(db, BANK).update({ house_account_uid: 'new-1' });
+  await authUser('new-1');
+  await createAccount(ctx, token('new-1'), {});
+  assert.equal((await accountRef(db, BANK, 'new-1').get()).data().interest_bearing, false);
 });
 
 test('the display name falls back to the email, the photo to null, and other claims are kept', async () => {

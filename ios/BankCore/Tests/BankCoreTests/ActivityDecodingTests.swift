@@ -151,6 +151,14 @@ final class ActivityDecodingTests: XCTestCase {
         XCTAssertEqual(e.at, later)
     }
 
+    func test_interestBearingDetail_mustBeARealBoolean() throws {
+        XCTAssertEqual(try native("account.interest_bearing", target: "member-1", ["interest_bearing": true]).details.interestBearing, true)
+        XCTAssertEqual(try native("account.interest_bearing", target: "member-1", ["interest_bearing": false]).details.interestBearing, false)
+        XCTAssertNil(try native("account.interest_bearing", target: "member-1", ["interest_bearing": 1]).details.interestBearing)
+        XCTAssertNil(try native("account.interest_bearing", target: "member-1", ["interest_bearing": "true"]).details.interestBearing)
+        XCTAssertNil(try native("account.interest_bearing", target: "member-1", [:]).details.interestBearing)
+    }
+
     func test_allowNewUsersMustBeARealBoolean() throws {
         XCTAssertNil(try native("bank.settings", target: nil, ["allow_new_users": 1]).details.allowNewUsers)
         XCTAssertNil(try native("bank.settings", target: nil, ["allow_new_users": "true"]).details.allowNewUsers)
