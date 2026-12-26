@@ -199,6 +199,7 @@ public enum Decode {
         out.text = (d["description"] as? String) ?? (nested["description"] as? String)
         out.reason = d["rejection_reason"] as? String
         out.functionName = d["function_name"] as? String
+        out.email = d["email"] as? String
         return out
     }
 }

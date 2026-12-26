@@ -39,8 +39,10 @@ final class ActivityRowTextTests: XCTestCase {
     }
     func test_ratesAndSwitches() {
         XCTAssertEqual(row(e("rate_change.approve", AuditDetails(rate: Decimal(string: "4.25"), previousRate: Decimal(string: "4.0")))),
-                       ActivityRowText(title: "Rate change approved", about: nil, value: .text("4.25%"), note: nil))
-        XCTAssertEqual(row(e("rate_change.approve", AuditDetails(rate: Decimal(string: "4.25"), previousRate: Decimal(string: "4.25")))).title, "Rate kept")
+                       ActivityRowText(title: "Rate change approved", about: nil, value: .text("4.00% \u{2192} 4.25%"), note: nil))
+        XCTAssertEqual(row(e("rate_change.approve", AuditDetails(rate: Decimal(string: "4.25")))).value, .text("4.25%"), "previous unknown: the new rate alone")
+        let kept = row(e("rate_change.approve", AuditDetails(rate: Decimal(string: "4.25"), previousRate: Decimal(string: "4.25"))))
+        XCTAssertEqual(kept.title, "Rate kept"); XCTAssertEqual(kept.value, .text("4.25%"))
         XCTAssertEqual(detail(e("rate_change.approve", AuditDetails(rate: Decimal(string: "4.25")))), "\(t) · Pat")
         XCTAssertEqual(row(e("account.interest_bearing", target: "member-1", AuditDetails(interestBearing: false))),
                        ActivityRowText(title: "Interest turned off", about: "Robin", value: .text("Off"), note: nil))
@@ -70,8 +72,15 @@ final class ActivityRowTextTests: XCTestCase {
         let entry = e("withdrawal_request.approve", target: "member-1", AuditDetails(amount: cents(2000)))
         XCTAssertNil(ActivityText.row(for: entry, names: [:]).about)
         let line = ActivityText.detail(for: entry, names: [:])
-        XCTAssertEqual(line, "\(t) · Someone")
+        XCTAssertEqual(line, "An account · \(t) · Someone")
         XCTAssertFalse(line.contains("member-1")); XCTAssertFalse(line.contains("nil"))
+    }
+    func test_targetWithoutAKnownName_isAnAccount_andTheDoerIsShown() {
+        let entry = e("withdrawal_request.approve", target: "member-1", AuditDetails(amount: cents(2000)))
+        XCTAssertNil(ActivityText.row(for: entry, names: ["manager-1": "Pat"]).about)
+        XCTAssertEqual(ActivityText.detail(for: entry, names: ["manager-1": "Pat"]), "An account · \(t) · Pat")
+        let self_ = e("auth.sign_in", actor: "member-1", target: "member-1")
+        XCTAssertEqual(ActivityText.detail(for: self_, names: [:]), "An account · \(t) · Someone")
     }
     func test_refusedSignInShowsTheAddress() {
         XCTAssertEqual(row(e("auth.sign_in_refused", actor: nil, AuditDetails(email: "pat@example.com"))),

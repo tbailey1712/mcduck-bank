@@ -216,7 +216,7 @@ final class ActivityModelTests: XCTestCase {
         XCTAssertEqual(d.map(\.title), ["Today", "Yesterday", "Dec 18, 2026", "Nov 2, 2026"])
         XCTAssertEqual(d.map { $0.items.map(\.id) }, [["today"], ["late"], ["dec18"], ["old"]])
         XCTAssertEqual(d[0].items[0].timeText, "9:42 AM")
-        XCTAssertEqual(d[0].items[0].subtitle, "9:42 AM · Pat".replacingOccurrences(of: "Pat", with: "Someone"))
+        XCTAssertEqual(d[0].items[0].subtitle, "An account · 9:42 AM · Someone")
     }
 
     func test_oneDayCanHoldNewAndArchiveEntries_inTheOrderLoaded() async {

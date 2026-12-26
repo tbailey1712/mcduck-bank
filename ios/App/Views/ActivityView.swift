@@ -2,8 +2,8 @@ import SwiftUI
 import BankCore
 
 /// The manager's Activity tab (design: manager_activity_mobile and its empty, loading and error states): what happened in the
-/// bank, newest first, one row per entry (title, who and when, a value, a quoted note) like a Recent row, under a Central-time day header. Read only. Pages in as the end comes
-/// into view, with an explicit "Load more" and a Retry row after a failed page.
+/// bank, newest first, one row per entry (title, who and when, a value, a quoted note) like a Recent row, under a Central-time
+/// day header. Read only. Pages in as the end comes into view, with an explicit "Load more" and a Retry row after a failed page.
 struct ActivityView: View {
     let model: ActivityModel
     @State private var sentinelVisible = false
@@ -152,7 +152,7 @@ private struct ActivityRow: View {
         Group {
             if typeSize.isAccessibilitySize {
                 // As in a Recent row: no room beside the title, so the value goes under the text.
-                VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
+                VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) {
                     textColumn
                     if let value = item.value { valueView(value) }
                 }
@@ -184,7 +184,6 @@ private struct ActivityRow: View {
                 Text("\u{201C}\(note)\u{201D}")
                     .textStyle(Theme.Typography.labelSm)
                     .foregroundStyle(Theme.onSurfaceVariant)
-                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
             }
         }
     }

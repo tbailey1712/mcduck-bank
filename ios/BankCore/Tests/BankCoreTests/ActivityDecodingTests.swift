@@ -100,6 +100,13 @@ final class ActivityDecodingTests: XCTestCase {
         XCTAssertNil(try old("login_denied", ["account_affected": "unknown"]).targetUid)
     }
 
+    func test_oldBankLoginDenied_keepsTheAddressForTheRowNote() throws {
+        let e = try Decode.audit(id: "m", ["event_type": "login_denied", "timestamp": date, "user_id": "unknown",
+                                           "details": ["email": "pat@example.com", "account_affected": "unknown"]])
+        XCTAssertEqual(e.details.email, "pat@example.com")
+        XCTAssertEqual(ActivityText.row(for: e, names: [:]).note, "pat@example.com")
+    }
+
     func test_nativeEntryNeverTakesATargetFromTheDetails() throws {
         let e = try native("transaction.create", target: nil, ["customer_id": "member-9"])
         XCTAssertNil(e.targetUid)

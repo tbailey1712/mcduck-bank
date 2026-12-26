@@ -28,11 +28,12 @@ extension ActivityText {
         RowWriter(entry: entry, names: names).row()
     }
 
-    /// "Robin · 9:42 AM · Pat", "9:05 AM · Pat", "Robin · 7:58 AM" (the doer is left out when it is the person named).
+    /// "Robin · 9:42 AM · Pat", "9:05 AM · Pat", "Robin · 7:58 AM" (the doer is left out when it is the person named),
+    /// "An account · 9:42 AM · Pat" (a target whose name is not known).
     public static func detail(for entry: AuditEntry, names: [String: String]) -> String {
         let about = name(entry.targetUid, names)
         var parts: [String] = []
-        if let about { parts.append(about) }
+        if let about { parts.append(about) } else if entry.targetUid != nil { parts.append(anAccount.prefix(1).uppercased() + anAccount.dropFirst()) }
         parts.append(timeText(entry.at))
         if !(about != nil && entry.actorUid != nil && entry.actorUid == entry.targetUid) {
             parts.append(actorLabel(for: entry, names: names))
@@ -79,6 +80,9 @@ extension ActivityText {
                 return make(d.hasSuccessor == true ? "Rate change replaced" : "Rate change withdrawn")
             case "rate_change.approve":
                 if let to = d.rate, let from = d.previousRate, from == to { return make("Rate kept", rate(to)) }
+                if let to = d.rate, let from = d.previousRate {
+                    return make("Rate change approved", .text(Money.formatPercent(from) + " \u{2192} " + Money.formatPercent(to)))
+                }
                 return make("Rate change approved", rate(d.rate))
             case "rate_change.reject": return make("Rate change rejected", rate(d.rate))
             case "bank.settings":
