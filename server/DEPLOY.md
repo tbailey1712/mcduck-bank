@@ -34,9 +34,10 @@ The gate is the owner's GitHub login. That login can merge to `main`, approve a 
 4. The `production` job then waits for approval. In GitHub: Actions, open the "Deploy server" run, click "Review deployments", tick `production`, "Approve and deploy".
 5. After approval the `production` job deploys and verifies.
 
-After the first deploy of version 1.5 (the interest bearing flag), run the setup script for the flag before the 1st of the next month. From `server/functions/`, run `node scripts/set-interest-flags.js --project <project-id> --bank <bank-id>` (a dry run that prints what it would set), then the same command with `--write`. An account without a flag is not paid, and the interest job reports each one.
+Version 1.5 (the interest bearing flag) needs the setup script for the flag run once in each project, before the 1st of the next month. From `server/functions/`, run `node scripts/set-interest-flags.js --project <project-id> --bank <bank-id>` (a dry run that prints what it would set), then the same command with `--write`. An account without a flag is not paid, and the interest job reports each one.
 
-- This applies to each project in turn: staging after the merge, production after the production deploy is approved.
+- Run it before the deploy where you can: the earlier server ignores the flag and members cannot write it, so no account is ever without one once 1.5 is live. Then run it once more after the deploy, to catch anyone who signed up in between.
+- This applies to each project in turn. Production: before approving the production deploy, and again after it. Staging deploys by itself on merge: before the merge, or right after it.
 - `--project` is that project's id, `--bank` is that project's `DEFAULT_BANK_ID` value, and the script uses the machine's Application Default Credentials for that project.
 - The dry run should show exactly one `would set <uid> false` line (the house account) and one `would set <uid> true` line per member.
 - An account that changed while the script ran is left as its other writer made it and is listed as `failed`; run the script again and it plans afresh.
