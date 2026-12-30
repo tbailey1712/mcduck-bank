@@ -80,7 +80,18 @@ final class ActivityRowTextTests: XCTestCase {
         XCTAssertNil(ActivityText.row(for: entry, names: ["manager-1": "Pat"]).about)
         XCTAssertEqual(ActivityText.detail(for: entry, names: ["manager-1": "Pat"]), "An account · \(t) · Pat")
         let self_ = e("auth.sign_in", actor: "member-1", target: "member-1")
-        XCTAssertEqual(ActivityText.detail(for: self_, names: [:]), "An account · \(t) · Someone")
+        XCTAssertEqual(ActivityText.detail(for: self_, names: [:]), "\(t) · Someone")
+    }
+    func test_refusedSignInWithTheSameUidAsDoerAndTarget_isNotAnAccount() {
+        let entry = e("auth.sign_in_refused", actor: "stranger-1", target: "stranger-1", AuditDetails(email: "pat@example.com"))
+        let line = ActivityText.detail(for: entry, names: [:])
+        XCTAssertEqual(line, "\(t) · Someone")
+        XCTAssertFalse(line.contains("An account")); XCTAssertFalse(line.contains("stranger-1")); XCTAssertFalse(line.contains("nil"))
+        XCTAssertEqual(ActivityText.row(for: entry, names: [:]).note, "pat@example.com")
+    }
+    func test_ownRequestWithNoKnownName_isJustTheTimeAndSomeone() {
+        let entry = e("withdrawal_request.create", actor: "member-1", target: "member-1", AuditDetails(amount: cents(2000)))
+        XCTAssertEqual(ActivityText.detail(for: entry, names: [:]), "\(t) · Someone")
     }
     func test_refusedSignInShowsTheAddress() {
         XCTAssertEqual(row(e("auth.sign_in_refused", actor: nil, AuditDetails(email: "pat@example.com"))),

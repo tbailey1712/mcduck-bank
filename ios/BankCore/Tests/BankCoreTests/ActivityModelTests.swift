@@ -168,6 +168,33 @@ final class ActivityModelTests: XCTestCase {
         XCTAssertEqual(item.spoken, item.sentence + " " + item.timeText)
     }
 
+    func test_spokenReadsTheNoteWhenTheSentenceLacksIt() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([entry("n1", action: "login_denied", actor: nil, target: nil, details: AuditDetails(email: "pat@example.com"))]))
+        await started(m)
+        guard case .loaded(let d) = m.days, let item = d.first?.items.first else { return XCTFail("\(m.days)") }
+        XCTAssertEqual(item.note, "pat@example.com")
+        XCTAssertTrue(item.spoken.contains("pat@example.com"))
+        XCTAssertTrue(item.spoken.hasSuffix(item.timeText))
+        XCTAssertEqual(item.spoken, item.sentence + " pat@example.com " + item.timeText)
+    }
+
+    func test_spokenIsUnchangedWhenTheSentenceAlreadyCarriesTheNote() async {
+        let (m, reads) = make()
+        reads.enqueueAuditPage(page([
+            entry("n1", action: "auth.sign_in_refused", actor: "x-1", target: "x-1", details: AuditDetails(email: "pat@example.com")),
+            entry("n2", action: "withdrawal_request.create", actor: "member-1", target: "member-1", details: AuditDetails(amount: Cents(value: 2000), text: "Bike")),
+        ]))
+        await started(m)
+        guard case .loaded(let d) = m.days else { return XCTFail("\(m.days)") }
+        for (i, note) in ["pat@example.com", "Bike"].enumerated() {
+            let item = d[0].items[i]
+            XCTAssertEqual(item.note, note)
+            XCTAssertEqual(item.spoken.components(separatedBy: note).count - 1, 1, item.spoken)
+            XCTAssertEqual(item.spoken, item.sentence + " " + item.timeText)
+        }
+    }
+
     func test_namesFromTheAccountsListener_fillTheSentences_whenTheyArrive() async {
         let (m, reads) = make()
         reads.enqueueAuditPage(page([entry("n1", action: "withdrawal_request.approve", details: AuditDetails(amount: Cents(value: 2000)))]))

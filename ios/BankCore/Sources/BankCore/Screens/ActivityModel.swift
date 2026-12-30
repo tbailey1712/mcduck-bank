@@ -18,8 +18,11 @@ public struct ActivityItem: Equatable, Identifiable, Sendable {
     public let actorLabel: String
     /// "Robin · 9:42 AM · Pat" (the name and the doer are left out when unknown or the same person).
     public let subtitle: String
-    /// One element for VoiceOver: what happened, and when.
-    public var spoken: String { sentence + " " + timeText }
+    /// One element for VoiceOver: what happened, the note when the sentence does not already carry it, and when.
+    public var spoken: String {
+        if let note, !sentence.contains(note) { return sentence + " " + note + " " + timeText }
+        return sentence + " " + timeText
+    }
 }
 
 /// One Central-time day of the log.

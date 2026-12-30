@@ -29,11 +29,12 @@ extension ActivityText {
     }
 
     /// "Robin · 9:42 AM · Pat", "9:05 AM · Pat", "Robin · 7:58 AM" (the doer is left out when it is the person named),
-    /// "An account · 9:42 AM · Pat" (a target whose name is not known).
+    /// "An account · 9:42 AM · Pat" (a target whose name is not known and who is not the doer), "9:42 AM · Someone" (no target,
+    /// or the doer and the target are the same uid and the name is not known, as with a refused sign-in).
     public static func detail(for entry: AuditEntry, names: [String: String]) -> String {
         let about = name(entry.targetUid, names)
         var parts: [String] = []
-        if let about { parts.append(about) } else if entry.targetUid != nil { parts.append(anAccount.prefix(1).uppercased() + anAccount.dropFirst()) }
+        if let about { parts.append(about) } else if entry.targetUid != nil, entry.actorUid != entry.targetUid { parts.append(anAccount.prefix(1).uppercased() + anAccount.dropFirst()) }
         parts.append(timeText(entry.at))
         if !(about != nil && entry.actorUid != nil && entry.actorUid == entry.targetUid) {
             parts.append(actorLabel(for: entry, names: names))
