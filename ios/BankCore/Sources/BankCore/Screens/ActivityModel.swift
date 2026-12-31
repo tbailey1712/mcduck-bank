@@ -16,8 +16,11 @@ public struct ActivityItem: Equatable, Identifiable, Sendable {
     public let timeText: String
     /// "Pat", "System" or "Someone".
     public let actorLabel: String
-    /// "Robin · 9:42 AM · Pat" (the name and the doer are left out when unknown or the same person).
+    /// "Robin · 9:42 AM" (the name is left out when unknown and the same person as the doer).
     public let subtitle: String
+    /// "By: Pat"; nil when the doer is the person the subtitle names.
+    public let byLine: String?
+    public let tone: EntryTone
     /// One element for VoiceOver: what happened, the note when the sentence does not already carry it, and when.
     public var spoken: String {
         if let note, !sentence.contains(note) { return sentence + " " + note + " " + timeText }
@@ -306,7 +309,8 @@ public final class ActivityModel {
             byDay[key, default: []].append(ActivityItem(
                 id: e.id, sentence: ActivityText.sentence(for: e, names: names), title: row.title, value: row.value, note: row.note,
                 timeText: ActivityText.timeText(e.at), actorLabel: ActivityText.actorLabel(for: e, names: names),
-                subtitle: ActivityText.detail(for: e, names: names)))
+                subtitle: ActivityText.detail(for: e, names: names),
+                byLine: ActivityText.byLine(for: e, names: names), tone: row.tone))
         }
         days = .loaded(order.sorted(by: >).map { key in
             let title = key == today ? "Today" : key == yesterday ? "Yesterday" : (DisplayText.longDate(businessDate: key) ?? key)

@@ -17,9 +17,11 @@ public struct ActivityRowText: Equatable, Sendable {
     public let value: ActivityValue?
     /// What a person typed, trimmed; nil when empty or when it only repeats the type's default.
     public let note: String?
+    /// What kind of entry it is; the app gives each tone one colour.
+    public let tone: EntryTone
 
-    public init(title: String, about: String?, value: ActivityValue?, note: String?) {
-        self.title = title; self.about = about; self.value = value; self.note = note
+    public init(title: String, about: String?, value: ActivityValue?, note: String?, tone: EntryTone) {
+        self.title = title; self.about = about; self.value = value; self.note = note; self.tone = tone
     }
 }
 
@@ -28,18 +30,21 @@ extension ActivityText {
         RowWriter(entry: entry, names: names).row()
     }
 
-    /// "Robin · 9:42 AM · Pat", "9:05 AM · Pat", "Robin · 7:58 AM" (the doer is left out when it is the person named),
-    /// "An account · 9:42 AM · Pat" (a target whose name is not known and who is not the doer), "9:42 AM · Someone" (no target,
-    /// or the doer and the target are the same uid and the name is not known, as with a refused sign-in).
+    /// "Robin · 9:42 AM", "9:05 AM", "An account · 9:42 AM" (a target whose name is not known and who is not the doer).
+    /// No doer: that is `byLine`.
     public static func detail(for entry: AuditEntry, names: [String: String]) -> String {
         let about = name(entry.targetUid, names)
         var parts: [String] = []
         if let about { parts.append(about) } else if entry.targetUid != nil, entry.actorUid != entry.targetUid { parts.append(anAccount.prefix(1).uppercased() + anAccount.dropFirst()) }
         parts.append(timeText(entry.at))
-        if !(about != nil && entry.actorUid != nil && entry.actorUid == entry.targetUid) {
-            parts.append(actorLabel(for: entry, names: names))
-        }
         return parts.joined(separator: " · ")
+    }
+
+    /// "By: Pat", "By: System", "By: Someone"; nil when the doer is the person `detail` names (the target's name is known and
+    /// the doer is that same uid), as with a member's own request. A doer whose name is not known stays "By: Someone".
+    public static func byLine(for entry: AuditEntry, names: [String: String]) -> String? {
+        if name(entry.targetUid, names) != nil, entry.actorUid != nil, entry.actorUid == entry.targetUid { return nil }
+        return "By: " + actorLabel(for: entry, names: names)
     }
 
     /// Mirrors `Writer.sentence()`: one switch over the lower-cased action, in the same order.
@@ -59,86 +64,86 @@ extension ActivityText {
 
         func row() -> ActivityRowText {
             let about = ActivityText.name(entry.targetUid, names)
-            func make(_ title: String, _ value: ActivityValue? = nil, _ note: String? = nil) -> ActivityRowText {
-                ActivityRowText(title: title, about: about, value: value, note: note)
+            func make(_ tone: EntryTone, _ title: String, _ value: ActivityValue? = nil, _ note: String? = nil) -> ActivityRowText {
+                ActivityRowText(title: title, about: about, value: value, note: note, tone: tone)
             }
             switch entry.action.lowercased() {
             // MARK: written by the server (contract 3.9)
-            case "account.create", "user_created": return make("Account created")
-            case "manager.promote": return make("Made a manager")
+            case "account.create", "user_created": return make(.plain, "Account created")
+            case "manager.promote": return make(.plain, "Made a manager")
             case "withdrawal_request.create", "withdrawal_request_created":
-                return make("Withdrawal requested", money(nil), typed(d.text))
+                return make(.asked, "Withdrawal requested", money(nil), typed(d.text))
             case "withdrawal_request.cancel", "withdrawal_request_cancelled":
-                return make("Request cancelled", money(nil))
+                return make(.void, "Request cancelled", money(nil))
             case "withdrawal_request.reject", "withdrawal_request_rejected":
-                return make("Withdrawal rejected", money(nil), typed(d.reason))
+                return make(.void, "Withdrawal rejected", money(nil), typed(d.reason))
             case "withdrawal_request.approve", "withdrawal_request_approved":
-                return make("Withdrawal approved", money(.debit))
+                return make(.moneyOut, "Withdrawal approved", money(.debit))
             case "transaction.create", "transaction_created": return created(make)
-            case "transaction.reverse": return make("Entry reversed", money(nil), typed(d.reason))
-            case "rate_change.propose": return make("Rate change proposed", rate(d.rate))
+            case "transaction.reverse": return make(.correction, "Entry reversed", money(nil), typed(d.reason))
+            case "rate_change.propose": return make(.asked, "Rate change proposed", rate(d.rate))
             case "rate_change.supersede":
-                return make(d.hasSuccessor == true ? "Rate change replaced" : "Rate change withdrawn")
+                return make(.void, d.hasSuccessor == true ? "Rate change replaced" : "Rate change withdrawn")
             case "rate_change.approve":
-                if let to = d.rate, let from = d.previousRate, from == to { return make("Rate kept", rate(to)) }
+                if let to = d.rate, let from = d.previousRate, from == to { return make(.asked, "Rate kept", rate(to)) }
                 if let to = d.rate, let from = d.previousRate {
-                    return make("Rate change approved", .text(Money.formatPercent(from) + " \u{2192} " + Money.formatPercent(to)))
+                    return make(.asked, "Rate change approved", .text(Money.formatPercent(from) + " \u{2192} " + Money.formatPercent(to)))
                 }
-                return make("Rate change approved", rate(d.rate))
-            case "rate_change.reject": return make("Rate change rejected", rate(d.rate))
+                return make(.asked, "Rate change approved", rate(d.rate))
+            case "rate_change.reject": return make(.void, "Rate change rejected", rate(d.rate))
             case "bank.settings":
                 switch d.allowNewUsers {
-                case true?: return make("Registration opened")
-                case false?: return make("Registration closed")
-                case nil: return make("Bank setting changed")
+                case true?: return make(.plain, "Registration opened")
+                case false?: return make(.plain, "Registration closed")
+                case nil: return make(.plain, "Bank setting changed")
                 }
             case "account.interest_bearing":
                 switch d.interestBearing {
-                case true?: return make("Interest turned on", .text("On"))
-                case false?: return make("Interest turned off", .text("Off"))
-                case nil: return make("Interest changed")
+                case true?: return make(.plain, "Interest turned on", .text("On"))
+                case false?: return make(.plain, "Interest turned off", .text("Off"))
+                case nil: return make(.plain, "Interest changed")
                 }
-            case "statements.send": return make("Statements requested", month())
+            case "statements.send": return make(.plain, "Statements requested", month())
 
             // MARK: sign-in and a manager's change to a decided request
-            case "auth.sign_in": return make("Signed in")
-            case "auth.sign_in_refused", "login_denied": return make("Sign-in refused", nil, typed(d.email))
-            case "withdrawal_request.reopen": return make("Request reopened", money(nil), typed(d.reason))
-            case "withdrawal_request.cancel_by_manager": return make("Request cancelled by banker", money(nil), typed(d.reason))
+            case "auth.sign_in": return make(.plain, "Signed in")
+            case "auth.sign_in_refused", "login_denied": return make(.plain, "Sign-in refused", nil, typed(d.email))
+            case "withdrawal_request.reopen": return make(.correction, "Request reopened", money(nil), typed(d.reason))
+            case "withdrawal_request.cancel_by_manager": return make(.correction, "Request cancelled by banker", money(nil), typed(d.reason))
 
             // MARK: copied from the old bank (event_type)
-            case "login_success": return make("Signed in")
-            case "login_failure": return make("Sign-in failed")
-            case "logout": return make("Signed out")
-            case "transaction_edited": return make("Entry edited")
-            case "transaction_deleted": return make("Entry deleted", money(nil))
-            case "user_updated": return make("Account updated")
-            case "config_updated": return make("Bank setting changed")
+            case "login_success": return make(.plain, "Signed in")
+            case "login_failure": return make(.plain, "Sign-in failed")
+            case "logout": return make(.plain, "Signed out")
+            case "transaction_edited": return make(.correction, "Entry edited")
+            case "transaction_deleted": return make(.correction, "Entry deleted", money(nil))
+            case "user_updated": return make(.plain, "Account updated")
+            case "config_updated": return make(.plain, "Bank setting changed")
             case "cloud_function_executed":
                 switch d.functionName {
-                case "calculateInterest"?: return make("Monthly interest run")
-                case "sendMonthlyStatements"?: return make("Statements sent")
-                default: return make("Bank job run")
+                case "calculateInterest"?: return make(.plain, "Monthly interest run")
+                case "sendMonthlyStatements"?: return make(.plain, "Statements sent")
+                default: return make(.plain, "Bank job run")
                 }
-            case "profile_updated": return make("Profile updated")
-            case "unauthorized_access_attempt", "permission_denied": return make("Permission refused")
-            case "account_merged": return make("Accounts merged")
+            case "profile_updated": return make(.plain, "Profile updated")
+            case "unauthorized_access_attempt", "permission_denied": return make(.plain, "Permission refused")
+            case "account_merged": return make(.plain, "Accounts merged")
             default:
                 let raw = entry.action.trimmingCharacters(in: .whitespacesAndNewlines)
-                return make(raw.isEmpty ? ActivityText.unknownActivity : entry.action)
+                return make(.plain, raw.isEmpty ? ActivityText.unknownActivity : entry.action)
             }
         }
 
         /// A manual entry, an interest payment, or an old transaction.
-        func created(_ make: (String, ActivityValue?, String?) -> ActivityRowText) -> ActivityRowText {
+        func created(_ make: (EntryTone, String, ActivityValue?, String?) -> ActivityRowText) -> ActivityRowText {
             func custom(_ defaults: String...) -> String? { ActivityText.typedDescription(d, defaults: defaults) }
             switch d.entryType?.lowercased() {
-            case "interest": return make("Interest paid", money(.credit), nil)
-            case "deposit": return make("Deposit", money(.credit), custom("Deposit"))
-            case "withdrawal": return make("Withdrawal", money(.debit), custom("Withdrawal"))
-            case "service_charge": return make("Service charge", money(.debit), custom("Service charge"))
-            case "bankfee": return make("Bank fee", money(.debit), nil)
-            default: return make("Entry added", money(nil), custom())
+            case "interest": return make(.moneyIn, "Interest paid", money(.credit), nil)
+            case "deposit": return make(.moneyIn, "Deposit", money(.credit), custom("Deposit"))
+            case "withdrawal": return make(.moneyOut, "Withdrawal", money(.debit), custom("Withdrawal"))
+            case "service_charge": return make(.moneyOut, "Service charge", money(.debit), custom("Service charge"))
+            case "bankfee": return make(.moneyOut, "Bank fee", money(.debit), nil)
+            default: return make(.plain, "Entry added", money(nil), custom())
             }
         }
 

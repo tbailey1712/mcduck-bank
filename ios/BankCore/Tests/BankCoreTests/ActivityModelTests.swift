@@ -164,7 +164,9 @@ final class ActivityModelTests: XCTestCase {
         XCTAssertEqual(item.title, "Withdrawal approved")
         XCTAssertEqual(item.value, .money(Cents(value: 2000), .debit))
         XCTAssertNil(item.note)
-        XCTAssertEqual(item.subtitle, "Robin · 11:59 AM · Pat")
+        XCTAssertEqual(item.subtitle, "Robin · 11:59 AM")
+        XCTAssertEqual(item.byLine, "By: Pat")
+        XCTAssertEqual(item.tone, .moneyOut)
         XCTAssertEqual(item.spoken, item.sentence + " " + item.timeText)
     }
 
@@ -243,7 +245,8 @@ final class ActivityModelTests: XCTestCase {
         XCTAssertEqual(d.map(\.title), ["Today", "Yesterday", "Dec 18, 2026", "Nov 2, 2026"])
         XCTAssertEqual(d.map { $0.items.map(\.id) }, [["today"], ["late"], ["dec18"], ["old"]])
         XCTAssertEqual(d[0].items[0].timeText, "9:42 AM")
-        XCTAssertEqual(d[0].items[0].subtitle, "An account · 9:42 AM · Someone")
+        XCTAssertEqual(d[0].items[0].subtitle, "An account · 9:42 AM")
+        XCTAssertEqual(d[0].items[0].byLine, "By: Someone")
     }
 
     func test_oneDayCanHoldNewAndArchiveEntries_inTheOrderLoaded() async {
