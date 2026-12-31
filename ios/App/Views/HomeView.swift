@@ -412,9 +412,9 @@ private struct SummaryGrid: View {
             .accessibilityHint("Tap to try again")
         case .loaded(let s):
             switch kind {
-            case .deposits: amount(s.deposits, direction: .credit, color: Theme.green)
-            case .withdrawals: amount(s.withdrawals, direction: .debit, color: Theme.onSurface)
-            case .interest: amount(s.interest, direction: .credit, color: Theme.green)
+            case .deposits: amount(s.deposits, direction: .credit, color: EntryTone.moneyIn.color)
+            case .withdrawals: amount(s.withdrawals, direction: .debit, color: EntryTone.moneyOut.color)
+            case .interest: amount(s.interest, direction: .credit, color: EntryTone.moneyIn.color)
             case .pending: EmptyView()   // not a ledger total; see `value`
             }
         }

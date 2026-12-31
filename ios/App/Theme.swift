@@ -1,4 +1,5 @@
 import SwiftUI
+import BankCore
 
 extension Color {
     init(hex: UInt32) {
@@ -24,6 +25,8 @@ enum Theme {
     static let greenContainer = Color(hex: 0x003823)
     static let onGreenContainer = Color(hex: 0x83F9BF)
     static let softRed = Color(hex: 0xE56B6F)
+    /// Used for nothing but the correction tone (a reversal, an undo, an edit).
+    static let violet = Color(hex: 0xB79CFF)
     static let onSoftRed = Color(hex: 0x410009)
     static let softRedContainer = Color(hex: 0x650817)
     static let onSoftRedContainer = Color(hex: 0xFFDAD9)
@@ -118,5 +121,19 @@ struct ScaledTextStyle: ViewModifier {
 extension View {
     func textStyle(_ style: Theme.TextStyle) -> some View {
         modifier(ScaledTextStyle(style))
+    }
+}
+
+extension EntryTone {
+    /// The one colour of each tone, on every screen that lists entries.
+    var color: Color {
+        switch self {
+        case .moneyIn: Theme.green
+        case .moneyOut: Theme.softRed
+        case .asked: Theme.gold
+        case .correction: Theme.violet
+        case .void: Theme.onSurfaceVariant
+        case .plain: Theme.onSurface
+        }
     }
 }

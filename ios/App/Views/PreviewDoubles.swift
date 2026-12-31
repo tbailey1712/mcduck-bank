@@ -190,6 +190,14 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
                 AuditEntry(id: "n6", at: at(3), actorUid: "manager-1", action: "rate_change.approve", targetUid: nil, summary: "",
                            details: AuditDetails(rate: 4.25, previousRate: 4.0)),
                 AuditEntry(id: "n7", at: at(44), actorUid: "member-2", action: "auth.sign_in", targetUid: "member-2", summary: ""),
+                AuditEntry(id: "n9", at: at(45), actorUid: "manager-1", action: "withdrawal_request.reopen", targetUid: "member-2", summary: "",
+                           details: AuditDetails(amount: Cents(value: 1_000), reason: "Sam asked to change the amount")),
+                AuditEntry(id: "n10", at: at(46), actorUid: "manager-1", action: "withdrawal_request.reject", targetUid: "member-2", summary: "",
+                           details: AuditDetails(amount: Cents(value: 3_000), reason: "Not this week, Sam")),
+                AuditEntry(id: "n11", at: at(47), actorUid: "manager-1", action: "rate_change.propose", targetUid: nil, summary: "",
+                           details: AuditDetails(rate: 4.5, previousRate: 4.25)),
+                AuditEntry(id: "n12", at: at(48), actorUid: "manager-1", action: "transaction.create", targetUid: "member-1", summary: "",
+                           details: AuditDetails(amount: Cents(value: 500), entryType: "service_charge")),
             ], next: nil)
         }
     }

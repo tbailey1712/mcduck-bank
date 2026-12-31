@@ -15,17 +15,13 @@ struct EntryDetailView: View {
     @State private var lastReversal: ReverseModel?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var amountColor: Color {
-        detail.isReversed ? Theme.onSurfaceVariant : detail.isCredit ? Theme.green : Theme.onSurface
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.gutterLg) {
                 HStack(spacing: Theme.Spacing.gutterSm) {
                     Text(detail.title)
                         .textStyle(Theme.Typography.titleMd)
-                        .foregroundStyle(Theme.onSurface)
+                        .foregroundStyle(detail.row.tone.color)
                         .accessibilityAddTraits(.isHeader)
                     if detail.isReversed { ReversedTag() }
                     Spacer(minLength: Theme.Spacing.gutterSm)
@@ -41,7 +37,7 @@ struct EntryDetailView: View {
                 }
                 Text(detail.amountText)
                     .textStyle(Theme.Typography.displayLgMobile)
-                    .foregroundStyle(amountColor)
+                    .foregroundStyle(detail.row.tone.color)
                     .strikethrough(detail.isReversed)
                     .monospacedDigit()
                     .lineLimit(1)

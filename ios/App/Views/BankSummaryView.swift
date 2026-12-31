@@ -240,12 +240,12 @@ struct BankSummaryView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
                 Text(item.name).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface).lineLimit(1)
                 Text(item.row.displayTitle + (item.row.isReversed ? " · Reversed" : ""))
-                    .textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.onSurfaceVariant).lineLimit(1)
+                    .textStyle(Theme.Typography.labelSm).foregroundStyle(item.row.tone.color).lineLimit(1)
             }
             if !typeSize.isAccessibilitySize { Spacer(minLength: Theme.Spacing.gutterSm) }
             MoneyText(item.row.amount, direction: item.row.direction)
                 .textStyle(Theme.Typography.titleMd)
-                .foregroundStyle(item.row.direction == .credit ? Theme.green : Theme.onSurface)
+                .foregroundStyle(item.row.tone.color)
                 .strikethrough(item.row.isReversed)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)

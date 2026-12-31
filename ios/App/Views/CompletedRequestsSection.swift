@@ -2,7 +2,8 @@ import SwiftUI
 import BankCore
 
 /// The decided requests under the waiting list: Undo and Cancel per row, each opening the detail sheet. Its own states
-/// (loading, failure with Retry, empty, load more); a failure here never touches the waiting section.
+/// (loading, failure with Retry, empty, load more); a failure here never touches the waiting section. Folded by default: only
+/// the header shows until it is tapped (`model.showsCompleted`).
 struct CompletedRequestsSection: View {
     let model: RequestsModel
     let onAction: (RequestsModel.CompletedItem, RequestActionSheetModel.Action) -> Void
@@ -19,21 +20,40 @@ struct CompletedRequestsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterMd) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Completed")
-                    .textStyle(Theme.Typography.titleMd)
-                    .foregroundStyle(Theme.onSurface)
-                    .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .center) {
+                Button { model.showsCompleted.toggle() } label: {
+                    HStack {
+                        Text("Completed")
+                            .textStyle(Theme.Typography.titleMd)
+                            .foregroundStyle(Theme.onSurface)
+                        Spacer(minLength: Theme.Spacing.gutterSm)
+                        Image(systemName: model.showsCompleted ? "chevron.down" : "chevron.right")
+                            .foregroundStyle(Theme.onSurfaceVariant)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityValue(model.showsCompleted ? "Expanded" : "Collapsed")
                 #if os(macOS)
                 // The Mac has no pull-to-refresh: a small button reads the first page again.
-                Spacer()
-                if model.isRefreshingCompleted { ProgressView().controlSize(.small) }
-                Button("Refresh") { model.refreshCompletedIfStale() }
-                    .buttonStyle(.plain)
-                    .textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.gold)
-                    .disabled(model.isRefreshingCompleted)
+                if model.showsCompleted {
+                    if model.isRefreshingCompleted { ProgressView().controlSize(.small) }
+                    Button("Refresh") { model.refreshCompletedIfStale() }
+                        .buttonStyle(.plain)
+                        .textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.gold)
+                        .disabled(model.isRefreshingCompleted)
+                }
                 #endif
             }
+            if model.showsCompleted { content }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.gutterMd) {
             if let refresh = model.completedRefreshError, case .loaded = model.completed {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
                     Text("The list may be out of date. \(ErrorStateView.message(for: refresh))")

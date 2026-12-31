@@ -1,7 +1,7 @@
 import SwiftUI
 import BankCore
 
-/// One ledger entry: what it was, when, and the signed amount (credits green, debits plain).
+/// One ledger entry: what it was, when, and the signed amount (coloured by the entry's tone: green in, soft red out, violet a reversal, grey a reversed entry).
 /// `.recent` is Home's compact row; `.history` is the Transactions row (type, description, date; amount over balance after,
 /// a reversed entry struck through with a "Reversed" tag).
 struct LedgerRowView: View {
@@ -37,7 +37,7 @@ struct LedgerRowView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
             Text(title)
                 .textStyle(Theme.Typography.titleMd)
-                .foregroundStyle(Theme.onSurface)
+                .foregroundStyle(row.tone.color)
                 .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
             Text(subtitle)
                 .textStyle(Theme.Typography.labelSm)
@@ -49,7 +49,7 @@ struct LedgerRowView: View {
     private var amountView: some View {
         MoneyText(row.amount, direction: row.direction)
             .textStyle(Theme.Typography.titleMd)
-            .foregroundStyle(row.direction == .credit ? Theme.green : Theme.onSurface)
+            .foregroundStyle(row.tone.color)
             .strikethrough(row.reversedBy != nil)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
@@ -87,7 +87,7 @@ struct LedgerRowView: View {
             HStack(spacing: Theme.Spacing.gutterSm) {
                 Text(row.displayTitle)
                     .textStyle(Theme.Typography.titleMd)
-                    .foregroundStyle(struck ? Theme.onSurfaceVariant : Theme.onSurface)
+                    .foregroundStyle(row.tone.color)
                     .strikethrough(struck)
                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 if struck { ReversedTag() }
@@ -110,7 +110,7 @@ struct LedgerRowView: View {
         VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: Theme.Spacing.gutterXs) {
             Text(Money.formatSigned(row.amount, direction: row.direction))
                 .textStyle(Theme.Typography.titleMd)
-                .foregroundStyle(struck ? Theme.onSurfaceVariant : row.direction == .credit ? Theme.green : Theme.onSurface)
+                .foregroundStyle(row.tone.color)
                 .strikethrough(struck)
                 .monospacedDigit()
                 .lineLimit(1)

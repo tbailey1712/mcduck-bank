@@ -175,11 +175,17 @@ private struct ActivityRow: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
             Text(item.title)
                 .textStyle(Theme.Typography.titleMd)
-                .foregroundStyle(Theme.onSurface)
+                .foregroundStyle(item.tone.color)
             Text(item.subtitle)
                 .textStyle(Theme.Typography.labelSm)
                 .foregroundStyle(Theme.onSurfaceVariant)
                 .monospacedDigit()
+            if let by = item.byLine {
+                Text(by)
+                    .textStyle(Theme.Typography.labelSm)
+                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .monospacedDigit()
+            }
             if let note = item.note {
                 Text("\u{201C}\(note)\u{201D}")
                     .textStyle(Theme.Typography.labelSm)
@@ -189,18 +195,19 @@ private struct ActivityRow: View {
     }
 
     @ViewBuilder private func valueView(_ value: ActivityValue) -> some View {
+        let color = item.tone.color
         switch value {
         case .money(let cents, .credit?):
-            MoneyText(cents, direction: .credit).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.green)
+            MoneyText(cents, direction: .credit).textStyle(Theme.Typography.titleMd).foregroundStyle(color)
                 .lineLimit(1).minimumScaleFactor(0.5)
         case .money(let cents, .debit?):
-            MoneyText(cents, direction: .debit).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+            MoneyText(cents, direction: .debit).textStyle(Theme.Typography.titleMd).foregroundStyle(color)
                 .lineLimit(1).minimumScaleFactor(0.5)
         case .money(let cents, nil):
-            MoneyText(cents).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+            MoneyText(cents).textStyle(Theme.Typography.titleMd).foregroundStyle(color)
                 .lineLimit(1).minimumScaleFactor(0.5)
         case .text(let text):
-            Text(text).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+            Text(text).textStyle(Theme.Typography.titleMd).foregroundStyle(color)
                 .lineLimit(1).minimumScaleFactor(0.5)
         }
     }
