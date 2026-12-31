@@ -132,6 +132,9 @@ public final class RequestsModel {
     /// What the server (or the model) said about the latest undo or cancel of a request: shown on its row.
     public private(set) var completedErrors: [String: BankError] = [:]
     private var completedWorking: Set<String> = []
+    /// Whether the Completed list is open. Folded in a new model; `stop()`, `start()` and `retry()` leave it alone, and so
+    /// does folding (the list stays loaded, with its errors and kept actions).
+    public var showsCompleted = false
 
     public let identity: Identity
     @ObservationIgnored private let now: @Sendable () -> Date

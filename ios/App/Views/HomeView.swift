@@ -247,13 +247,13 @@ private struct PendingRow: View {
                                                       : AnyLayout(HStackLayout(spacing: Theme.Spacing.gutterMd))
             layout {
                 VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
-                    Text(request.description).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+                    Text(request.description).textStyle(Theme.Typography.titleMd).foregroundStyle(EntryTone.asked.color)
                         .lineLimit(2)
                     Text(DisplayText.sentText(createdAt: request.createdAt, now: Date()))
                         .textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.onSurfaceVariant)
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: Theme.Spacing.gutterSm) }
-                MoneyText(request.amount).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+                MoneyText(request.amount).textStyle(Theme.Typography.titleMd).foregroundStyle(EntryTone.asked.color)
                     .lineLimit(1).minimumScaleFactor(0.5)
                 if model.canCancel {
                     Button { Task { await model.cancel(request) } } label: {
@@ -412,9 +412,9 @@ private struct SummaryGrid: View {
             .accessibilityHint("Tap to try again")
         case .loaded(let s):
             switch kind {
-            case .deposits: amount(s.deposits, direction: .credit, color: Theme.green)
-            case .withdrawals: amount(s.withdrawals, direction: .debit, color: Theme.onSurface)
-            case .interest: amount(s.interest, direction: .credit, color: Theme.green)
+            case .deposits: amount(s.deposits, direction: .credit, color: EntryTone.moneyIn.color)
+            case .withdrawals: amount(s.withdrawals, direction: .debit, color: EntryTone.moneyOut.color)
+            case .interest: amount(s.interest, direction: .credit, color: EntryTone.moneyIn.color)
             case .pending: EmptyView()   // not a ledger total; see `value`
             }
         }

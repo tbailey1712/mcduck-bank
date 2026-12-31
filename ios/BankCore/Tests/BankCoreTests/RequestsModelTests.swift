@@ -798,6 +798,28 @@ final class RequestsModelTests: XCTestCase {
         XCTAssertNil(m.completedErrors["req-1"])
     }
 
+    func test_completedIsFoldedAtFirst_andStaysAsLeft() async {
+        let (m, _, _) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        XCTAssertFalse(m.showsCompleted)
+        XCTAssertEqual(completedItems(m).count, 1, "folded, but loaded")
+        m.showsCompleted = true
+        m.stop(); m.start(); XCTAssertTrue(m.showsCompleted)
+        m.retry(); XCTAssertTrue(m.showsCompleted)
+    }
+
+    func test_foldingKeepsAFailedUndo() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        m.showsCompleted = true
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.retryable(code: "deadline-exceeded", message: "The request took too long. Send the same request again."))
+        await m.undo("req-1", reason: "Wrong")
+        XCTAssertNotNil(m.completedErrors["req-1"])
+        XCTAssertEqual(m.keptCompletedAction(for: "req-1"), .undo)
+        m.showsCompleted = false
+        m.showsCompleted = true
+        XCTAssertNotNil(m.completedErrors["req-1"])
+        XCTAssertEqual(m.keptCompletedAction(for: "req-1"), .undo)
+    }
+
     func test_undo_changingTheReasonAfterUnknownOutcome_isANewAction() async {
         let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
         calls.enqueueError(.reopenWithdrawalRequest, BankError.offline)

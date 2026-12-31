@@ -65,7 +65,12 @@ struct RequestsView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Theme.surface)
-        .onAppear { model.refreshCompletedIfStale() }
+        .onAppear {
+            model.refreshCompletedIfStale()
+            #if DEBUG
+            if DebugLaunch.arguments.contains("-requestsShowCompleted") { model.showsCompleted = true }   // screenshots only
+            #endif
+        }
         #if os(iOS)
         .refreshable { await model.refreshCompleted() }
         #endif
