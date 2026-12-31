@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// One line of the log, drawn like a Recent row: a title, a small second line, a value and what a person typed. The plain
+/// One line of the log, drawn like a Recent row: a title, a small second line, a "By:" line, a value and what a person typed. The plain
 /// sentence stays for VoiceOver.
 public struct ActivityItem: Equatable, Identifiable, Sendable {
     public let id: String
@@ -16,10 +16,12 @@ public struct ActivityItem: Equatable, Identifiable, Sendable {
     public let timeText: String
     /// "Pat", "System" or "Someone".
     public let actorLabel: String
-    /// "Robin · 9:42 AM" (the name is left out when unknown and the same person as the doer).
+    /// "Robin · 9:42 AM". The name is left out when there is no target, or when the target's name is unknown and the target is also
+    /// the doer; an unknown target who is not the doer shows "An account".
     public let subtitle: String
     /// "By: Pat"; nil when the doer is the person the subtitle names.
     public let byLine: String?
+    /// What kind of entry it is; the app gives each tone one colour.
     public let tone: EntryTone
     /// One element for VoiceOver: what happened, the note when the sentence does not already carry it, and when.
     public var spoken: String {

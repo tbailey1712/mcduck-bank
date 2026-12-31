@@ -2,7 +2,7 @@ import SwiftUI
 import BankCore
 
 /// The manager's Activity tab (design: manager_activity_mobile and its empty, loading and error states): what happened in the
-/// bank, newest first, one row per entry (title, who and when, a value, a quoted note) like a Recent row, under a Central-time
+/// bank, newest first, one row per entry (title, who and when, "By:" the doer, a value, a quoted note) like a Recent row, under a Central-time
 /// day header. Read only. Pages in as the end comes into view, with an explicit "Load more" and a Retry row after a failed page.
 struct ActivityView: View {
     let model: ActivityModel
@@ -142,7 +142,8 @@ struct ActivityView: View {
     }
 }
 
-/// One entry drawn like a Recent row: the title, then who and when, then a quoted note when a person typed one; the money, rate
+/// One entry drawn like a Recent row: the title, then who and when, then "By:" the doer (when not already named), then a quoted
+/// note when a person typed one; the money, rate
 /// or On/Off on the right. A single element for VoiceOver, reading the full sentence.
 private struct ActivityRow: View {
     let item: ActivityItem

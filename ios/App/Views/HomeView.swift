@@ -247,13 +247,13 @@ private struct PendingRow: View {
                                                       : AnyLayout(HStackLayout(spacing: Theme.Spacing.gutterMd))
             layout {
                 VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
-                    Text(request.description).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+                    Text(request.description).textStyle(Theme.Typography.titleMd).foregroundStyle(EntryTone.asked.color)
                         .lineLimit(2)
                     Text(DisplayText.sentText(createdAt: request.createdAt, now: Date()))
                         .textStyle(Theme.Typography.labelSm).foregroundStyle(Theme.onSurfaceVariant)
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: Theme.Spacing.gutterSm) }
-                MoneyText(request.amount).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+                MoneyText(request.amount).textStyle(Theme.Typography.titleMd).foregroundStyle(EntryTone.asked.color)
                     .lineLimit(1).minimumScaleFactor(0.5)
                 if model.canCancel {
                     Button { Task { await model.cancel(request) } } label: {

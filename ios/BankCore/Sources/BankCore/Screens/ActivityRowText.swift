@@ -8,7 +8,8 @@ public enum ActivityValue: Equatable, Sendable {
     case text(String)
 }
 
-/// The parts of an Activity row, drawn like a Recent transaction row: a title, a small second line, a value, a note.
+/// The parts of an Activity row, drawn like a Recent transaction row: a title, a small second line, a value, a note
+/// (the "By:" line is `ActivityText.byLine`).
 /// The sentence (`ActivityText.sentence`) stays for VoiceOver.
 public struct ActivityRowText: Equatable, Sendable {
     public let title: String

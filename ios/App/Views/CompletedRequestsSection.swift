@@ -37,16 +37,6 @@ struct CompletedRequestsSection: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityValue(model.showsCompleted ? "Expanded" : "Collapsed")
-                #if os(macOS)
-                // The Mac has no pull-to-refresh: a small button reads the first page again.
-                if model.showsCompleted {
-                    if model.isRefreshingCompleted { ProgressView().controlSize(.small) }
-                    Button("Refresh") { model.refreshCompletedIfStale() }
-                        .buttonStyle(.plain)
-                        .textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.gold)
-                        .disabled(model.isRefreshingCompleted)
-                }
-                #endif
             }
             if model.showsCompleted { content }
         }
@@ -54,6 +44,18 @@ struct CompletedRequestsSection: View {
 
     @ViewBuilder private var content: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterMd) {
+            #if os(macOS)
+            // The Mac has no pull-to-refresh: a small button reads the first page again. On its own line, so the header's
+            // chevron never moves.
+            HStack {
+                Spacer()
+                if model.isRefreshingCompleted { ProgressView().controlSize(.small) }
+                Button("Refresh") { model.refreshCompletedIfStale() }
+                    .buttonStyle(.plain)
+                    .textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.gold)
+                    .disabled(model.isRefreshingCompleted)
+            }
+            #endif
             if let refresh = model.completedRefreshError, case .loaded = model.completed {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
                     Text("The list may be out of date. \(ErrorStateView.message(for: refresh))")

@@ -1,7 +1,8 @@
 import SwiftUI
 import BankCore
 
-/// One ledger entry: what it was, when, and the signed amount (coloured by the entry's tone: green in, soft red out, violet a reversal, grey a reversed entry).
+/// One ledger entry: what it was, when, and the signed amount, coloured by the entry's tone (green in, soft red out, violet a
+/// reversal, grey a reversed entry).
 /// `.recent` is Home's compact row; `.history` is the Transactions row (type, description, date; amount over balance after,
 /// a reversed entry struck through with a "Reversed" tag).
 struct LedgerRowView: View {
