@@ -2,8 +2,8 @@ import SwiftUI
 import BankCore
 
 /// The manager's Activity tab (design: manager_activity_mobile and its empty, loading and error states): what happened in the
-/// bank, newest first, one plain sentence per entry under a Central-time day header. Read only. Pages in as the end comes
-/// into view, with an explicit "Load more" and a Retry row after a failed page.
+/// bank, newest first, one row per entry (title, who and when, a value, a quoted note) like a Recent row, under a Central-time
+/// day header. Read only. Pages in as the end comes into view, with an explicit "Load more" and a Retry row after a failed page.
 struct ActivityView: View {
     let model: ActivityModel
     @State private var sentinelVisible = false
@@ -142,27 +142,67 @@ struct ActivityView: View {
     }
 }
 
-/// One entry: the sentence, then the time and who did it. A single element for VoiceOver.
+/// One entry drawn like a Recent row: the title, then who and when, then a quoted note when a person typed one; the money, rate
+/// or On/Off on the right. A single element for VoiceOver, reading the full sentence.
 private struct ActivityRow: View {
     let item: ActivityItem
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
-            Text(item.sentence)
-                .textStyle(Theme.Typography.bodyLg)
-                .foregroundStyle(Theme.onSurface)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(item.subtitle)
-                .textStyle(Theme.Typography.labelSm)
-                .foregroundStyle(Theme.onSurfaceVariant)
-                .monospacedDigit()
+        Group {
+            if typeSize.isAccessibilitySize {
+                // As in a Recent row: no room beside the title, so the value goes under the text.
+                VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) {
+                    textColumn
+                    if let value = item.value { valueView(value) }
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
+                    textColumn
+                    Spacer(minLength: Theme.Spacing.gutterSm)
+                    if let value = item.value { valueView(value).layoutPriority(1) }
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Theme.Spacing.gutterLg)
         .padding(.vertical, Theme.Spacing.gutterMd)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.spoken)
+    }
+
+    private var textColumn: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
+            Text(item.title)
+                .textStyle(Theme.Typography.titleMd)
+                .foregroundStyle(Theme.onSurface)
+            Text(item.subtitle)
+                .textStyle(Theme.Typography.labelSm)
+                .foregroundStyle(Theme.onSurfaceVariant)
+                .monospacedDigit()
+            if let note = item.note {
+                Text("\u{201C}\(note)\u{201D}")
+                    .textStyle(Theme.Typography.labelSm)
+                    .foregroundStyle(Theme.onSurfaceVariant)
+            }
+        }
+    }
+
+    @ViewBuilder private func valueView(_ value: ActivityValue) -> some View {
+        switch value {
+        case .money(let cents, .credit?):
+            MoneyText(cents, direction: .credit).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.green)
+                .lineLimit(1).minimumScaleFactor(0.5)
+        case .money(let cents, .debit?):
+            MoneyText(cents, direction: .debit).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+                .lineLimit(1).minimumScaleFactor(0.5)
+        case .money(let cents, nil):
+            MoneyText(cents).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+                .lineLimit(1).minimumScaleFactor(0.5)
+        case .text(let text):
+            Text(text).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
+                .lineLimit(1).minimumScaleFactor(0.5)
+        }
     }
 }
 

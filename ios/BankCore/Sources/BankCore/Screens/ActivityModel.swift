@@ -1,18 +1,28 @@
 import Foundation
 import Observation
 
-/// One line of the log: a plain sentence, the time (Central) and who did it.
+/// One line of the log, drawn like a Recent row: a title, a small second line, a value and what a person typed. The plain
+/// sentence stays for VoiceOver.
 public struct ActivityItem: Equatable, Identifiable, Sendable {
     public let id: String
     public let sentence: String
+    /// "Withdrawal approved"
+    public let title: String
+    /// Money, a rate, "On"/"Off" or a month; nil when the entry has no value.
+    public let value: ActivityValue?
+    /// What a person typed, trimmed; nil when there is none.
+    public let note: String?
     /// "9:42 AM"
     public let timeText: String
     /// "Pat", "System" or "Someone".
     public let actorLabel: String
-    /// "9:42 AM · Pat"
-    public var subtitle: String { timeText + " · " + actorLabel }
-    /// One element for VoiceOver: what happened, and when.
-    public var spoken: String { sentence + " " + timeText }
+    /// "Robin · 9:42 AM · Pat" (the name and the doer are left out when unknown or the same person).
+    public let subtitle: String
+    /// One element for VoiceOver: what happened, the note when the sentence does not already carry it, and when.
+    public var spoken: String {
+        if let note, !sentence.contains(note) { return sentence + " " + note + " " + timeText }
+        return sentence + " " + timeText
+    }
 }
 
 /// One Central-time day of the log.
@@ -292,9 +302,11 @@ public final class ActivityModel {
         for e in pager.entries {
             let key = CentralDate.string(from: e.at)
             if byDay[key] == nil { order.append(key) }
+            let row = ActivityText.row(for: e, names: names)
             byDay[key, default: []].append(ActivityItem(
-                id: e.id, sentence: ActivityText.sentence(for: e, names: names), timeText: ActivityText.timeText(e.at),
-                actorLabel: ActivityText.actorLabel(for: e, names: names)))
+                id: e.id, sentence: ActivityText.sentence(for: e, names: names), title: row.title, value: row.value, note: row.note,
+                timeText: ActivityText.timeText(e.at), actorLabel: ActivityText.actorLabel(for: e, names: names),
+                subtitle: ActivityText.detail(for: e, names: names)))
         }
         days = .loaded(order.sorted(by: >).map { key in
             let title = key == today ? "Today" : key == yesterday ? "Yesterday" : (DisplayText.longDate(businessDate: key) ?? key)

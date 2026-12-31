@@ -174,12 +174,22 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
                 ], next: nil)
             }
             return AuditPage(entries: [
+                AuditEntry(id: "n8", at: at(0.1), actorUid: "member-2", action: "withdrawal_request.create", targetUid: "member-2", summary: "",
+                           details: AuditDetails(amount: Cents(value: 1_500),
+                                                 text: "Allowance for the week, plus a little extra because Robin helped Jo with the garden, the dishes and the whole of the Saturday clean-up")),
                 AuditEntry(id: "n1", at: at(0.5), actorUid: "manager-1", action: "withdrawal_request.approve", targetUid: "member-1", summary: "",
                            details: AuditDetails(amount: Cents(value: 2_000), entryType: "withdrawal")),
                 AuditEntry(id: "n2", at: at(1), actorUid: "member-1", action: "withdrawal_request.create", targetUid: "member-1", summary: "",
                            details: AuditDetails(amount: Cents(value: 2_000), text: "Birthday gift")),
                 AuditEntry(id: "n3", at: at(40), actorUid: "system:interest", action: "transaction.create", targetUid: "member-1", summary: "",
                            details: AuditDetails(amount: Cents(value: 146), entryType: "interest")),
+                AuditEntry(id: "n4", at: at(41), actorUid: "manager-1", action: "transaction.reverse", targetUid: "member-2", summary: "",
+                           details: AuditDetails(amount: Cents(value: 2_500), reason: "Entered twice by mistake")),
+                AuditEntry(id: "n5", at: at(42), actorUid: "manager-1", action: "account.interest_bearing", targetUid: "member-1", summary: "",
+                           details: AuditDetails(interestBearing: false)),
+                AuditEntry(id: "n6", at: at(3), actorUid: "manager-1", action: "rate_change.approve", targetUid: nil, summary: "",
+                           details: AuditDetails(rate: 4.25, previousRate: 4.0)),
+                AuditEntry(id: "n7", at: at(44), actorUid: "member-2", action: "auth.sign_in", targetUid: "member-2", summary: ""),
             ], next: nil)
         }
     }
