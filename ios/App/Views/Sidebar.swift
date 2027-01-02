@@ -51,23 +51,13 @@ struct Sidebar: View {
     }
 
     private var header: some View {
-        HStack(spacing: Theme.Spacing.gutterMd) {
-            Text("M")
-                .textStyle(Theme.Typography.labelLg)
-                .foregroundStyle(Theme.onGold)
-                .frame(width: 40, height: 40)
-                .background(Theme.gold, in: Circle())
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                Text("McDuck Bank").textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
-                Text(AppSection.sidebarSubtitle(name: name, role: role))
-                    .textStyle(Theme.Typography.labelSm)
-                    .foregroundStyle(Theme.onSurfaceVariant)
-                    .lineLimit(1)
-            }
+        VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
+            BrandTitle()
+            Text(AppSection.sidebarSubtitle(name: name, role: role))
+                .textStyle(Theme.Typography.labelSm)
+                .foregroundStyle(Theme.onSurfaceVariant)
+                .lineLimit(1)
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 
     private func row(_ section: AppSection) -> some View {

@@ -18,6 +18,7 @@ struct HomeView: View {
         ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+                if model.isOwner { BrandTitle() }     // a manager looking at a customer is already under the customer's name
                 accountSection
                 if case .loaded = model.account {
                     accountFooter

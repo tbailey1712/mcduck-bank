@@ -5,12 +5,7 @@ import BankCore
 struct BrandHeader: View {
     var body: some View {
         VStack(spacing: Theme.Spacing.gutterMd) {
-            Text("M")
-                .textStyle(Theme.Typography.displayLgMobile)
-                .foregroundStyle(Theme.onGold)
-                .frame(width: 64, height: 64)
-                .background(Theme.gold, in: Circle())
-                .accessibilityHidden(true)
+            BrandLogo(size: 96)
             VStack(spacing: Theme.Spacing.gutterXs) {
                 Text("McDuck Bank")
                     .textStyle(Theme.Typography.headlineLgMobile)
@@ -122,15 +117,30 @@ struct SignInView: View {
 /// Shown while the session works (signing in, signing out, checking the account).
 struct WorkingView: View {
     var body: some View {
-        BrandScreen {
-            VStack(spacing: Theme.Spacing.gutterMd) {
-                ProgressView().tint(Theme.gold)
-                Text("One moment...")
-                    .textStyle(Theme.Typography.bodyMd)
-                    .foregroundStyle(Theme.onSurfaceVariant)
-            }
-            .accessibilityElement(children: .combine)
+        // The logo sits at the centre of the whole screen, where the launch screen draws it, so nothing jumps from launch to here;
+        // the rest hangs below it without moving it.
+        ZStack {
+            Theme.surface
+            BrandLogo(size: 96)
+                .overlay(alignment: .bottom) {
+                    VStack(spacing: Theme.Spacing.gutterMd) {
+                        Text("McDuck Bank")
+                            .textStyle(Theme.Typography.headlineLgMobile)
+                            .foregroundStyle(Theme.onSurface)
+                            .fixedSize(horizontal: false, vertical: true)     // wraps at large text sizes rather than being cut off
+                            .accessibilityAddTraits(.isHeader)
+                        ProgressView().tint(Theme.gold)
+                        Text("One moment...")
+                            .textStyle(Theme.Typography.bodyMd)
+                            .foregroundStyle(Theme.onSurfaceVariant)
+                    }
+                    .multilineTextAlignment(.center)
+                    .frame(width: 320)
+                    .accessibilityElement(children: .combine)
+                    .alignmentGuide(.bottom) { $0[.top] - Theme.Spacing.section }
+                }
         }
+        .ignoresSafeArea()
     }
 }
 

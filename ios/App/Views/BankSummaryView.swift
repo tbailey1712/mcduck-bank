@@ -41,8 +41,7 @@ struct BankSummaryView: View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.gutterXs))
                                                   : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
         return layout {
-            Text("McDuck Bank").textStyle(Theme.Typography.headlineMd).foregroundStyle(Theme.onSurface)
-                .accessibilityAddTraits(.isHeader)
+            BrandTitle()
             if !typeSize.isAccessibilitySize { Spacer() }
             if let rate = model.headerRateText {
                 Text(rate).textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.onSurfaceVariant).monospacedDigit()
