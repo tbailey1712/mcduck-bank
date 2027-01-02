@@ -56,6 +56,16 @@ public final class HomeModel {
         return a.available.value > 0
     }
 
+    /// The entry screen's content for a recent row; a reversal's original is looked up among the recent rows that are loaded.
+    public func detail(for row: LedgerRow) -> EntryDetail {
+        var loaded: [LedgerRow] = []
+        if case .loaded(let rows) = recent { loaded = rows }
+        return TransactionsModel.entryDetail(for: row, among: loaded)
+    }
+
+    /// "Reverse" is offered in an entry's detail only to a manager, and only for an entry that could be reversed.
+    public func canReverse(_ row: LedgerRow) -> Bool { identity.role == .manager && ReverseModel.isReversible(row) }
+
     /// A fresh request form for the owner, seeded with what is available now; nil when `canRequestWithdrawal` is false.
     public func makeRequestWithdrawalModel() -> RequestWithdrawalModel? {
         guard canRequestWithdrawal, case .loaded(let a) = account else { return nil }

@@ -96,6 +96,15 @@ final class FakeChannel<T>: @unchecked Sendable {
         handler?(value)
     }
 
+    /// The value a listener started with `replay: true` is answered with, inside the start call (as if delivered at once).
+    func remember(_ value: Loadable<T>) { lock.withLock { last = value } }
+
+    /// A delivery from the listener that was started `index`th (from 0), stopped or not.
+    func pushToStarted(_ index: Int, _ value: Loadable<T>) {
+        let handler = lock.withLock { everStarted.indices.contains(index) ? everStarted[index] : nil }
+        handler?(value)
+    }
+
     /// Delivers to every active listener of this kind.
     func push(_ value: Loadable<T>) {
         let handlers: [(Loadable<T>) -> Void] = lock.withLock {
@@ -118,6 +127,8 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
     let pendingRateChangesListeners = FakeChannel<[RateChange]>()
     let recentRowsListeners = FakeChannel<[LedgerRow]>()
     let recentAllRowsListeners = FakeChannel<[LedgerRow]>()
+    /// When true, a new recent-rows listener is answered with the remembered value before `start` returns.
+    var replayRecentAllRows = false
 
     private let lock = NSLock()
     private var _rowsPageResult: Result<(rows: [LedgerRow], next: LedgerCursor?), Error> = .success((rows: [], next: nil))
@@ -269,7 +280,7 @@ final class FakeBankReading: BankReading, @unchecked Sendable {
                           skippedFailures: skipped > 0 ? rowsPageSkippedFailures : [])
     }
     func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
-        recentAllRowsListeners.start("\(limit)", onChange)
+        recentAllRowsListeners.start("\(limit)", replay: replayRecentAllRows, onChange)
     }
     func allRowsPage(after: LedgerCursor?, limit: Int) async throws -> LedgerPage {
         let (r, skipped, gate): (Result<(rows: [LedgerRow], next: LedgerCursor?), Error>, Int, Gate?) = lock.withLock {

@@ -132,7 +132,10 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
             entry("b3", "member-2", .deposit, 2_500, .credit, "Deposit"),
             entry("b2", "member-1", .interest, 146, .credit, "Interest"),
             entry("b1", "member-1", .deposit, 5_000, .credit, "Deposit"),
-        ]
+        ] + (1...12).map { n in   // older made-up rows, so "Show more" has something to add
+            entry("a\(n)", n.isMultiple(of: 2) ? "member-1" : "member-2", n.isMultiple(of: 3) ? .interest : .deposit, 100 * n, .credit,
+                  n.isMultiple(of: 3) ? "Interest" : "Deposit")
+        }
     }
     func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
         deliver(Array(bankRows.prefix(limit * 4)), onChange)
@@ -223,16 +226,20 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
     func setupAdmin(key: OperationKey, uid: String) async throws { try await ok() }
 }
 
-/// Screenshots only: forwards everything, but the first `createWithdrawalRequest` throws a timeout (nothing reaches the server).
+/// Screenshots only: forwards everything, but the first `createWithdrawalRequest` or
+/// `adminCreateTransaction` throws a timeout (nothing reaches the server).
 final class FirstCreateTimesOut: BankCalling, @unchecked Sendable {
     private let inner: BankCalling
     private let lock = NSLock()
     private var failed = false
     init(_ inner: BankCalling) { self.inner = inner }
-    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) { try await inner.createAccount(signIn: signIn) }
-    func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
+    private func failFirst() throws {
         let first = lock.withLock { () -> Bool in defer { failed = true }; return !failed }
         if first { throw BankError.retryable(code: "deadline-exceeded", message: "The request took too long. Send the same request again.") }
+    }
+    func createAccount(signIn: Bool) async throws -> (bankId: String, created: Bool) { try await inner.createAccount(signIn: signIn) }
+    func createWithdrawalRequest(key: OperationKey, amount: Cents, description: String) async throws -> String {
+        try failFirst()
         return try await inner.createWithdrawalRequest(key: key, amount: amount, description: description)
     }
     func reopenWithdrawalRequest(key: OperationKey, requestId: String, reason: String) async throws { try await inner.reopenWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
@@ -241,7 +248,8 @@ final class FirstCreateTimesOut: BankCalling, @unchecked Sendable {
     func approveWithdrawalRequest(key: OperationKey, requestId: String) async throws -> String { try await inner.approveWithdrawalRequest(key: key, requestId: requestId) }
     func rejectWithdrawalRequest(key: OperationKey, requestId: String, reason: String?) async throws { try await inner.rejectWithdrawalRequest(key: key, requestId: requestId, reason: reason) }
     func adminCreateTransaction(key: OperationKey, uid: String, type: EntryType, amount: Cents, description: String?, businessDate: String?) async throws -> Cents {
-        try await inner.adminCreateTransaction(key: key, uid: uid, type: type, amount: amount, description: description, businessDate: businessDate)
+        try failFirst()
+        return try await inner.adminCreateTransaction(key: key, uid: uid, type: type, amount: amount, description: description, businessDate: businessDate)
     }
     func reverseTransaction(key: OperationKey, transferId: String, reason: String) async throws -> [String] { try await inner.reverseTransaction(key: key, transferId: transferId, reason: reason) }
     func approveRateChange(key: OperationKey, rateChangeId: String) async throws { try await inner.approveRateChange(key: key, rateChangeId: rateChangeId) }

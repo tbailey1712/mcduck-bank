@@ -2,7 +2,7 @@ import SwiftUI
 import BankCore
 
 /// The "Request withdrawal" sheet (design: request_withdrawal_mobile and its over, sending, sent and refused states).
-/// The system decimal keypad stands in for the design's drawn keypad.
+/// The system decimal keypad stands in for the design's drawn keypad. Once sent, the page is a `ReceiptView`.
 struct RequestWithdrawalView: View {
     let model: RequestWithdrawalModel
     @Environment(\.dismiss) private var dismiss
@@ -11,21 +11,35 @@ struct RequestWithdrawalView: View {
     private enum Field { case amount, description }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Theme.Spacing.gutterLg) {
+        VStack(spacing: 0) {
+            if let receipt = model.sentReceipt {
                 header
-                amountBlock
-                descriptionBlock
-                banner
-                earlierNote
-                actionButton
+                    .padding(.horizontal, Theme.Spacing.pageMargin)
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity)
+                ReceiptView(receipt: receipt, mark: .success) {
+                    earlierNote
+                } buttons: {
+                    Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
+                }
+            } else {
+                ScrollView {
+                    VStack(spacing: Theme.Spacing.gutterLg) {
+                        header
+                        amountBlock
+                        descriptionBlock
+                        banner
+                        earlierNote
+                        sendButton
+                    }
+                    .padding(.horizontal, Theme.Spacing.pageMargin)
+                    .padding(.bottom, Theme.Spacing.gutterLg)
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollDismissesKeyboard(.interactively)
             }
-            .padding(.horizontal, Theme.Spacing.pageMargin)
-            .padding(.bottom, Theme.Spacing.gutterLg)
-            .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity)
         }
-        .scrollDismissesKeyboard(.interactively)
         .background(Theme.surface)
         .registersAsSendingSheet()
         // While the call is out, or after an unknown outcome, only the close button (and its alert) can close the sheet.
@@ -36,7 +50,7 @@ struct RequestWithdrawalView: View {
         } message: {
             Text(RequestWithdrawalModel.dismissWarningText)
         }
-        .onChange(of: message?.text) { _, new in
+        .onChange(of: announcement) { _, new in
             if let new { AccessibilityNotification.Announcement(new).post() }
         }
         .onChange(of: model.earlierAttemptNote) { _, new in
@@ -67,7 +81,7 @@ struct RequestWithdrawalView: View {
 
     private var header: some View {
         HStack {
-            Text("Request withdrawal")
+            Text(model.state == .sent ? "" : "Request withdrawal")     // the receipt has its own title
                 .textStyle(Theme.Typography.titleMd)
                 .foregroundStyle(Theme.onSurface)
                 .accessibilityAddTraits(.isHeader)
@@ -151,33 +165,27 @@ struct RequestWithdrawalView: View {
         }
     }
 
-    private struct Banner { let text: String; let kind: Kind; enum Kind { case error, success } }
+    private var announcement: String? {
+        model.sentReceipt.map { "Request sent to your banker for \(Money.format($0.amount))." } ?? message
+    }
 
-    private var message: Banner? {
-        if model.state == .sent {
-            let amount = model.parsedAmount.map { " for \(Money.format($0))" } ?? ""
-            return Banner(text: "Request sent to your banker\(amount).", kind: .success)
-        }
-        if let f = model.failureMessage {
-            return Banner(text: model.failureHint.map { f + " " + $0 } ?? f, kind: .error)
-        }
-        if let v = model.validationMessage { return Banner(text: v, kind: .error) }
-        return nil
+    private var message: String? {
+        if let f = model.failureMessage { return model.failureHint.map { f + " " + $0 } ?? f }
+        return model.validationMessage
     }
 
     @ViewBuilder private var banner: some View {
-        if let m = message {
-            let ok = m.kind == .success
+        if let message {
             HStack(alignment: .top, spacing: Theme.Spacing.gutterMd) {
-                Image(systemName: ok ? "checkmark.circle" : "exclamationmark.circle")
+                Image(systemName: "exclamationmark.circle")
                     .accessibilityHidden(true)
-                Text(m.text)
+                Text(message)
                     .textStyle(Theme.Typography.bodyMd)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .foregroundStyle(ok ? Theme.onGreenContainer : Theme.onSoftRedContainer)
+            .foregroundStyle(Theme.onSoftRedContainer)
             .padding(Theme.Spacing.gutterLg)
-            .background(ok ? Theme.greenContainer : Theme.softRedContainer, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
+            .background(Theme.softRedContainer, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
             .accessibilityElement(children: .combine)
         }
     }
@@ -198,28 +206,23 @@ struct RequestWithdrawalView: View {
         }
     }
 
-    @ViewBuilder private var actionButton: some View {
-        if model.state == .sent {
-            Button("Done") { dismiss() }
-                .buttonStyle(PrimaryButtonStyle())
-        } else {
-            Button {
-                focus = nil
-                Task { await model.send() }
-            } label: {
-                if model.state == .sending {
-                    HStack(spacing: Theme.Spacing.gutterSm) { ProgressView().tint(Theme.onGold); Text("Sending...") }
-                } else {
-                    Text(model.mayHaveBeenSent && model.failureMessage != nil ? "Try again" : "Send request")
-                }
+    private var sendButton: some View {
+        Button {
+            focus = nil
+            Task { await model.send() }
+        } label: {
+            if model.state == .sending {
+                HStack(spacing: Theme.Spacing.gutterSm) { ProgressView().tint(Theme.onGold); Text("Sending...") }
+            } else {
+                Text(model.mayHaveBeenSent && model.failureMessage != nil ? "Try again" : "Send request")
             }
-            .buttonStyle(PrimaryButtonStyle())
-            // Return: the same button, only for a fresh first attempt (`returnKeySends`); not "Try again", not Done, and a
-            // held Return sends once because the state leaves `.editing` at the first press.
-            .keyboardShortcut(model.returnKeySends ? KeyboardShortcut.defaultAction : nil)
-            .disabled(!model.canSend)
-            .accessibilityHint(model.sendDisabledReason ?? "")
         }
+        .buttonStyle(PrimaryButtonStyle())
+        // Return: the same button, only for a fresh first attempt (`returnKeySends`); not "Try again", not Done, and a
+        // held Return sends once because the state leaves `.editing` at the first press.
+        .keyboardShortcut(model.returnKeySends ? KeyboardShortcut.defaultAction : nil)
+        .disabled(!model.canSend)
+        .accessibilityHint(model.sendDisabledReason ?? "")
     }
 
     // MARK: actions

@@ -7,7 +7,7 @@ import Observation
 /// - totals: deposits, withdrawals, interest (and fees when there are any) for this month and all time, computed on the
 ///   device from every page of the ledger; a failed page or an unreadable row makes it `.failed`, never a partial sum;
 /// - waiting: pending requests (count and amount) and pending rate proposals;
-/// - recent: the five newest customer rows of the bank.
+/// - recent: the newest customer rows of the bank, five at first and ten more each time "Show more" is used.
 /// Manager only: `start()` does nothing for a member.
 @MainActor
 @Observable
@@ -32,6 +32,8 @@ public final class BankSummaryModel {
     }
 
     public static let recentLimit = 5
+    /// How many more rows each "Show more" adds.
+    public static let recentStep = 10
     /// The wait before the one more try after a failed reload on reconnect.
     static let reloadRetryDelay: Duration = .seconds(5)
     public static let defaultPageSize = 100
@@ -42,6 +44,12 @@ public final class BankSummaryModel {
     public private(set) var totals: Loadable<Totals> = .loading
     public private(set) var waiting: Loadable<(requests: Int, requestsTotal: Cents, rateProposals: Int)> = .loading
     public private(set) var recent: Loadable<[RecentItem]> = .loading
+    /// True when more customer rows have arrived than are shown (the recent listener asks for one more than it shows).
+    public private(set) var canShowMoreRecent = false
+    /// True from "Show more" until the larger listener has delivered its first rows; the rows shown stay meanwhile.
+    public private(set) var isLoadingMoreRecent = false
+    /// Why the last "Show more" failed; cleared by the next try, by its success and by `start()`.
+    public private(set) var moreRecentError: BankError?
     /// True when any counted entry in the ledger is a fee.
     public private(set) var showsFees = false
     private var bank: Loadable<Bank> = .loading
@@ -72,6 +80,15 @@ public final class BankSummaryModel {
     @ObservationIgnored private let pageSize: Int
     @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private var listeners: [Listening] = []
+    /// The recent listener, and the larger one that replaces it once it has delivered. Each has a token; a delivery whose token
+    /// is neither of the current two (a listener stopped or replaced) is ignored.
+    @ObservationIgnored private var recentListener: Listening?
+    @ObservationIgnored private var moreListener: Listening?
+    @ObservationIgnored private var recentToken = 0
+    @ObservationIgnored private var activeRecentToken = 0
+    @ObservationIgnored private var moreToken = 0
+    @ObservationIgnored private var shownRecent = BankSummaryModel.recentLimit
+    @ObservationIgnored private var moreShown = 0
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
     @ObservationIgnored private var retryTask: Task<Void, Never>?
@@ -110,6 +127,10 @@ public final class BankSummaryModel {
         let gen = generation
         loadedNewest = nil
         lastPassMonth = nil
+        shownRecent = Self.recentLimit
+        isLoadingMoreRecent = false
+        moreRecentError = nil
+        canShowMoreRecent = false
         listeners = [
             reads.accountsListed { [weak self] value in
                 MainActor.assumeIsolated {
@@ -144,10 +165,10 @@ public final class BankSummaryModel {
                     self.rebuild()
                 }
             },
-            reads.recentAllRows(limit: Self.recentLimit) { [weak self] value in
-                MainActor.assumeIsolated { guard let self, self.live(gen) else { return }; self.recentChanged(value, gen) }
-            },
         ]
+        recentToken += 1
+        activeRecentToken = recentToken
+        startRecentListener(limit: shownRecent + 1, gen: gen, token: recentToken)
         // The ledger is read only after a recent snapshot and the house uid are both known (see `triggerHistory`).
     }
 
@@ -157,8 +178,63 @@ public final class BankSummaryModel {
         generation += 1
         listeners.forEach { $0.stop() }
         listeners = []
+        recentListener?.stop(); recentListener = nil
+        moreListener?.stop(); moreListener = nil
+        activeRecentToken = 0; moreToken = 0
+        isLoadingMoreRecent = false
         historyTask?.cancel()
         retryTask?.cancel()
+    }
+
+    /// Adds `recentStep` rows to the list. A listener with the larger limit starts; the rows shown stay until it delivers, and
+    /// then the old listener is stopped. Does nothing while a "Show more" is loading.
+    public func showMoreRecent() {
+        guard started, canShowMoreRecent, !isLoadingMoreRecent else { return }
+        let gen = generation
+        recentToken += 1
+        moreToken = recentToken
+        moreShown = shownRecent + Self.recentStep
+        isLoadingMoreRecent = true
+        moreRecentError = nil
+        startRecentListener(limit: moreShown + 1, gen: gen, token: recentToken)
+    }
+
+    /// Starts a recent listener and keeps its handle where its token says it belongs. A listener may answer inside this call,
+    /// before the handle exists; by the time it returns, its token tells whether it is the current one, the one loading, or
+    /// neither (then it is stopped).
+    private func startRecentListener(limit: Int, gen: Int, token: Int) {
+        let handle = reads.recentAllRows(limit: limit) { [weak self] value in
+            MainActor.assumeIsolated {
+                guard let self, self.live(gen) else { return }
+                if token == self.activeRecentToken { self.recentChanged(value, gen) }
+                else if token == self.moreToken { self.moreRecentChanged(value, gen) }
+            }
+        }
+        if token == moreToken { moreListener = handle }
+        else if token == activeRecentToken { recentListener = handle }
+        else { handle.stop() }
+    }
+
+    /// The larger listener's answers: loaded replaces the old listener; a failure drops it and leaves the rows as they were;
+    /// loading changes nothing (the rows shown are never blanked).
+    private func moreRecentChanged(_ value: Loadable<[LedgerRow]>, _ gen: Int) {
+        switch value {
+        case .loading: return
+        case .failed:
+            failures.failed(value, action: "recent")
+            if case .failed(let e) = value { moreRecentError = e }
+            moreListener?.stop(); moreListener = nil
+            moreToken = 0
+            isLoadingMoreRecent = false
+        case .loaded:
+            recentListener?.stop()
+            recentListener = moreListener; moreListener = nil
+            activeRecentToken = moreToken; moreToken = 0
+            shownRecent = moreShown
+            isLoadingMoreRecent = false
+            moreRecentError = nil
+            recentChanged(value, gen)
+        }
     }
 
     /// Starts everything again from the loading state (after an error).
@@ -172,6 +248,7 @@ public final class BankSummaryModel {
         requestsState = .loading
         ratesState = .loading
         rawRecent = .loading
+        canShowMoreRecent = false
         houseUid = nil
         bank = .loading
         showsFees = false
@@ -254,6 +331,7 @@ public final class BankSummaryModel {
 
     private func recentChanged(_ value: Loadable<[LedgerRow]>, _ gen: Int) {
         failures.failed(value, action: "recent")
+        if case .loading = value, case .loaded = rawRecent { return }   // never blank the rows shown (they feed the entry screen and the history trigger)
         rawRecent = value
         rebuild()
         if case .failed(let e) = value, loadedNewest == nil { historyTask?.cancel(); setTotals(.failed(e)); return }
@@ -292,11 +370,11 @@ public final class BankSummaryModel {
         }
         // recent
         switch (rawRecent, houseUid, settingsState) {
-        case (.failed(let e), _, _): recent = .failed(e)
-        case (_, nil, .failed(let e)): recent = .failed(e)
+        case (.failed(let e), _, _): recent = .failed(e); canShowMoreRecent = false
+        case (_, nil, .failed(let e)): recent = .failed(e); canShowMoreRecent = false
         case (.loaded(let rows), let house?, _):
             // Names come from the accounts: wait for them once, unless they cannot be read (then the rows show without names).
-            if case .loading = accountsState { recent = .loading; return }
+            if case .loading = accountsState { recent = .loading; canShowMoreRecent = false; return }
             var names: [String: String] = [:]
             if case .loaded(let all) = accountsState {
                 for a in all {
@@ -304,9 +382,11 @@ public final class BankSummaryModel {
                     names[a.id] = n.isEmpty ? a.email : n
                 }
             }
-            recent = .loaded(rows.filter { $0.userId != house }.prefix(Self.recentLimit)
+            let customerRows = rows.filter { $0.userId != house }
+            canShowMoreRecent = customerRows.count > shownRecent
+            recent = .loaded(customerRows.prefix(shownRecent)
                 .map { RecentItem(row: $0, name: names[$0.userId] ?? Self.unknownName) })
-        default: recent = .loading
+        default: recent = .loading; canShowMoreRecent = false
         }
     }
 

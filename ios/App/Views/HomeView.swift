@@ -12,12 +12,19 @@ struct HomeView: View {
     var canAddTransaction = true
     /// Shown directly under the account summary once it has loaded (the manager's customer page puts the interest switch here).
     var accountFooter: AnyView? = nil
+    /// Set for a manager: entries that can be reversed get a "Reverse" action in their detail.
+    var reverse: ReverseSupport? = nil
     @State private var requestModel: RequestWithdrawalModel?
+    @State private var selected: LedgerRow?
+    #if DEBUG
+    @State private var debugDone = false
+    #endif
 
     var body: some View {
         ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+                if model.isOwner { BrandTitle() }     // a manager looking at a customer is already under the customer's name
                 accountSection
                 if case .loaded = model.account {
                     accountFooter
@@ -38,6 +45,7 @@ struct HomeView: View {
         // `-homeScrolled` (screenshots only): scroll to the Recent section once it has loaded.
         .onChange(of: model.canRequestWithdrawal) { _, can in openRequestForScreenshot(can) }
         .onChange(of: model.recent) { _, value in
+            openRecentForScreenshot(value)
             if case .loaded = value, DebugLaunch.arguments.contains("-homeScrolled") {
                 Task { try? await Task.sleep(nanoseconds: 300_000_000); proxy.scrollTo("recent", anchor: .top) }
             }
@@ -47,6 +55,16 @@ struct HomeView: View {
     }
 
     #if DEBUG
+    /// Screenshot launch argument: `-openRecentIndex <n>` opens the details of the n-th recent row (from 0) once the list has loaded.
+    private func openRecentForScreenshot(_ value: Loadable<[LedgerRow]>) {
+        let args = DebugLaunch.arguments
+        guard case .loaded(let rows) = value, !debugDone, selected == nil,
+              let i = args.firstIndex(of: "-openRecentIndex"), i + 1 < args.count, let n = Int(args[i + 1]), rows.indices.contains(n)
+        else { return }
+        debugDone = true
+        Task { try? await Task.sleep(nanoseconds: 400_000_000); selected = rows[n] }
+    }
+
     /// Screenshot launch arguments: `-openRequestWithdrawal` opens the sheet once Home allows it; `-requestAmount <text>` and
     /// `-requestDescription <text>` pre-fill it; `-requestSend` (read by the sheet) sends once it is up;
     /// `-requestForceAvailableCents <n>` lets the form accept more than is available so the server refuses;
@@ -197,17 +215,19 @@ struct HomeView: View {
                             loading: { SkeletonRows(rows: 3) },
                             empty: {
                                 if onAddTransaction != nil {
-                                    EmptyStateView(symbol: "wallet.bifold", title: "No activity yet",
+                                    EmptyStateView(picture: "EmptyVault", title: "No activity yet",
                                                    message: "Deposits, withdrawals, and monthly interest will appear here once an entry is added.")
                                 } else {
-                                    EmptyStateView(symbol: "wallet.bifold", title: "Your account is ready",
+                                    EmptyStateView(picture: "EmptyVault", title: "Your account is ready",
                                                    message: "Deposits, withdrawals, and monthly interest will appear here once your banker adds your first deposit.")
                                 }
                             }) { rows in
                 VStack(spacing: 0) {
                     RecentColumnsHeader()
                     ForEach(rows, id: \.id) { row in
-                        LedgerRowView(row: row)
+                        Button { selected = row } label: { LedgerRowView(row: row).frame(minHeight: 44).contentShape(Rectangle()) }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Shows the details")
                         Divider().overlay(Theme.outlineVariant)
                     }
                     Button(action: onSeeAll) {
@@ -227,6 +247,16 @@ struct HomeView: View {
                 }
                 .card()
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg))
+            }
+            .sheet(item: $selected) { row in
+                EntryDetailView(detail: model.detail(for: row), onClose: { selected = nil },
+                                reverse: model.canReverse(row) ? reverse : nil,
+                                onReversed: { selected = nil })
+                    .macSheetSize(height: 560)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(Theme.surfaceContainer)
+                    .presentationCornerRadius(Theme.Radius.xl)
             }
         }
     }
@@ -414,7 +444,7 @@ private struct SummaryGrid: View {
             switch kind {
             case .deposits: amount(s.deposits, direction: .credit, color: EntryTone.moneyIn.color)
             case .withdrawals: amount(s.withdrawals, direction: .debit, color: EntryTone.moneyOut.color)
-            case .interest: amount(s.interest, direction: .credit, color: EntryTone.moneyIn.color)
+            case .interest: amount(s.interest, direction: .credit, color: EntryTone.interest.color)
             case .pending: EmptyView()   // not a ledger total; see `value`
             }
         }

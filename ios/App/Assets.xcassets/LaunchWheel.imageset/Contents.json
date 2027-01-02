@@ -1,0 +1,8 @@
+{
+  "images" : [
+    { "filename" : "LaunchWheel.png", "idiom" : "universal", "scale" : "1x" },
+    { "filename" : "LaunchWheel@2x.png", "idiom" : "universal", "scale" : "2x" },
+    { "filename" : "LaunchWheel@3x.png", "idiom" : "universal", "scale" : "3x" }
+  ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}

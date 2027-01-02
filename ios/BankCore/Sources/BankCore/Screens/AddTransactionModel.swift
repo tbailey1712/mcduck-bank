@@ -4,7 +4,9 @@ import Observation
 /// The manager's "Add transaction" sheet (contract 2.8): a deposit, withdrawal, service charge or interest entry posted
 /// by hand on any account. It posts money, so a duplicate, a wrong account and a wrong date are the risks, and it follows
 /// the send-sheet rules of `RequestWithdrawalModel`:
-/// - steps: form, confirmation (`confirmationSentence`), sending, sent or failed; only the confirmation sends;
+/// - steps: form, confirmation (`reviewReceipt`), sending, sent or failed; only the confirmation sends, and not in its
+///   first moments (`confirm()`), so that a double-click on "Review" cannot also press "Add entry"; "Add another" and
+///   "Edit entry" wait as long, so that a stray click does not hide the result;
 /// - one `BankOperation` (one key) exists for one account + type + amount + description + date; a retry after an unknown
 ///   outcome (timeout, offline, unavailable) reuses it, so the server answers a replay and never posts twice;
 /// - any edit drops the operation, so changed input goes out under a new key; after a definite refusal it is dropped too
@@ -26,12 +28,16 @@ public final class AddTransactionModel {
         let type: EntryType
         let amount: Cents
         let date: String
+        /// Trimmed; nil when none is sent.
+        let description: String?
     }
 
     /// The only types a manager may post by hand (`bankfee` and `reversal` are refused by the server).
     public static let types: [EntryType] = [.deposit, .withdrawal, .serviceCharge, .interest]
     /// The server counts JavaScript string length (UTF-16 code units) of the trimmed description.
     public static let maxDescriptionUnits = 500
+    /// How long a page is up before the button that sits where the last one was works: longer than the gap of a double-click.
+    static let pageDelay = Duration.milliseconds(600)
     public static let dismissWarningText =
         "This entry may or may not have been added. If it was, it shows in the account's history. Check the history before adding again."
 
@@ -55,6 +61,8 @@ public final class AddTransactionModel {
     @ObservationIgnored private var abandoned: [Attempt] = []
     private var abandonedCount = 0                       // observed: bumping it re-renders `earlierAttemptNote`
     private var sentAttempt: Attempt?
+    /// This sheet has added an entry, so `accounts` (read when it opened) no longer has the right balances.
+    private var hasSent = false
 
     private var chosenUid: String
     private var chosenType: EntryType = .deposit
@@ -88,6 +96,10 @@ public final class AddTransactionModel {
     @ObservationIgnored private let failures: FailureReporter
     @ObservationIgnored private let houseUid: String?
     @ObservationIgnored private let now: () -> Date
+    /// Times the pages; unlike `now` it never jumps with the device's clock.
+    @ObservationIgnored private let monotonic: () -> ContinuousClock.Instant
+    /// When the confirmation, added or failed page last appeared.
+    @ObservationIgnored private var pageSince: ContinuousClock.Instant?
     @ObservationIgnored private let locale: Locale
     @ObservationIgnored private let retryDelays: [TimeInterval]
     @ObservationIgnored private var operation: BankOperation<Cents>?
@@ -96,7 +108,8 @@ public final class AddTransactionModel {
     /// `uid` preselects an account (when opened from a customer); otherwise the first one. `houseUid` is the house account,
     /// which a withdrawal also credits. `retryDelays` stay empty in the app: nothing is resent by itself.
     public init(accounts: [Account], uid: String? = nil, houseUid: String? = nil, calls: BankCalling,
-                now: @escaping () -> Date = { Date() }, locale: Locale = .current, retryDelays: [TimeInterval] = [],
+                now: @escaping () -> Date = { Date() }, monotonic: @escaping () -> ContinuousClock.Instant = { .now },
+                locale: Locale = .current, retryDelays: [TimeInterval] = [],
                 reporter: ErrorReporting = NoOpReporter()) {
         self.failures = FailureReporter(screen: "addTransaction", reporter: reporter)
         self.accounts = accounts
@@ -104,6 +117,7 @@ public final class AddTransactionModel {
         self.houseUid = houseUid
         self.calls = calls
         self.now = now
+        self.monotonic = monotonic
         self.locale = locale
         self.retryDelays = retryDelays
         self.date = CentralDate.today(now: now())
@@ -118,10 +132,22 @@ public final class AddTransactionModel {
         return nil
     }
 
-    private func name(of uid: String) -> String {
-        guard let a = accounts.first(where: { $0.id == uid }) else { return "Account" }
+    private func knownName(of uid: String) -> String? {
+        guard let a = accounts.first(where: { $0.id == uid }) else { return nil }
         let n = a.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         return n.isEmpty ? a.email : n
+    }
+    private func name(of uid: String) -> String { knownName(of: uid) ?? "Account" }
+    /// An account in the form's list: its name, with its balance while that can still be right.
+    public func accountLabel(_ account: Account) -> String {
+        let name = name(of: account.id)
+        return balancesAreCurrent ? "\(name) (\(Money.format(account.balance)))" : name
+    }
+    /// The balances in `accounts` were read when the sheet opened. They are not shown once it has added an entry, nor while
+    /// an attempt may have gone through.
+    private var balancesAreCurrent: Bool {
+        _ = abandonedCount
+        return !hasSent && !mayHaveBeenSent && abandoned.isEmpty
     }
     /// The chosen account's name.
     public var accountName: String { name(of: chosenUid) }
@@ -158,7 +184,7 @@ public final class AddTransactionModel {
 
     /// A plain line, not a block: a debit above what is available is left to the server, which decides and says why.
     public var advisory: String? {
-        guard type == .withdrawal || type == .serviceCharge, let a = chosenAccount, let cents = parsedAmount,
+        guard balancesAreCurrent, type == .withdrawal || type == .serviceCharge, let a = chosenAccount, let cents = parsedAmount,
               cents.value > a.available.value else { return nil }
         return "That is more than \(accountName)'s available balance of \(Money.format(a.available)). The bank may refuse it."
     }
@@ -175,26 +201,6 @@ public final class AddTransactionModel {
     }
 
     // MARK: wording
-
-    /// "Deposit $25.00 into Robin's account, dated Dec 20, 2026?"
-    public var confirmationSentence: String {
-        guard let cents = parsedAmount else { return "" }
-        let money = Money.format(cents), who = "\(accountName)'s account"
-        let day = DisplayText.longDate(businessDate: date) ?? date
-        switch type {
-        case .deposit: return "Deposit \(money) into \(who), dated \(day)?"
-        case .withdrawal: return "Withdraw \(money) from \(who), dated \(day)?"
-        case .serviceCharge: return "Charge a \(money) service fee to \(who), dated \(day)?"
-        case .interest: return "Pay \(money) interest into \(who), dated \(day)?"
-        case .bankfee, .reversal: return ""
-        }
-    }
-
-    /// "Description: Weekly allowance"; nil when none will be sent.
-    public var descriptionLine: String? {
-        let t = trimmedDescription
-        return t.isEmpty ? nil : "Description: " + t
-    }
 
     /// What else the entry does: a withdrawal also credits the house account (not when it is the house's own).
     public var confirmationNotes: [String] {
@@ -218,15 +224,26 @@ public final class AddTransactionModel {
         }
     }
 
+    private static let unconfirmedTitle = "Not confirmed yet"
+
+    /// What the failed page says: the bank's own words for a refusal. After an unknown outcome the key is kept, so the next
+    /// tap is a replay the server answers once.
     public var failureMessage: String? {
-        if case .failed(let e) = step { return e.message }
-        return nil
+        guard case .failed(let e) = step else { return nil }
+        return mayHaveBeenSent ? "This entry may have been added. Try again is safe: it will not add it twice." : e.message
     }
 
-    /// After an unknown outcome the key is kept, so the next tap is a replay the server answers once.
-    public var failureHint: String? {
-        if case .failed = step, mayHaveBeenSent { return "Try again will not add it twice." }
-        return nil
+    /// What VoiceOver says when the failed page appears.
+    public var failureAnnouncement: String? {
+        guard let message = failureMessage else { return nil }
+        return mayHaveBeenSent ? "\(Self.unconfirmedTitle). \(message)" : message
+    }
+
+    /// On the form after "Edit entry", while an unknown outcome is open and nothing was changed; an edit puts
+    /// `earlierAttemptNote` in its place.
+    public var openAttemptNote: String? {
+        guard step == .form, mayHaveBeenSent else { return nil }
+        return "Your last try may have been added. If you change anything here, it is sent as a new entry."
     }
 
     private func phrase(_ a: Attempt) -> String {
@@ -254,6 +271,58 @@ public final class AddTransactionModel {
         }
     }
 
+    // MARK: receipts
+
+    /// What "Add entry" will post; nil while the amount is not one.
+    public var reviewReceipt: Receipt? { formReceipt(title: "Review transaction", notes: confirmationNotes) }
+
+    /// What was posted, as it was sent; nil unless the entry was added.
+    public var sentReceipt: Receipt? {
+        guard step == .sent, let a = sentAttempt else { return nil }
+        return receipt(for: a, balanceAfter: sentBalanceAfter)
+    }
+
+    /// What was tried (the fields stay locked after a failure); nil unless it failed. The amount has no sign and no money
+    /// colour, so that the page does not look like money moved.
+    public var failedReceipt: Receipt? {
+        guard case .failed = step else { return nil }
+        return formReceipt(title: mayHaveBeenSent ? Self.unconfirmedTitle : "Couldn't add transaction", movesMoney: false, notes: [])
+    }
+
+    private var availableText: String? {
+        guard balancesAreCurrent else { return nil }
+        return chosenAccount.map { Money.format($0.available) }
+    }
+
+    private func formReceipt(title: String, movesMoney: Bool = true, notes: [String]) -> Receipt? {
+        guard let cents = parsedAmount else { return nil }
+        let typed = Attempt(uid: chosenUid, type: chosenType, amount: cents, date: date, description: trimmedDescription)
+        return receipt(title, typed, movesMoney: movesMoney, last: ("Available now", availableText), notes: notes)
+    }
+
+    func receipt(for sent: Attempt, balanceAfter: Cents?) -> Receipt {
+        receipt("Transaction added", sent, last: ("Balance after", balanceAfter.map(Money.format)), notes: [])
+    }
+
+    private func receipt(_ title: String, _ a: Attempt, movesMoney: Bool = true, last: (label: String, value: String?),
+                         notes: [String]) -> Receipt {
+        let direction: Direction?, tone: EntryTone
+        switch a.type {
+        case .deposit: (direction, tone) = (.credit, .moneyIn)
+        case .interest: (direction, tone) = (.credit, .interest)
+        case .withdrawal, .serviceCharge, .bankfee: (direction, tone) = (.debit, .moneyOut)
+        case .reversal: (direction, tone) = (nil, .correction)     // never posted by hand
+        }
+        return Receipt(title: title, amount: a.amount, direction: movesMoney ? direction : nil, tone: movesMoney ? tone : .plain,
+                       lines: Receipt.lines([
+            ("Account", knownName(of: a.uid)),
+            ("Type", Self.title(a.type)),
+            ("Description", a.description),
+            ("Date", DisplayText.longDate(businessDate: a.date) ?? a.date),
+            last,
+        ]), notes: notes)
+    }
+
     // MARK: steps
 
     private func inputChanged() {
@@ -269,6 +338,7 @@ public final class AddTransactionModel {
     /// Form to confirmation, when what was typed is good.
     public func review() {
         guard canReview else { return }
+        pageSince = monotonic()
         step = .confirm
     }
 
@@ -278,14 +348,16 @@ public final class AddTransactionModel {
     }
 
     /// From a failure back to the form, with what was typed. An operation with an unknown outcome is kept until an edit.
+    /// Not in the page's first moments, like `confirm()`.
     public func editEntry() {
-        guard case .failed = step else { return }
+        guard case .failed = step, pageHasBeenUp else { return }
         step = .form
     }
 
-    /// After a success: a clean form for the next entry (same account and type), a new key, Central today.
+    /// After a success: a clean form for the next entry (same account and type), a new key, Central today. Not in the page's
+    /// first moments, like `confirm()`.
     public func addAnother() {
-        guard step == .sent else { return }
+        guard step == .sent, pageHasBeenUp else { return }
         amount = ""
         text = ""
         date = CentralDate.today(now: now())
@@ -297,6 +369,15 @@ public final class AddTransactionModel {
         step = .form
     }
 
+    /// The confirmation's "Add entry". It sits where "Review" was, so it does nothing for the first `pageDelay`: the second
+    /// click of a double-click must not post an entry nobody has read.
+    public func confirm() async {
+        guard step == .confirm, pageHasBeenUp else { return }
+        await send()
+    }
+
+    private var pageHasBeenUp: Bool { pageSince.map { monotonic() - $0 >= Self.pageDelay } ?? false }
+
     /// Posts the entry. Only from the confirmation, or "Try again" after an unknown outcome (same key).
     public func send() async {
         switch step {
@@ -305,8 +386,8 @@ public final class AddTransactionModel {
         default: return                          // also ignores a second send while `.sending`, and any after `.sent`
         }
         guard validation == .ok, let cents = parsedAmount else { return }
-        let attempt = Attempt(uid: chosenUid, type: chosenType, amount: cents, date: date)
         let description = trimmedDescription.isEmpty ? nil : trimmedDescription
+        let attempt = Attempt(uid: chosenUid, type: chosenType, amount: cents, date: date, description: description)
         let op: BankOperation<Cents>
         if let existing = operation {
             op = existing                        // retry of an unknown outcome, input unchanged
@@ -323,9 +404,11 @@ public final class AddTransactionModel {
         do {
             sentBalanceAfter = try await op.send()
             sentAttempt = attempt
+            hasSent = true
             operation = nil
             operationAttempt = nil
             mayHaveBeenSent = false              // this same operation answered
+            pageSince = monotonic()
             step = .sent
         } catch {
             failures.failed(error, action: "send")
@@ -339,6 +422,7 @@ public final class AddTransactionModel {
                 operationAttempt = nil
                 mayHaveBeenSent = false          // by this operation; abandoned attempts stay on record
             }
+            pageSince = monotonic()
             step = .failed(e)
         }
     }

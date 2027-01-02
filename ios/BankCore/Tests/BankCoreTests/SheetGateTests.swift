@@ -96,4 +96,15 @@ final class SheetGateTests: XCTestCase {
         XCTAssertTrue(LayoutRule.usesSidebar(.pad))
         XCTAssertTrue(LayoutRule.usesSidebar(.mac))
     }
+
+    func test_updateRoute_duringSheet_isHeld_thenFollowedAfterClose() async {
+        let (push, gate) = await rig()
+        let sheet = UUID()
+        gate.opened(sheet)
+        push.received(tap: ["type": "app_update", "app_store_id": "123456"])
+        XCTAssertEqual(push.pendingRoute, .appUpdate(appStoreId: "123456"))
+        XCTAssertNil(push.routeToFollow(gate: gate))
+        gate.closed(sheet)
+        XCTAssertEqual(push.routeToFollow(gate: gate), .appUpdate(appStoreId: "123456"))
+    }
 }

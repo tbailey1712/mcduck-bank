@@ -13,57 +13,49 @@ struct RequestsView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Spacing.gutterLg) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Requests")
-                        .textStyle(Theme.Typography.headlineLgMobile)
-                        .foregroundStyle(Theme.onSurface)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    if case .loaded(let all) = model.items, !all.isEmpty {
-                        Text("Oldest first").textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.onSurfaceVariant)
-                    }
-                }
-                LoadableContent(state: model.items, isEmpty: { $0.isEmpty }, errorTitle: "Couldn't load requests",
-                                retry: model.retry,
-                                loading: { skeleton },
-                                empty: {
-                                    // Requests that could not be read are not "nothing waiting": the line below says so instead.
-                                    if model.unreadableRequestsText == nil, model.unreadableRateChangesText == nil {
-                                        EmptyStateView(symbol: "checkmark.circle", title: "Nothing waiting.",
-                                                       message: "Withdrawal requests and rate changes will appear here.", tint: Theme.green)
-                                    }
-                                }) { items in
-                    VStack(spacing: Theme.Spacing.gutterLg) {
-                        ForEach(items, id: \.id) { item in card(item) }
-                    }
-                }
-                if let unreadable = model.unreadableRequestsText {
-                    Text(unreadable)
-                        .textStyle(Theme.Typography.labelSm)
-                        .foregroundStyle(Theme.onSurfaceVariant)
-                        .padding(.horizontal, Theme.Spacing.gutterXs)
-                        .accessibilityIdentifier("unreadable-requests")
-                }
-                if let unreadable = model.unreadableRateChangesText {
-                    Text(unreadable)
-                        .textStyle(Theme.Typography.labelSm)
-                        .foregroundStyle(Theme.onSurfaceVariant)
-                        .padding(.horizontal, Theme.Spacing.gutterXs)
-                        .accessibilityIdentifier("unreadable-rate-proposals")
-                }
-                if model.identity.role == .manager {
-                    CompletedRequestsSection(model: model, onAction: { item, action in
-                        open(action, request: item.request, owner: item.owner)
-                    })
+        // A List, not a ScrollView: swipe actions exist only on List rows. Every row goes through `requestsRow`, which takes
+        // the list's own look away, and is a row of its own (a stack around the completed requests would lose their swipe).
+        List {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Requests")
+                    .textStyle(Theme.Typography.headlineLgMobile)
+                    .foregroundStyle(Theme.onSurface)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if case .loaded(let all) = model.items, !all.isEmpty {
+                    Text("Oldest first").textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.onSurfaceVariant)
                 }
             }
-            .padding(.horizontal, Theme.Spacing.pageMargin)
-            .padding(.vertical, Theme.Spacing.gutterLg)
-            .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity)
+            .requestsRow()
+            LoadableContent(state: model.items, isEmpty: { $0.isEmpty }, errorTitle: "Couldn't load requests",
+                            retry: model.retry,
+                            loading: { skeleton },
+                            empty: {
+                                // Requests that could not be read are not "nothing waiting": the line below says so instead.
+                                if model.unreadableRequestsText == nil, model.unreadableRateChangesText == nil {
+                                    EmptyStateView(symbol: "checkmark.circle", title: "Nothing waiting.",
+                                                   message: "Withdrawal requests and rate changes will appear here.", tint: Theme.green)
+                                }
+                            }) { items in
+                ForEach(items, id: \.id) { item in card(item) }
+            }
+            .requestsRow()                                          // reaches each row of whichever state is shown
+            if let unreadable = model.unreadableRequestsText {
+                unreadableLine(unreadable).accessibilityIdentifier("unreadable-requests").requestsRow()
+            }
+            if let unreadable = model.unreadableRateChangesText {
+                unreadableLine(unreadable).accessibilityIdentifier("unreadable-rate-proposals").requestsRow()
+            }
+            if model.identity.role == .manager {
+                CompletedRequestsSection(model: model, onAction: { item, action in
+                    open(action, request: item.request, owner: item.owner)
+                })
+            }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
+        .contentMargins(.vertical, Theme.Spacing.gutterSm, for: .scrollContent)     // with the rows' own half gap: gutterLg
         .background(Theme.surface)
         .onAppear {
             model.refreshCompletedIfStale()
@@ -94,6 +86,13 @@ struct RequestsView: View {
 
     private var releasingBinding: Binding<Bool> {
         Binding(get: { releasing != nil }, set: { if !$0 { releasing = nil } })
+    }
+
+    private func unreadableLine(_ text: String) -> some View {
+        Text(text)
+            .textStyle(Theme.Typography.labelSm)
+            .foregroundStyle(Theme.onSurfaceVariant)
+            .padding(.horizontal, Theme.Spacing.gutterXs)
     }
 
     private var skeleton: some View {
@@ -156,6 +155,23 @@ struct RequestsView: View {
         }
     }
     #endif
+}
+
+extension View {
+    /// The look of every row of the Requests list: the page margin, the centred 640-point column, and none of the list's own
+    /// insets, separators or background. Half the gap to the next row is above and half below, so that the swipe buttons,
+    /// which are as tall as the row, sit level with its card.
+    func requestsRow(gapAbove: CGFloat = Theme.Spacing.gutterLg, gapBelow: CGFloat = Theme.Spacing.gutterLg) -> some View {
+        self
+            .padding(.horizontal, Theme.Spacing.pageMargin)
+            .padding(.top, gapAbove / 2)
+            .padding(.bottom, gapBelow / 2)
+            .frame(maxWidth: 640, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
 }
 
 /// Soft red action (design: the reverse sheet's button).

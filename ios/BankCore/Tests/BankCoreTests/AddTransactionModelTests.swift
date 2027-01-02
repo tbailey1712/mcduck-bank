@@ -18,8 +18,20 @@ final class AddTransactionModelTests: XCTestCase {
         -> (AddTransactionModel, FakeBankCalling) {
         let calls = FakeBankCalling()
         let when = now ?? noon
-        let m = AddTransactionModel(accounts: [robin, sam, house], uid: uid, houseUid: houseUid, calls: calls, now: { when }, locale: us)
+        let m = AddTransactionModel(accounts: [robin, sam, house], uid: uid, houseUid: houseUid, calls: calls, now: { when },
+                                    monotonic: alwaysLater(), locale: us)
         return (m, calls)
+    }
+    /// The bank's clock stands still; the one that times the review page moves only when told.
+    private func makeTimed() -> (AddTransactionModel, FakeBankCalling, FakeTime) {
+        let calls = FakeBankCalling(), time = FakeTime(), when = noon
+        let m = AddTransactionModel(accounts: [robin, sam, house], uid: "member-1", houseUid: "manager-1", calls: calls,
+                                    now: { when }, monotonic: { time.now }, locale: us)
+        return (m, calls, time)
+    }
+    private final class FakeTime {
+        private(set) var now = ContinuousClock.now
+        func pass(_ d: Duration) { now += d }
     }
     private func fill(_ m: AddTransactionModel, _ amount: String = "25.00", _ text: String = "Weekly allowance") {
         m.amountText = amount
@@ -36,6 +48,8 @@ final class AddTransactionModelTests: XCTestCase {
         }
     }
     private let timeout = BankError.retryable(code: "deadline-exceeded", message: "The request took too long. Send the same request again.")
+
+    private let unconfirmed = "This entry may have been added. Try again is safe: it will not add it twice."
 
     /// A tap that must be ignored returns at once; joining a call in flight would wait, which this reports as a failure.
     private func assertReturnsAtOnce(_ what: String, file: StaticString = #filePath, line: UInt = #line,
@@ -108,13 +122,11 @@ final class AddTransactionModelTests: XCTestCase {
         await m.send()
         XCTAssertEqual(posts(calls).count, 1)
         XCTAssertNil(posts(calls).at(0)?.description)
-        XCTAssertNil(m.descriptionLine, "the confirmation says nothing about a description that is not sent")
     }
 
     func test_description_isTrimmed() async {
         let (m, calls) = make()
         review(m, "25.00", "  Weekly allowance \n")
-        XCTAssertEqual(m.descriptionLine, "Description: Weekly allowance")
         await m.send()
         XCTAssertEqual(posts(calls).at(0)?.description, "Weekly allowance")
     }
@@ -172,32 +184,131 @@ final class AddTransactionModelTests: XCTestCase {
 
     // MARK: confirmation
 
-    func test_confirmationSentence() {
+    func test_confirmation_locksTheFields() {
         let (m, _) = make()
         review(m)
-        m.businessDate = "2026-12-20"   // ignored: fields are locked on the confirmation
+        m.businessDate = "2026-11-20"   // ignored
         XCTAssertEqual(m.step, .confirm)
-        XCTAssertEqual(m.confirmationSentence, "Deposit $25.00 into Robin's account, dated Dec 20, 2026?")
-        XCTAssertEqual(m.descriptionLine, "Description: Weekly allowance")
+        XCTAssertEqual(m.businessDate, "2026-12-20")
     }
 
-    func test_confirmationSentence_perType_andBackDate() {
-        let (m, _) = make()
-        fill(m, "15.00")
-        m.businessDate = "2026-11-20"
-        m.type = .withdrawal
-        m.review()
-        XCTAssertEqual(m.confirmationSentence, "Withdraw $15.00 from Robin's account, dated Nov 20, 2026?")
+    /// "Add entry" sits where "Review" was: the second click of a double-click must not post what nobody has read.
+    func test_confirm_doesNothingUntilTheReviewPageHasBeenUpForAMoment() async {
+        let (m, calls, time) = makeTimed()
+        review(m)
+        await m.confirm()
+        time.pass(.milliseconds(590))
+        await m.confirm()
+        XCTAssertEqual(m.step, .confirm)
+        XCTAssertTrue(posts(calls).isEmpty)
+        time.pass(.milliseconds(10))
+        await m.confirm()
+        XCTAssertEqual(m.step, .sent)
+        XCTAssertEqual(posts(calls).count, 1)
+    }
+
+    func test_confirm_waitsAgain_afterBackAndReview() async {
+        let (m, calls, time) = makeTimed()
+        review(m)
+        time.pass(.seconds(5))
         m.back()
-        m.type = .serviceCharge
-        m.amountText = "2.00"
         m.review()
-        XCTAssertEqual(m.confirmationSentence, "Charge a $2.00 service fee to Robin's account, dated Nov 20, 2026?")
-        m.back()
-        m.type = .interest
-        m.amountText = "1.46"
+        time.pass(.milliseconds(590))
+        await m.confirm()
+        XCTAssertEqual(m.step, .confirm)
+        XCTAssertTrue(posts(calls).isEmpty)
+        time.pass(.milliseconds(10))
+        await m.confirm()
+        XCTAssertEqual(posts(calls).count, 1)
+    }
+
+    func test_twoConfirms_sendOnce() async {
+        let (m, calls, time) = makeTimed()
+        review(m)
+        time.pass(.seconds(1))
+        let pending = calls.enqueuePending(.adminCreateTransaction)
+        let first = Task { await m.confirm() }
+        while m.step != .sending { await Task.yield() }
+        await assertReturnsAtOnce("a second confirm") { await m.confirm() }
+        pending.succeed(Cents(value: 102_500))
+        await first.value
+        await m.confirm()
+        XCTAssertEqual(m.step, .sent)
+        XCTAssertEqual(posts(calls).count, 1)
+    }
+
+    func test_confirm_isForTheReviewPageOnly() async {
+        let (m, calls, time) = makeTimed()
+        fill(m)
+        time.pass(.seconds(1))
+        await m.confirm()
+        XCTAssertEqual(m.step, .form)
         m.review()
-        XCTAssertEqual(m.confirmationSentence, "Pay $1.46 interest into Robin's account, dated Nov 20, 2026?")
+        time.pass(.seconds(1))
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        await m.confirm()
+        await m.confirm()
+        XCTAssertEqual(m.step, .failed(timeout), "only Try again sends from here")
+        XCTAssertEqual(posts(calls).count, 1)
+    }
+
+    /// "Add another" and "Edit entry" sit where "Add entry" was: a stray extra click must not hide the result.
+    func test_addAnother_doesNothingUntilTheAddedPageHasBeenUpForAMoment() async {
+        let (m, calls, time) = makeTimed()
+        review(m)
+        time.pass(.seconds(5))
+        let pending = calls.enqueuePending(.adminCreateTransaction)
+        let sending = Task { await m.confirm() }
+        await pending.enters()
+        time.pass(.seconds(5))                                 // a slow answer: the wait starts when the page appears
+        pending.succeed(Cents(value: 102_500))
+        await sending.value
+        m.addAnother()
+        time.pass(.milliseconds(590))
+        m.addAnother()
+        XCTAssertEqual(m.step, .sent)
+        XCTAssertNotNil(m.sentReceipt)
+        time.pass(.milliseconds(10))
+        m.addAnother()
+        XCTAssertEqual(m.step, .form)
+    }
+
+    func test_editEntry_doesNothingUntilTheFailedPageHasBeenUpForAMoment() async {
+        for error in [timeout, .refused("Account not found.")] {
+            let (m, calls, time) = makeTimed()
+            review(m)
+            time.pass(.seconds(5))
+            let pending = calls.enqueuePending(.adminCreateTransaction)
+            let sending = Task { await m.confirm() }
+            await pending.enters()
+            time.pass(.seconds(5))
+            pending.fail(error)
+            await sending.value
+            m.editEntry()
+            time.pass(.milliseconds(590))
+            m.editEntry()
+            XCTAssertEqual(m.step, .failed(error))
+            time.pass(.milliseconds(10))
+            m.editEntry()
+            XCTAssertEqual(m.step, .form)
+        }
+    }
+
+    func test_tryAgain_needsNoWait_andEditEntryWaitsAgainAfterIt() async {
+        let (m, calls, time) = makeTimed()
+        review(m)
+        time.pass(.seconds(5))
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        await m.confirm()
+        time.pass(.seconds(5))
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        await m.send()
+        m.editEntry()
+        XCTAssertEqual(m.step, .failed(timeout), "a new failed page")
+        await m.send()
+        XCTAssertEqual(m.step, .sent)
+        XCTAssertEqual(posts(calls).count, 3)
+        XCTAssertEqual(Set(posts(calls).map(\.key)).count, 1)
     }
 
     func test_withdrawalConfirmation_saysTheHouseAccountGainsToo_exceptForTheHouseItself() {
@@ -260,6 +371,66 @@ final class AddTransactionModelTests: XCTestCase {
         m.type = .withdrawal
         m.uid = "member-2"
         XCTAssertEqual(m.advisory, "That is more than Sam's available balance of $50.00. The bank may refuse it.")
+    }
+
+    // MARK: the balances are as they were when the sheet opened
+
+    private func accountLabels(_ m: AddTransactionModel) -> [String] { m.accounts.map(m.accountLabel) }
+    private let labelsWithBalances = ["Robin ($1,000.00)", "Sam ($50.00)", "Pat ($0.00)"]
+
+    func test_accountLabel_usesTheEmailWithoutAName() {
+        let m = AddTransactionModel(accounts: [account("member-3", "")], calls: FakeBankCalling(), now: { self.noon }, locale: us)
+        XCTAssertEqual(accountLabels(m), ["member-3@example.com ($1,000.00)"])
+    }
+
+    func test_balancesAndNotice_goOnceTheSheetHasSentAnEntry() async {
+        let (m, _) = make()
+        m.type = .withdrawal
+        XCTAssertEqual(accountLabels(m), labelsWithBalances, "before")
+        review(m, "980.01")
+        XCTAssertNotNil(m.advisory, "before")
+        await m.send()
+        XCTAssertEqual(m.step, .sent)
+        m.addAnother()
+        XCTAssertEqual(accountLabels(m), ["Robin", "Sam", "Pat"])
+        fill(m, "980.01")
+        XCTAssertNil(m.advisory, "the form")
+        m.uid = "member-2"
+        XCTAssertNil(m.advisory, "any account: a withdrawal moves the house account too")
+        m.review()
+        XCTAssertEqual(m.step, .confirm)
+        XCTAssertNil(m.advisory, "the review page")
+    }
+
+    func test_balancesAndNotice_goWhileAnAttemptMayHaveGoneThrough() async {
+        let (m, calls) = make()
+        m.type = .withdrawal
+        review(m, "980.01")
+        XCTAssertNotNil(m.advisory, "before")
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        await m.send()
+        m.editEntry()
+        XCTAssertEqual(accountLabels(m), ["Robin", "Sam", "Pat"])
+        XCTAssertNil(m.advisory, "the same entry on the form")
+        m.review()
+        XCTAssertNil(m.advisory, "and on the review page")
+        m.back()
+        m.amountText = "990.00"
+        XCTAssertEqual(accountLabels(m), ["Robin", "Sam", "Pat"], "an edit settles nothing")
+        XCTAssertNil(m.advisory)
+        m.review()
+        XCTAssertNil(m.advisory)
+    }
+
+    func test_balancesAndNotice_stayAfterADefiniteRefusal() async {
+        let (m, calls) = make()
+        m.type = .withdrawal
+        review(m, "980.01")
+        calls.enqueueError(.adminCreateTransaction, BankError.refused("Not enough available balance."))
+        await m.send()
+        m.editEntry()
+        XCTAssertEqual(accountLabels(m), labelsWithBalances, "nothing was posted")
+        XCTAssertNotNil(m.advisory)
     }
 
     // MARK: sending
@@ -367,7 +538,7 @@ final class AddTransactionModelTests: XCTestCase {
         XCTAssertEqual(posts(calls).count, 1, "no automatic resend")
         XCTAssertEqual(m.step, .failed(timeout))
         XCTAssertTrue(m.mayHaveBeenSent)
-        XCTAssertEqual(m.failureHint, "Try again will not add it twice.")
+        XCTAssertEqual(m.failureMessage, unconfirmed)
         await m.send()                                         // the person taps "Try again"
         let p = posts(calls)
         XCTAssertEqual(p.count, 2)
@@ -393,7 +564,7 @@ final class AddTransactionModelTests: XCTestCase {
         calls.enqueueError(.adminCreateTransaction, BankError.refused("Account not found."))
         await m.send()
         XCTAssertFalse(m.mayHaveBeenSent)
-        XCTAssertNil(m.failureHint)
+        XCTAssertEqual(m.failureMessage, "Account not found.")
         XCTAssertFalse(m.needsDismissWarning)
         await m.send()                                         // from a refusal, only "Edit entry" is offered
         XCTAssertEqual(posts(calls).count, 1)
@@ -485,6 +656,91 @@ final class AddTransactionModelTests: XCTestCase {
 
     // MARK: unknown outcomes
 
+    func test_unknownOutcome_saysItIsNotConfirmed() async {
+        for error in [timeout, .offline] {
+            let (m, calls) = make()
+            review(m)
+            calls.enqueueError(.adminCreateTransaction, error)
+            await m.send()
+            XCTAssertEqual(m.failedReceipt?.title, "Not confirmed yet")
+            XCTAssertEqual(m.failureMessage, unconfirmed)
+            XCTAssertEqual(m.failureAnnouncement, "Not confirmed yet. " + unconfirmed)
+            XCTAssertTrue(m.needsDismissWarning)
+        }
+    }
+
+    func test_definiteRefusal_keepsItsOwnWords() async {
+        let (m, calls) = make()
+        review(m)
+        calls.enqueueError(.adminCreateTransaction, BankError.refused("Account not found."))
+        await m.send()
+        XCTAssertEqual(m.failedReceipt?.title, "Couldn't add transaction")
+        XCTAssertEqual(m.failureMessage, "Account not found.")
+        XCTAssertEqual(m.failureAnnouncement, "Account not found.")
+        m.editEntry()
+        XCTAssertNil(m.openAttemptNote, "nothing may have been added")
+    }
+
+    /// The server answers a known key before anything else, so this refusal also settles the first try: nothing was added.
+    func test_definiteRefusalOfTryAgain_readsAsAFailure() async {
+        let (m, calls) = make()
+        review(m)
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        await m.send()
+        XCTAssertEqual(m.failedReceipt?.title, "Not confirmed yet")
+        calls.enqueueError(.adminCreateTransaction, BankError.refused("Account not found."))
+        await m.send()
+        XCTAssertFalse(m.mayHaveBeenSent)
+        XCTAssertEqual(m.failedReceipt?.title, "Couldn't add transaction")
+        XCTAssertEqual(m.failureMessage, "Account not found.")
+        XCTAssertEqual(m.failureAnnouncement, "Account not found.")
+        XCTAssertFalse(m.needsDismissWarning)
+        m.editEntry()
+        XCTAssertNil(m.openAttemptNote)
+        XCTAssertNil(m.earlierAttemptNote)
+        XCTAssertEqual(accountLabels(m), labelsWithBalances)
+    }
+
+    /// The edited entry was refused; the one before it is still open and keeps its own note.
+    func test_definiteRefusalOfAnEditedEntry_readsAsAFailure_besideTheEarlierNote() async {
+        let (m, calls) = make()
+        review(m)
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        await m.send()
+        m.editEntry()
+        m.amountText = "26.00"
+        m.review()
+        calls.enqueueError(.adminCreateTransaction, BankError.refused("Account not found."))
+        await m.send()
+        XCTAssertEqual(m.failedReceipt?.title, "Couldn't add transaction")
+        XCTAssertEqual(m.failureMessage, "Account not found.")
+        XCTAssertEqual(m.failureAnnouncement, "Account not found.")
+        XCTAssertNotNil(m.earlierAttemptNote)
+        XCTAssertTrue(m.needsDismissWarning)
+    }
+
+    func test_openAttemptNote_isOnTheForm_untilAnEditReplacesIt() async {
+        let (m, calls) = make()
+        XCTAssertNil(m.openAttemptNote)
+        review(m)
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        await m.send()
+        XCTAssertNil(m.openAttemptNote, "the failed page says it in its own words")
+        m.editEntry()
+        let note = "Your last try may have been added. If you change anything here, it is sent as a new entry."
+        XCTAssertEqual(m.openAttemptNote, note)
+        XCTAssertNil(m.earlierAttemptNote)
+        m.review()
+        XCTAssertNil(m.openAttemptNote, "the form only")
+        m.back()
+        XCTAssertEqual(m.openAttemptNote, note, "still nothing changed")
+        m.amountText = "26.00"
+        XCTAssertNil(m.openAttemptNote)
+        XCTAssertNotNil(m.earlierAttemptNote)
+        m.amountText = "25.00"
+        XCTAssertNil(m.openAttemptNote, "typing the old amount again is a new entry too")
+    }
+
     func test_dismissWarning_afterTimeout_untilItIsSettled() async {
         let (m, calls) = make()
         review(m)
@@ -574,7 +830,7 @@ final class AddTransactionModelTests: XCTestCase {
         await m.send()
         XCTAssertTrue(m.mayHaveBeenSent)
         XCTAssertTrue(m.needsDismissWarning)
-        XCTAssertEqual(m.failureMessage, "Sign in to continue.")
+        XCTAssertEqual(m.failureMessage, unconfirmed, "the sign-in answer says nothing about the first attempt")
         await m.send()
         let p = posts(calls)
         XCTAssertEqual(p.count, 3)
@@ -597,7 +853,8 @@ final class AddTransactionModelTests: XCTestCase {
         m.type = .withdrawal
         m.businessDate = "2026-11-20"
         review(m, "15.50", "Books")
-        XCTAssertEqual(m.confirmationSentence, "Withdraw $15.50 from Sam's account, dated Nov 20, 2026?")
+        XCTAssertEqual(m.reviewReceipt?.amount, Cents(value: 1_550))
+        XCTAssertEqual(m.reviewReceipt?.lines.prefix(4).map(\.value), ["Sam", "Withdrawal", "Books", "Nov 20, 2026"])
         await m.send()
         let p = posts(calls)
         XCTAssertEqual(p.count, 1)
@@ -652,6 +909,12 @@ final class AddTransactionModelTests: XCTestCase {
         XCTAssertEqual(m.step, .sent)
         XCTAssertFalse(m.returnKeyReviews, "nor from Add entry to Done")
     }
+}
+
+/// A page clock that has moved on by a second at every reading, so that no page's short wait is felt.
+func alwaysLater() -> () -> ContinuousClock.Instant {
+    var now = ContinuousClock.now
+    return { now += .seconds(1); return now }
 }
 
 extension Array {

@@ -2,7 +2,8 @@ import SwiftUI
 import BankCore
 
 /// The "Reverse entry" sheet (design: reverse_sheet_mobile). Says what will be reversed and whose account it is on,
-/// requires a reason, and after the server answers says plainly what happened, including accounts left below zero.
+/// requires a reason, and after the server answers says plainly what happened, including accounts left below zero, on a
+/// full page (`ReceiptView`).
 struct ReverseView: View {
     let model: ReverseModel
     @Environment(\.dismiss) private var dismiss
@@ -10,18 +11,33 @@ struct ReverseView: View {
     @State private var confirmingClose = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Spacing.gutterLg) {
+        VStack(spacing: 0) {
+            if let receipt = model.sentReceipt {
                 header
-                if model.state == .sent { sent } else { form }
+                    .padding(.horizontal, Theme.Spacing.pageMargin)
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity)
+                ReceiptView(receipt: receipt, mark: .success, warnings: model.negativeNotes) {
+                    if let note = model.earlierAttemptNote { NoticeBanner(text: note, error: false) }
+                } buttons: {
+                    Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
+                }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Theme.Spacing.gutterLg) {
+                        header
+                        form
+                    }
+                    .padding(.horizontal, Theme.Spacing.gutterXl)
+                    .padding(.bottom, Theme.Spacing.gutterXl)
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollDismissesKeyboard(.interactively)
             }
-            .padding(.horizontal, Theme.Spacing.gutterXl)
-            .padding(.bottom, Theme.Spacing.gutterXl)
-            .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity)
         }
-        .scrollDismissesKeyboard(.interactively)
         .background(Theme.surfaceContainer)
+        .presentationDetents(model.state == .sent ? [.large] : [.medium, .large])     // the result is a full page
         .registersAsSendingSheet()
         .interactiveDismissDisabled(!model.canDismiss || model.needsDismissWarning)
         .alert("Close without knowing?", isPresented: $confirmingClose) {
@@ -38,13 +54,13 @@ struct ReverseView: View {
             }
         }
         #if os(macOS)
-        .frame(width: 460, height: 480)
+        .frame(width: 460, height: model.state == .sent ? 680 : 480)     // the whole receipt, with a warning and a note
         #endif
     }
 
     private var header: some View {
         HStack {
-            Text(model.state == .sent ? "Entry reversed" : "Reverse entry")
+            Text(model.state == .sent ? "" : "Reverse entry")     // the receipt has its own title
                 .textStyle(Theme.Typography.titleMd)
                 .foregroundStyle(Theme.onSurface)
                 .accessibilityAddTraits(.isHeader)
@@ -106,12 +122,12 @@ struct ReverseView: View {
                     .foregroundStyle(Theme.onSurfaceVariant)
                     .padding(.horizontal, Theme.Spacing.gutterXs)
             }
-            if let message = model.validationMessage { banner(message, error: true) }
-            if let unavailable = model.unavailableReason { banner(unavailable, error: true) }
+            if let message = model.validationMessage { NoticeBanner(text: message, error: true) }
+            if let unavailable = model.unavailableReason { NoticeBanner(text: unavailable, error: true) }
             if let failure = model.failureMessage {
-                banner(model.failureHint.map { failure + " " + $0 } ?? failure, error: true)
+                NoticeBanner(text: model.failureHint.map { failure + " " + $0 } ?? failure, error: true)
             }
-            if let note = model.earlierAttemptNote { banner(note, error: false) }
+            if let note = model.earlierAttemptNote { NoticeBanner(text: note, error: false) }
             Button(role: .destructive) {
                 reasonFocused = false
                 Task { await model.send() }
@@ -126,39 +142,6 @@ struct ReverseView: View {
             .disabled(!model.canSend)
             .accessibilityHint(model.sendDisabledReason ?? "")
         }
-    }
-
-    // MARK: result
-
-    private var sent: some View {
-        VStack(spacing: Theme.Spacing.gutterLg) {
-            Image(systemName: "arrow.uturn.backward.circle")
-                .font(.system(size: 22, weight: .medium))
-                .foregroundStyle(Theme.green)
-                .frame(width: 48, height: 48)
-                .background(Theme.greenContainer, in: Circle())
-                .accessibilityHidden(true)
-            Text(model.successSentence)
-                .textStyle(Theme.Typography.bodyLg)
-                .foregroundStyle(Theme.onSurface)
-                .multilineTextAlignment(.center)
-            ForEach(model.negativeNotes, id: \.self) { banner($0, error: true) }
-            if let note = model.earlierAttemptNote { banner(note, error: false) }
-            Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, Theme.Spacing.gutterLg)
-    }
-
-    private func banner(_ text: String, error: Bool) -> some View {
-        HStack(alignment: .top, spacing: Theme.Spacing.gutterMd) {
-            Image(systemName: error ? "exclamationmark.circle" : "info.circle").accessibilityHidden(true)
-            Text(text).textStyle(Theme.Typography.bodyMd).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .foregroundStyle(error ? Theme.onSoftRedContainer : Theme.onGoldContainer)
-        .padding(Theme.Spacing.gutterLg)
-        .background(error ? Theme.softRedContainer : Theme.goldContainer, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
-        .accessibilityElement(children: .combine)
     }
 
     private func close() {

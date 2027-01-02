@@ -16,6 +16,8 @@ struct McDuckBankApp: App {
     @State private var session: Session
     /// One for the whole app: every window shows the same offline line.
     @State private var offline: OfflineNotice
+    /// One for the whole app: only the first loading screen of a cold start plays the opening animation, not a second window's.
+    @State private var intro = LaunchIntro()
     private let auth: FirebaseAuthClient
     private let calls: FirebaseBankCalls
     /// One watcher for the whole app, owned here and not by any window. It feeds the shared offline notice and verifies a session
@@ -53,7 +55,7 @@ struct McDuckBankApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(session: session, offline: offline, connectivity: connectivity, auth: auth, calls: calls, push: PushBridge.shared.coordinator)
+            RootView(session: session, offline: offline, connectivity: connectivity, auth: auth, calls: calls, push: PushBridge.shared.coordinator, intro: $intro)
                 // Google sign-in returns through the app's reversed-client-id URL scheme.
                 .onOpenURL { url in _ = GIDSignIn.sharedInstance.handle(url) }
                 #if os(macOS)

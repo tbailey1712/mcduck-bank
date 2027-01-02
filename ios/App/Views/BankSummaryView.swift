@@ -2,7 +2,7 @@ import SwiftUI
 import BankCore
 
 /// The manager's Home: the bank as a whole, for customers only. Held for customers, this month and all time, what is
-/// waiting on the manager, and the newest customer entries. No Request button and no "See all".
+/// waiting on the manager, and the newest customer entries (five, then ten more each time "Show more" is used). No Request button.
 struct BankSummaryView: View {
     let model: BankSummaryModel
     /// Both "Waiting on you" lines switch to the Requests section.
@@ -41,8 +41,7 @@ struct BankSummaryView: View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.gutterXs))
                                                   : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
         return layout {
-            Text("McDuck Bank").textStyle(Theme.Typography.headlineMd).foregroundStyle(Theme.onSurface)
-                .accessibilityAddTraits(.isHeader)
+            BrandTitle()
             if !typeSize.isAccessibilitySize { Spacer() }
             if let rate = model.headerRateText {
                 Text(rate).textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.onSurfaceVariant).monospacedDigit()
@@ -96,14 +95,14 @@ struct BankSummaryView: View {
         case .loaded(let totals):
             VStack(spacing: 0) {
                 tableRow("", "This month", "All time", header: true)
-                tableRow("Deposits", totals.month.deposits, totals.allTime.deposits)
+                tableRow("Deposits", totals.month.deposits, totals.allTime.deposits, tone: .moneyIn)
                 Divider().overlay(Theme.outlineVariant)
-                tableRow("Withdrawals", totals.month.withdrawals, totals.allTime.withdrawals)
+                tableRow("Withdrawals", totals.month.withdrawals, totals.allTime.withdrawals, tone: .moneyOut)
                 Divider().overlay(Theme.outlineVariant)
-                tableRow("Interest", totals.month.interest, totals.allTime.interest)
+                tableRow("Interest", totals.month.interest, totals.allTime.interest, tone: .interest)
                 if model.showsFees {
                     Divider().overlay(Theme.outlineVariant)
-                    tableRow("Fees", totals.month.fees, totals.allTime.fees)
+                    tableRow("Fees", totals.month.fees, totals.allTime.fees, tone: .moneyOut)
                 }
             }
             .padding(.vertical, Theme.Spacing.gutterXs)
@@ -111,19 +110,23 @@ struct BankSummaryView: View {
         }
     }
 
-    private func tableRow(_ label: String, _ month: Cents, _ allTime: Cents) -> some View {
-        tableRow(label, Money.format(month), Money.format(allTime), spoken: "\(label), this month \(DisplayText.spoken(month)), all time \(DisplayText.spoken(allTime))")
+    /// A zero amount keeps the plain colour, judged per column.
+    private func tableRow(_ label: String, _ month: Cents, _ allTime: Cents, tone: EntryTone) -> some View {
+        tableRow(label, Money.format(month), Money.format(allTime),
+                 monthTone: month.value == 0 ? nil : tone, allTimeTone: allTime.value == 0 ? nil : tone, spoken: "\(label), this month \(DisplayText.spoken(month)), all time \(DisplayText.spoken(allTime))")
     }
 
-    private func tableRow(_ label: String, _ month: String, _ allTime: String, header: Bool = false, spoken: String? = nil) -> some View {
-        Group {
+    private func tableRow(_ label: String, _ month: String, _ allTime: String, header: Bool = false,
+                          monthTone: EntryTone? = nil, allTimeTone: EntryTone? = nil, spoken: String? = nil) -> some View {
+        let defaultColor = header ? Theme.onSurfaceVariant : Theme.onSurface
+        return Group {
             if typeSize.isAccessibilitySize {
                 // At large text the values go under their label, leading-aligned, each with its column name; the column header row is not needed.
                 if !header {
                     VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
                         Text(label).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
-                        Text("This month: \(month)")
-                        Text("All time: \(allTime)")
+                        Text("This month: \(month)").foregroundStyle(monthTone?.color ?? Theme.onSurface)
+                        Text("All time: \(allTime)").foregroundStyle(allTimeTone?.color ?? Theme.onSurface)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -131,8 +134,8 @@ struct BankSummaryView: View {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
                     Text(label).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(month).frame(minWidth: 84, alignment: .trailing)
-                    Text(allTime).frame(minWidth: 96, alignment: .trailing)
+                    Text(month).foregroundStyle(monthTone?.color ?? defaultColor).frame(minWidth: 84, alignment: .trailing)
+                    Text(allTime).foregroundStyle(allTimeTone?.color ?? defaultColor).frame(minWidth: 96, alignment: .trailing)
                 }
             }
         }
@@ -215,7 +218,7 @@ struct BankSummaryView: View {
                             errorTitle: "Couldn't load recent activity", retry: model.retry,
                             loading: { SkeletonRows(rows: 3) },
                             empty: {
-                                EmptyStateView(symbol: "wallet.bifold", title: "No activity yet",
+                                EmptyStateView(picture: "EmptyVault", title: "No activity yet",
                                                message: "Deposits, withdrawals, and monthly interest will appear here.")
                             }) { items in
                 VStack(spacing: 0) {
@@ -226,11 +229,39 @@ struct BankSummaryView: View {
                             .accessibilityLabel("\(item.name), \(item.row.spokenSummary)")
                             .accessibilityHint("Shows the entry")
                     }
+                    if model.canShowMoreRecent || model.isLoadingMoreRecent {
+                        Divider().overlay(Theme.outlineVariant)
+                        if let error = model.moreRecentError {
+                            Text(ErrorStateView.message(for: error)).textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.softRed)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, Theme.Spacing.gutterLg)
+                                .padding(.top, Theme.Spacing.gutterMd)
+                        }
+                        showMoreButton
+                    }
                 }
                 .card()
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg))
             }
         }
+    }
+
+    private var showMoreButton: some View {
+        Button { model.showMoreRecent() } label: {
+            Group {
+                if model.isLoadingMoreRecent {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text("Show more").textStyle(Theme.Typography.labelLg).foregroundStyle(Theme.gold)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isLoadingMoreRecent)
+        .accessibilityLabel(model.isLoadingMoreRecent ? "Loading more activity" : "Show more activity")
     }
 
     private func recentRow(_ item: BankSummaryModel.RecentItem) -> some View {

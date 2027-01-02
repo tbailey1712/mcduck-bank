@@ -30,17 +30,22 @@ struct CustomerAccountView: View {
         customers.accounts.first { $0.id == uid }.map { $0.displayName.isEmpty ? $0.email : $0.displayName } ?? "Account"
     }
 
+    /// What an entry's detail needs to offer "Reverse"; the same for Home's recent rows and the history.
+    private var reverseSupport: ReverseSupport {
+        ReverseSupport(
+            makeModel: { row in ReverseModel(row: row, calls: calls, accounts: customers.accounts, houseUid: customers.houseUid, reporter: AppReporting.shared) },
+            onReversed: { Task { await transactions.refresh() } })
+    }
+
     var body: some View {
         HomeView(model: home, photoURL: customers.accounts.first { $0.id == uid }?.photoURL, onSeeAll: { showHistory = true }, onAddTransaction: openAdd,
-                 canAddTransaction: !customers.accounts.isEmpty, accountFooter: AnyView(InterestFlagRow(model: interestFlag)))
+                 canAddTransaction: !customers.accounts.isEmpty, accountFooter: AnyView(InterestFlagRow(model: interestFlag)), reverse: reverseSupport)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .navigationTitle(title)
             .navigationDestination(isPresented: $showHistory) {
-                TransactionsView(model: transactions, reverse: ReverseSupport(
-                    makeModel: { row in ReverseModel(row: row, calls: calls, accounts: customers.accounts, houseUid: customers.houseUid, reporter: AppReporting.shared) },
-                    onReversed: { Task { await transactions.refresh() } }))
+                TransactionsView(model: transactions, reverse: reverseSupport)
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
@@ -63,11 +68,15 @@ struct CustomerAccountView: View {
 
     private func openAdd() {
         guard !customers.accounts.isEmpty else { return }
+        #if DEBUG
+        let calls: BankCalling = DebugLaunch.arguments.contains("-addTimeoutOnce") ? FirstCreateTimesOut(self.calls) : self.calls
+        #endif
         adding = AddTransactionModel(accounts: customers.accounts, uid: uid, houseUid: customers.houseUid, calls: calls, reporter: AppReporting.shared)
     }
 
     #if DEBUG
-    /// Screenshots only: `-openAddTransaction` opens the Add transaction sheet for this customer; `-openHistory` pushes the history.
+    /// Screenshots only: `-openAddTransaction` opens the Add transaction sheet for this customer; `-openHistory` pushes the history;
+    /// `-addTimeoutOnce` (read by `openAdd`) makes the sheet's first send time out.
     private func debugOpen() {
         let args = DebugLaunch.arguments
         if args.contains("-openHistory") { showHistory = true }

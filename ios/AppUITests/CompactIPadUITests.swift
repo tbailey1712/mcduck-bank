@@ -24,10 +24,19 @@ final class CompactIPadUITests: XCTestCase {
 
     private var back: XCUIElement { app.buttons["BackButton"] }
 
-    /// The list of sections is on screen when its Customers row is.
+    /// Goes Back until the list of sections is on screen: its rows are there and no Back control is. Back can be out of
+    /// reach for a moment while a screen moves, so each try waits for it.
     private func showSectionList() {
-        for _ in 0..<3 where back.exists && back.isHittable { back.tap(); sleepBriefly() }
+        for _ in 0..<3 where !sectionListIsUp {
+            guard waitForHittableBack() else { break }
+            back.tap(); sleepBriefly()
+        }
         XCTAssertTrue(row("Customers").waitForExistence(timeout: 10), "the section list is not reachable")
+    }
+    private var sectionListIsUp: Bool { !back.exists && ["Customers", "Activity", "Settings"].allSatisfy { row($0).exists } }
+    private func waitForHittableBack() -> Bool {
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: back)
+        return XCTWaiter().wait(for: [hittable], timeout: 5) == .completed
     }
 
     private func row(_ title: String) -> XCUIElement { app.staticTexts[title].firstMatch }
@@ -72,6 +81,16 @@ final class CompactIPadUITests: XCTestCase {
         back.tap(); sleepBriefly()                                   // customers list -> sections
         XCTAssertTrue(row("Activity").waitForExistence(timeout: 10))
         shot("compact-6-back-at-sections")
+    }
+
+    // A recent row on a customer's page opens its details.
+    func test_customerPage_recentRowOpensItsDetails() {
+        launch(["-startTab", "customers", "-openCustomer", "member-1"])
+        let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Allowance'")).firstMatch
+        for _ in 0..<4 where !recent.exists { app.swipeUp() }
+        XCTAssertTrue(recent.waitForExistence(timeout: 30), "no recent row on the customer's page")
+        recent.tap()
+        XCTAssertTrue(app.buttons["Close details"].waitForExistence(timeout: 10), "the details did not open")
     }
 
     // d: a sending sheet open across regular -> compact -> regular (the size is driven through a control file, no wall-clock waits).

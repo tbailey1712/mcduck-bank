@@ -1445,4 +1445,53 @@ final class RequestsModelTests: XCTestCase {
         XCTAssertNil(by["reversed"]?.unavailableReason)
         XCTAssertNil(by["rejected"]?.unavailableReason)
     }
+
+    // MARK: what the swipe and the menu offer
+
+    func testCompletedActionsOffersUndoThenCancel() async {
+        let (m, _, _) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        XCTAssertEqual(completedItems(m).map { m.completedActions(for: $0) }, [[.undo, .cancel]])
+    }
+
+    func testCompletedActionsFollowsTheItem() async {
+        let rows = [
+            done("reversed", .approved, transfer: nil, reversedBy: "t-9"),
+            done("rejected", .rejected, transfer: nil),
+            done("cancelled", .cancelled, transfer: nil),
+            done("no-entry", .approved, transfer: nil),
+        ]
+        let (m, _, _) = await withCompleted(rows)
+        let by = Dictionary(uniqueKeysWithValues: completedItems(m).map { ($0.id, $0) })
+        XCTAssertEqual(m.completedActions(for: by["reversed"]!), [.undo, .cancel])
+        XCTAssertEqual(m.completedActions(for: by["rejected"]!), [.undo], "there is no entry to cancel")
+        XCTAssertEqual(m.completedActions(for: by["cancelled"]!), [.undo])
+        XCTAssertNotNil(by["no-entry"]!.unavailableReason)
+        XCTAssertEqual(m.completedActions(for: by["no-entry"]!), [])
+        // The model's own rules count too: after stop() nothing can be sent, whatever the row allows.
+        let row = by["reversed"]!
+        m.stop()
+        XCTAssertEqual(m.completedActions(for: row), [])
+    }
+
+    func testCompletedActionsIsEmptyWhileWorking() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1"), done("req-2", .approved, transfer: "t-2")])
+        let rows = completedItems(m)
+        let held = calls.enqueuePending(.reopenWithdrawalRequest)
+        let sending = Task { @MainActor in await m.undo("req-1", reason: "Wrong") }
+        await held.waitUntilEntered()
+        XCTAssertTrue(m.isWorking("req-1"))
+        XCTAssertEqual(m.completedActions(for: rows[0]), [])
+        XCTAssertEqual(m.completedActions(for: rows[1]), [.undo, .cancel], "another row is not affected")
+        held.succeed()
+        await sending.value
+    }
+
+    func testCompletedActionsIsEmptyWhileAnActionIsKept() async {
+        let (m, _, calls) = await withCompleted([done("req-1", .approved, transfer: "t-1")])
+        calls.enqueueError(.reopenWithdrawalRequest, BankError.retryable(code: "deadline-exceeded", message: "The request took too long. Send the same request again."))
+        await m.undo("req-1", reason: "Wrong")
+        XCTAssertFalse(m.isWorking("req-1"))
+        XCTAssertEqual(m.keptCompletedAction(for: "req-1"), .undo)
+        XCTAssertEqual(completedItems(m).map { m.completedActions(for: $0) }, [[]], "the visible Try again is the only way on")
+    }
 }
