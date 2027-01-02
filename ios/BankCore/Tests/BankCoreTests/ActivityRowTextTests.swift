@@ -22,7 +22,7 @@ final class ActivityRowTextTests: XCTestCase {
     }
     func test_interestIsMoneyInFromTheSystem() {
         let entry = e("transaction.create", actor: "system:interest", target: "member-1", AuditDetails(amount: cents(167), entryType: "interest"))
-        XCTAssertEqual(row(entry), ActivityRowText(title: "Interest paid", about: "Robin", value: .money(cents(167), .credit), note: nil, tone: .moneyIn))
+        XCTAssertEqual(row(entry), ActivityRowText(title: "Interest paid", about: "Robin", value: .money(cents(167), .credit), note: nil, tone: .interest))
         XCTAssertEqual(detail(entry), "Robin · \(t)")
         XCTAssertEqual(byLine(entry), "By: System")
     }
@@ -217,8 +217,8 @@ final class ActivityRowTextTests: XCTestCase {
         XCTAssertEqual(tone("withdrawal_request_approved"), .moneyOut)
         XCTAssertEqual(tone("withdrawal_request.reopen"), .correction)
         XCTAssertEqual(tone("withdrawal_request.cancel_by_manager"), .correction)
-        XCTAssertEqual(tone("transaction.create", type("interest")), .moneyIn)
-        XCTAssertEqual(tone("transaction_created", type("interest")), .moneyIn)
+        XCTAssertEqual(tone("transaction.create", type("interest")), .interest)
+        XCTAssertEqual(tone("transaction_created", type("interest")), .interest)
         XCTAssertEqual(tone("transaction.create", type("deposit")), .moneyIn)
         XCTAssertEqual(tone("transaction_created", type("deposit")), .moneyIn)
         XCTAssertEqual(tone("transaction.create", type("withdrawal")), .moneyOut)

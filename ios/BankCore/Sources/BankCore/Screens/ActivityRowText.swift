@@ -139,7 +139,7 @@ extension ActivityText {
         func created(_ make: (EntryTone, String, ActivityValue?, String?) -> ActivityRowText) -> ActivityRowText {
             func custom(_ defaults: String...) -> String? { ActivityText.typedDescription(d, defaults: defaults) }
             switch d.entryType?.lowercased() {
-            case "interest": return make(.moneyIn, "Interest paid", money(.credit), nil)
+            case "interest": return make(.interest, "Interest paid", money(.credit), nil)
             case "deposit": return make(.moneyIn, "Deposit", money(.credit), custom("Deposit"))
             case "withdrawal": return make(.moneyOut, "Withdrawal", money(.debit), custom("Withdrawal"))
             case "service_charge": return make(.moneyOut, "Service charge", money(.debit), custom("Service charge"))

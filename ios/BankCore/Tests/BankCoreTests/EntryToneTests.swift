@@ -10,8 +10,12 @@ final class EntryToneTests: XCTestCase {
 
     func test_moneyFollowsItsDirection() {
         XCTAssertEqual(row(.deposit, .credit).tone, .moneyIn)
-        XCTAssertEqual(row(.interest, .credit).tone, .moneyIn)
         for type in [EntryType.withdrawal, .serviceCharge, .bankfee] { XCTAssertEqual(row(type, .debit).tone, .moneyOut) }
+    }
+    func test_interestHasItsOwnTone_whenItCredits() {
+        XCTAssertEqual(row(.interest, .credit).tone, .interest)
+        XCTAssertEqual(row(.interest, .debit).tone, .moneyOut)
+        XCTAssertEqual(row(.interest, .credit, reversedBy: "r1").tone, .void)
     }
     func test_aReversalIsACorrection_whicheverWayTheMoneyWent() {
         XCTAssertEqual(row(.reversal, .credit).tone, .correction)

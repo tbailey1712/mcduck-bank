@@ -27,6 +27,8 @@ enum Theme {
     static let softRed = Color(hex: 0xE56B6F)
     /// Used for nothing but the correction tone (a reversal, an undo, an edit).
     static let violet = Color(hex: 0xB79CFF)
+    /// Used for nothing but the interest tone.
+    static let aqua = Color(hex: 0x5CC8F0)
     static let onSoftRed = Color(hex: 0x410009)
     static let softRedContainer = Color(hex: 0x650817)
     static let onSoftRedContainer = Color(hex: 0xFFDAD9)
@@ -133,6 +135,7 @@ extension EntryTone {
         case .asked: Theme.gold
         case .correction: Theme.violet
         case .void: Theme.onSurfaceVariant
+        case .interest: Theme.aqua
         case .plain: Theme.onSurface
         }
     }

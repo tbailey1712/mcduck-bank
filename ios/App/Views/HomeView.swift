@@ -414,7 +414,7 @@ private struct SummaryGrid: View {
             switch kind {
             case .deposits: amount(s.deposits, direction: .credit, color: EntryTone.moneyIn.color)
             case .withdrawals: amount(s.withdrawals, direction: .debit, color: EntryTone.moneyOut.color)
-            case .interest: amount(s.interest, direction: .credit, color: EntryTone.moneyIn.color)
+            case .interest: amount(s.interest, direction: .credit, color: EntryTone.interest.color)
             case .pending: EmptyView()   // not a ledger total; see `value`
             }
         }

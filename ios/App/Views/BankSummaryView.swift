@@ -96,14 +96,14 @@ struct BankSummaryView: View {
         case .loaded(let totals):
             VStack(spacing: 0) {
                 tableRow("", "This month", "All time", header: true)
-                tableRow("Deposits", totals.month.deposits, totals.allTime.deposits)
+                tableRow("Deposits", totals.month.deposits, totals.allTime.deposits, tone: .moneyIn)
                 Divider().overlay(Theme.outlineVariant)
-                tableRow("Withdrawals", totals.month.withdrawals, totals.allTime.withdrawals)
+                tableRow("Withdrawals", totals.month.withdrawals, totals.allTime.withdrawals, tone: .moneyOut)
                 Divider().overlay(Theme.outlineVariant)
-                tableRow("Interest", totals.month.interest, totals.allTime.interest)
+                tableRow("Interest", totals.month.interest, totals.allTime.interest, tone: .interest)
                 if model.showsFees {
                     Divider().overlay(Theme.outlineVariant)
-                    tableRow("Fees", totals.month.fees, totals.allTime.fees)
+                    tableRow("Fees", totals.month.fees, totals.allTime.fees, tone: .moneyOut)
                 }
             }
             .padding(.vertical, Theme.Spacing.gutterXs)
@@ -111,19 +111,23 @@ struct BankSummaryView: View {
         }
     }
 
-    private func tableRow(_ label: String, _ month: Cents, _ allTime: Cents) -> some View {
-        tableRow(label, Money.format(month), Money.format(allTime), spoken: "\(label), this month \(DisplayText.spoken(month)), all time \(DisplayText.spoken(allTime))")
+    /// A zero amount keeps the plain colour, judged per column.
+    private func tableRow(_ label: String, _ month: Cents, _ allTime: Cents, tone: EntryTone) -> some View {
+        tableRow(label, Money.format(month), Money.format(allTime),
+                 monthTone: month.value == 0 ? nil : tone, allTimeTone: allTime.value == 0 ? nil : tone, spoken: "\(label), this month \(DisplayText.spoken(month)), all time \(DisplayText.spoken(allTime))")
     }
 
-    private func tableRow(_ label: String, _ month: String, _ allTime: String, header: Bool = false, spoken: String? = nil) -> some View {
-        Group {
+    private func tableRow(_ label: String, _ month: String, _ allTime: String, header: Bool = false,
+                          monthTone: EntryTone? = nil, allTimeTone: EntryTone? = nil, spoken: String? = nil) -> some View {
+        let defaultColor = header ? Theme.onSurfaceVariant : Theme.onSurface
+        return Group {
             if typeSize.isAccessibilitySize {
                 // At large text the values go under their label, leading-aligned, each with its column name; the column header row is not needed.
                 if !header {
                     VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
                         Text(label).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
-                        Text("This month: \(month)")
-                        Text("All time: \(allTime)")
+                        Text("This month: \(month)").foregroundStyle(monthTone?.color ?? Theme.onSurface)
+                        Text("All time: \(allTime)").foregroundStyle(allTimeTone?.color ?? Theme.onSurface)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -131,8 +135,8 @@ struct BankSummaryView: View {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd) {
                     Text(label).textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(month).frame(minWidth: 84, alignment: .trailing)
-                    Text(allTime).frame(minWidth: 96, alignment: .trailing)
+                    Text(month).foregroundStyle(monthTone?.color ?? defaultColor).frame(minWidth: 84, alignment: .trailing)
+                    Text(allTime).foregroundStyle(allTimeTone?.color ?? defaultColor).frame(minWidth: 96, alignment: .trailing)
                 }
             }
         }
