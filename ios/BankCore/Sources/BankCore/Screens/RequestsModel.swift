@@ -68,7 +68,7 @@ public final class RequestsModel {
         public let canUndo: Bool
         /// Cancel is for an approved request.
         public let canCancel: Bool
-        /// Why an approved request has no buttons: its entry cannot be found. Nil for every other row.
+        /// Why an approved request has no actions: its entry cannot be found. Nil for every other row.
         public let unavailableReason: String?
     }
 
@@ -727,6 +727,17 @@ public final class RequestsModel {
     /// Nothing is sent while a call is out, after an unknown outcome of the other action, or when the request is not listed.
     public func canUndo(_ id: String) -> Bool { canStartCompleted(id, .undo) }
     public func canCancelDecided(_ id: String) -> Bool { canStartCompleted(id, .cancel) }
+
+    /// What the swipe and the menu of a completed row offer now, Undo first. Nothing while a call for it is out, and nothing
+    /// while an action is kept: the row's visible "Try again" is then the only way on.
+    public func completedActions(for item: CompletedItem) -> [CompletedAction] {
+        let id = item.id
+        guard !isWorking(id), keptCompletedAction(for: id) == nil else { return [] }
+        var actions: [CompletedAction] = []
+        if item.canUndo && canUndo(id) { actions.append(.undo) }
+        if item.canCancel && canCancelDecided(id) { actions.append(.cancel) }
+        return actions
+    }
 
     /// Puts a decided request back to waiting. The reason is trimmed and required: a blank one sends nothing.
     @discardableResult

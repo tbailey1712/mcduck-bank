@@ -1,6 +1,6 @@
 #!/bin/bash
 # Usage (under the emulators): ios/scripts/with-emulators.sh ios/scripts/test-ipad-ui.sh [shot-dir]
-# Runs the iPad UI tests (compact width, sending sheet across a size change) on the iPad Air 11-inch simulator. Not part
+# Runs the UI tests (compact width, sending sheet across a size change, swipe and menu on a completed request) on the iPad Air 11-inch simulator. Not part
 # of test-app.sh. Screenshots go to <shot-dir> (default build/ui-shots).
 set -euo pipefail
 cd "$(dirname "$0")/.."
