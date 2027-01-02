@@ -55,11 +55,14 @@ struct AddTransactionView: View {
         .onChange(of: model.step) { _, step in
             switch step {
             case .sent: AccessibilityNotification.Announcement(model.successSentence).post()
-            case .failed: if let m = model.failureMessage { AccessibilityNotification.Announcement(m).post() }
+            case .failed: if let m = model.failureAnnouncement { AccessibilityNotification.Announcement(m).post() }
             default: break
             }
         }
         .onChange(of: model.earlierAttemptNote) { _, new in
+            if let new { AccessibilityNotification.Announcement(new).post() }
+        }
+        .onChange(of: model.openAttemptNote) { _, new in
             if let new { AccessibilityNotification.Announcement(new).post() }
         }
         #if DEBUG
@@ -109,7 +112,7 @@ struct AddTransactionView: View {
             field("Account") {
                 Picker("Account", selection: Binding(get: { model.uid }, set: { model.uid = $0 })) {
                     ForEach(model.accounts, id: \.id) { a in
-                        Text("\(a.displayName.isEmpty ? a.email : a.displayName) (\(Money.format(a.balance)))").tag(a.id)
+                        Text(model.accountLabel(a)).tag(a.id)
                     }
                 }
                 .pickerStyle(.menu)
@@ -157,6 +160,7 @@ struct AddTransactionView: View {
             }
             if let message = model.validationMessage { notice(message, symbol: "exclamationmark.circle", error: true) }
             advisory
+            if let note = model.openAttemptNote { notice(note, symbol: "info.circle", error: false) }
             earlierNote
             Button("Review") {
                 focus = nil
@@ -252,7 +256,7 @@ struct AddTransactionView: View {
 
     @ViewBuilder private var failed: some View {
         if let receipt = model.failedReceipt {
-            ReceiptView(receipt: receipt, mark: .failure, message: model.failureMessage, hint: model.failureHint) {
+            ReceiptView(receipt: receipt, mark: model.mayHaveBeenSent ? .unconfirmed : .failure, message: model.failureMessage) {
                 earlierNote
             } buttons: {
                 if model.mayHaveBeenSent {

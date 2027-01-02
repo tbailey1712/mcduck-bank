@@ -63,11 +63,15 @@ struct CustomerAccountView: View {
 
     private func openAdd() {
         guard !customers.accounts.isEmpty else { return }
+        #if DEBUG
+        let calls: BankCalling = DebugLaunch.arguments.contains("-addTimeoutOnce") ? FirstCreateTimesOut(self.calls) : self.calls
+        #endif
         adding = AddTransactionModel(accounts: customers.accounts, uid: uid, houseUid: customers.houseUid, calls: calls, reporter: AppReporting.shared)
     }
 
     #if DEBUG
-    /// Screenshots only: `-openAddTransaction` opens the Add transaction sheet for this customer; `-openHistory` pushes the history.
+    /// Screenshots only: `-openAddTransaction` opens the Add transaction sheet for this customer; `-openHistory` pushes the history;
+    /// `-addTimeoutOnce` (read by `openAdd`) makes the sheet's first send time out.
     private func debugOpen() {
         let args = DebugLaunch.arguments
         if args.contains("-openHistory") { showHistory = true }

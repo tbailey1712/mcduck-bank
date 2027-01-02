@@ -5,14 +5,14 @@ import BankCore
 /// then what the receipt says as label-and-value lines. `content` (the sheet's own notices) follows the lines. The
 /// buttons stay at the bottom, outside the scrolling part, so they are always in reach.
 struct ReceiptView<Content: View, Buttons: View>: View {
-    enum Mark { case success, failure }
+    /// `.unconfirmed`: sent, but nobody knows whether it was done. Neither the red nor the words of a failure.
+    enum Mark { case success, failure, unconfirmed }
 
     let receipt: Receipt
     /// Nil before anything was sent.
     let mark: Mark?
-    /// Why it failed, and what to know before trying again; above the lines, so they are read first.
+    /// Why it failed, or what to know before trying again; above the lines, so it is read first.
     var message: String?
-    var hint: String?
     /// What needs attention now, as red banners; above the lines, so they are seen without scrolling.
     var warnings: [String] = []
     @ViewBuilder let content: Content
@@ -25,7 +25,7 @@ struct ReceiptView<Content: View, Buttons: View>: View {
                     VStack(spacing: Theme.Spacing.gutterLg) {
                         if let mark { icon(mark) }
                         heading
-                        if message != nil { reason }
+                        if let message { reason(message) }
                     }
                     ForEach(warnings, id: \.self) { NoticeBanner(text: $0, error: true) }
                     lines
@@ -47,12 +47,17 @@ struct ReceiptView<Content: View, Buttons: View>: View {
     }
 
     private func icon(_ mark: Mark) -> some View {
-        let ok = mark == .success
-        return Image(systemName: ok ? "checkmark" : "exclamationmark")
+        let symbol: String, color: Color, container: Color
+        switch mark {
+        case .success: (symbol, color, container) = ("checkmark", Theme.green, Theme.greenContainer)
+        case .failure: (symbol, color, container) = ("exclamationmark", Theme.softRed, Theme.softRedContainer)
+        case .unconfirmed: (symbol, color, container) = ("questionmark", Theme.gold, Theme.goldContainer)
+        }
+        return Image(systemName: symbol)
             .font(.system(size: 32, weight: .semibold))
-            .foregroundStyle(ok ? Theme.green : Theme.softRed)
+            .foregroundStyle(color)
             .frame(width: 72, height: 72)
-            .background(ok ? Theme.greenContainer : Theme.softRedContainer, in: Circle())
+            .background(container, in: Circle())
             .accessibilityHidden(true)
     }
 
@@ -79,13 +84,11 @@ struct ReceiptView<Content: View, Buttons: View>: View {
         return sign + DisplayText.spoken(receipt.amount)
     }
 
-    private var reason: some View {
-        VStack(spacing: Theme.Spacing.gutterXs) {
-            if let message { Text(message).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.softRed) }
-            if let hint { Text(hint).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant) }
-        }
-        .multilineTextAlignment(.center)
-        .accessibilityElement(children: .combine)
+    private func reason(_ message: String) -> some View {
+        Text(message)
+            .textStyle(Theme.Typography.bodyMd)
+            .foregroundStyle(mark == .failure ? Theme.softRed : Theme.onSurface)
+            .multilineTextAlignment(.center)
     }
 
     private var lines: some View {

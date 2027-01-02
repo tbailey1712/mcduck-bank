@@ -21,7 +21,8 @@ final class ReceiptTests: XCTestCase {
     private func makeAdd(_ type: EntryType = .deposit, _ amount: String = "25.00", _ text: String = "Weekly allowance")
         -> (AddTransactionModel, FakeBankCalling) {
         let calls = FakeBankCalling(), when = noon
-        let m = AddTransactionModel(accounts: accounts, uid: "member-1", houseUid: "manager-1", calls: calls, now: { when }, locale: us)
+        let m = AddTransactionModel(accounts: accounts, uid: "member-1", houseUid: "manager-1", calls: calls, now: { when },
+                                    monotonic: alwaysLater(), locale: us)
         m.type = type
         m.amountText = amount
         m.description = text
@@ -150,6 +151,18 @@ final class ReceiptTests: XCTestCase {
         await m.send()
         XCTAssertNil(m.failedReceipt)
         XCTAssertNotNil(m.sentReceipt)
+    }
+
+    func test_failed_withAnUnknownOutcome_isNotConfirmed_neitherAddedNorRefused() async {
+        let (m, calls) = makeAdd(.withdrawal)
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        m.review()
+        await m.send()
+        XCTAssertEqual(m.failedReceipt, Receipt(
+            title: "Not confirmed yet", amount: cents(2_500), direction: nil, tone: .plain,
+            lines: [line("Account", "Robin"), line("Type", "Withdrawal"), line("Description", "Weekly allowance"),
+                    line("Date", "Dec 20, 2026")],
+            notes: []))
     }
 
     // MARK: the accounts are as they were when the sheet opened
