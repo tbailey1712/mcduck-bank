@@ -51,7 +51,7 @@ struct ActivityView: View {
                                 errorTitle: "Couldn't load activity", retry: model.retry,
                                 loading: { SkeletonRows(rows: 3) },
                                 empty: {
-                                    EmptyStateView(symbol: "clock.arrow.circlepath", title: "No activity yet",
+                                    EmptyStateView(picture: "EmptyVault", title: "No activity yet",
                                                    message: "Approvals, deposits, and rate changes will be recorded here.")
                                 }) { days in
                     // Lazy: an entry's onAppear means it scrolled into view, so only the first page loads until then.

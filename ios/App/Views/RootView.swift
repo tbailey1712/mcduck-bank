@@ -10,7 +10,11 @@ struct RootView: View {
     let auth: FirebaseAuthClient
     let calls: BankCalling
     let push: PushCoordinator
+    @Binding var intro: LaunchIntro
+    /// When this window's opening animation began to move; nil until then.
+    @State private var introStart: Date?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     #if DEBUG
     /// Screenshots only (emulator environment): `-standInRole manager|member` shows this screen for Pat or Robin on the
@@ -41,6 +45,13 @@ struct RootView: View {
         .onAppear { if DebugLaunch.arguments.contains("-offlineNotice") { offline.setDeviceOnline(false) } }
         #endif
         .task { await launch() }
+        // The opening animation only covers the screen: the launch above, push and everything else run meanwhile.
+        .task {
+            try? await Task.sleep(for: .seconds(LaunchIntro.handover))
+            introStart = .now
+            try? await Task.sleep(for: .seconds(LaunchIntro.duration))
+            intro.finish()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 // Independent: a slow token refresh or check-in must not hold up push registration.
@@ -51,7 +62,7 @@ struct RootView: View {
         .onChange(of: session.state) { _, state in sessionChanged(state) }
         // The line follows the session: unverified until the bank has answered the check-in.
         .onChange(of: session.isUnverified, initial: true) { _, unverified in offline.setSessionUnverified(unverified) }
-        .sheet(isPresented: Binding(get: { push.showsPrePrompt }, set: { if !$0 { push.notNow() } })) {
+        .sheet(isPresented: Binding(get: { push.showsPrePrompt && !holdsLoading }, set: { if !$0 { push.notNow() } })) {
             NotificationPromptView(onAllow: { Task { await push.allow() } }, onNotNow: { push.notNow() })
                 .macSheetSize(height: 460)
                 .interactiveDismissDisabled()
@@ -61,10 +72,11 @@ struct RootView: View {
     @ViewBuilder private var realContent: some View {
         Group {
             switch session.state {
+            // One case, so the loading screen that played the opening animation is the one that stays while the session works.
+            case _ where holdsLoading, .working:
+                WorkingView(playsIntro: holdsLoading)
             case .signedOut, .registrationClosed:
                 SignInView(state: session.state, onSignIn: signIn, onTestSignIn: testSignIn)
-            case .working:
-                WorkingView()
             case .failed(let error):
                 FailureView(error: error, onRetry: retry, onSignOut: signOut)
             case .signedIn(let identity):
@@ -74,6 +86,15 @@ struct RootView: View {
                     .id("\(identity.uid)|\(identity.bankId)|\(identity.role.rawValue)|\(session.signInGeneration)")
             }
         }
+    }
+
+    /// True while the first loading screen of a cold start must stay up, whatever the session has answered.
+    private var holdsLoading: Bool {
+        #if DEBUG
+        // Test tooling that skips the sign-in also skips the animation.
+        if Self.standInIdentity != nil || DebugLaunch.arguments.contains("-testUser") { return false }
+        #endif
+        return intro.holds(elapsed: introStart.map { Date.now.timeIntervalSince($0) } ?? 0, reduceMotion: reduceMotion)
     }
 
     /// Registers the device after sign-in. A failed state keeps the device row (its sign-out still removes it);

@@ -198,10 +198,10 @@ struct HomeView: View {
                             loading: { SkeletonRows(rows: 3) },
                             empty: {
                                 if onAddTransaction != nil {
-                                    EmptyStateView(symbol: "wallet.bifold", title: "No activity yet",
+                                    EmptyStateView(picture: "EmptyVault", title: "No activity yet",
                                                    message: "Deposits, withdrawals, and monthly interest will appear here once an entry is added.")
                                 } else {
-                                    EmptyStateView(symbol: "wallet.bifold", title: "Your account is ready",
+                                    EmptyStateView(picture: "EmptyVault", title: "Your account is ready",
                                                    message: "Deposits, withdrawals, and monthly interest will appear here once your banker adds your first deposit.")
                                 }
                             }) { rows in

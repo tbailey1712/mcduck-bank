@@ -114,14 +114,19 @@ struct SignInView: View {
     }
 }
 
-/// Shown while the session works (signing in, signing out, checking the account).
+/// Shown while the session works (signing in, signing out, checking the account), and for the whole of the opening animation.
 struct WorkingView: View {
+    /// True while the opening animation of a cold start plays: the words wait until it is over.
+    var playsIntro = false
+    /// The emblem's size in points. LaunchWheel has the same canvas (`launchPoints` of the art script).
+    static let emblemSize: CGFloat = 128
+
     var body: some View {
-        // The logo sits at the centre of the whole screen, where the launch screen draws it, so nothing jumps from launch to here;
-        // the rest hangs below it without moving it.
+        // The emblem sits at the centre of the whole screen, where the launch screen draws its wheel, so nothing jumps from launch
+        // to here; the rest hangs below it without moving it.
         ZStack {
             Theme.surface
-            BrandLogo(size: 96)
+            BrandAnimation(size: Self.emblemSize, playsIntro: playsIntro)
                 .overlay(alignment: .bottom) {
                     VStack(spacing: Theme.Spacing.gutterMd) {
                         Text("McDuck Bank")
@@ -130,13 +135,16 @@ struct WorkingView: View {
                             .fixedSize(horizontal: false, vertical: true)     // wraps at large text sizes rather than being cut off
                             .accessibilityAddTraits(.isHeader)
                         ProgressView().tint(Theme.gold)
+                            .dynamicTypeSize(.large)          // it grows with the text, and would push the words off a small iPhone
+                            .accessibilityHidden(true)        // the words under it say the same
                         Text("One moment...")
                             .textStyle(Theme.Typography.bodyMd)
                             .foregroundStyle(Theme.onSurfaceVariant)
                     }
                     .multilineTextAlignment(.center)
                     .frame(width: 320)
-                    .accessibilityElement(children: .combine)
+                    .opacity(playsIntro ? 0 : 1)
+                    .animation(Theme.Motion.surfaceEnter, value: playsIntro)
                     .alignmentGuide(.bottom) { $0[.top] - Theme.Spacing.section }
                 }
         }

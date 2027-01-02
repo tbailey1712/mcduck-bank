@@ -218,7 +218,7 @@ struct BankSummaryView: View {
                             errorTitle: "Couldn't load recent activity", retry: model.retry,
                             loading: { SkeletonRows(rows: 3) },
                             empty: {
-                                EmptyStateView(symbol: "wallet.bifold", title: "No activity yet",
+                                EmptyStateView(picture: "EmptyVault", title: "No activity yet",
                                                message: "Deposits, withdrawals, and monthly interest will appear here.")
                             }) { items in
                 VStack(spacing: 0) {

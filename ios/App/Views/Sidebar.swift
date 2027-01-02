@@ -52,7 +52,7 @@ struct Sidebar: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.gutterXs) {
-            BrandTitle()
+            BrandTitle(style: Theme.Typography.titleMd)
             Text(AppSection.sidebarSubtitle(name: name, role: role))
                 .textStyle(Theme.Typography.labelSm)
                 .foregroundStyle(Theme.onSurfaceVariant)

@@ -53,7 +53,7 @@ struct TransactionsView: View {
                                     loading: { SkeletonRows(rows: 3) },
                                     empty: {
                                         // A manager looking at someone else's account must not be told "your".
-                                        EmptyStateView(symbol: "list.bullet.rectangle.portrait", title: "No transactions yet",
+                                        EmptyStateView(picture: "EmptyVault", title: "No transactions yet",
                                                        message: model.identity.uid == model.accountUid
                                                            ? "Your deposits, withdrawals, and monthly interest will appear here."
                                                            : "Deposits, withdrawals, and monthly interest will appear here.")

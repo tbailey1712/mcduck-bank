@@ -52,20 +52,31 @@ struct SkeletonRows: View {
 }
 
 struct EmptyStateView: View {
-    let symbol: String
+    var symbol: String?
+    /// A picture, 160 points wide, in place of the symbol.
+    var picture: String?
     let title: String
     let message: String
     var tint: Color = Theme.onSurfaceVariant
 
     var body: some View {
         VStack(spacing: Theme.Spacing.gutterSm) {
-            Image(systemName: symbol)
-                .font(.system(size: 24))
-                .foregroundStyle(tint)
-                .accessibilityHidden(true)
+            if let picture {
+                Image(picture)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 160)
+                    .accessibilityHidden(true)
+            } else if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 24))
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
+            }
             Text(title)
                 .textStyle(Theme.Typography.titleMd)
                 .foregroundStyle(Theme.onSurface)
+                .multilineTextAlignment(.center)
             Text(message)
                 .textStyle(Theme.Typography.bodyMd)
                 .foregroundStyle(Theme.onSurfaceVariant)
