@@ -232,6 +232,13 @@ struct BankSummaryView: View {
                     }
                     if model.canShowMoreRecent || model.isLoadingMoreRecent {
                         Divider().overlay(Theme.outlineVariant)
+                        if let error = model.moreRecentError {
+                            Text(ErrorStateView.message(for: error)).textStyle(Theme.Typography.labelMd).foregroundStyle(Theme.softRed)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, Theme.Spacing.gutterLg)
+                                .padding(.top, Theme.Spacing.gutterMd)
+                        }
                         showMoreButton
                     }
                 }
@@ -245,7 +252,7 @@ struct BankSummaryView: View {
         Button { model.showMoreRecent() } label: {
             Group {
                 if model.isLoadingMoreRecent {
-                    ProgressView().accessibilityLabel("Loading more activity")
+                    ProgressView().controlSize(.small)
                 } else {
                     Text("Show more").textStyle(Theme.Typography.labelLg).foregroundStyle(Theme.gold)
                 }
@@ -255,7 +262,7 @@ struct BankSummaryView: View {
         }
         .buttonStyle(.plain)
         .disabled(model.isLoadingMoreRecent)
-        .accessibilityLabel("Show more activity")
+        .accessibilityLabel(model.isLoadingMoreRecent ? "Loading more activity" : "Show more activity")
     }
 
     private func recentRow(_ item: BankSummaryModel.RecentItem) -> some View {

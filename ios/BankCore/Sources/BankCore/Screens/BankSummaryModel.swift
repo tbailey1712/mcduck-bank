@@ -48,6 +48,8 @@ public final class BankSummaryModel {
     public private(set) var canShowMoreRecent = false
     /// True from "Show more" until the larger listener has delivered its first rows; the rows shown stay meanwhile.
     public private(set) var isLoadingMoreRecent = false
+    /// Why the last "Show more" failed; cleared by the next try, by its success and by `start()`.
+    public private(set) var moreRecentError: BankError?
     /// True when any counted entry in the ledger is a fee.
     public private(set) var showsFees = false
     private var bank: Loadable<Bank> = .loading
@@ -127,6 +129,7 @@ public final class BankSummaryModel {
         lastPassMonth = nil
         shownRecent = Self.recentLimit
         isLoadingMoreRecent = false
+        moreRecentError = nil
         canShowMoreRecent = false
         listeners = [
             reads.accountsListed { [weak self] value in
@@ -165,7 +168,7 @@ public final class BankSummaryModel {
         ]
         recentToken += 1
         activeRecentToken = recentToken
-        recentListener = startRecentListener(limit: shownRecent + 1, gen: gen, token: recentToken)
+        startRecentListener(limit: shownRecent + 1, gen: gen, token: recentToken)
         // The ledger is read only after a recent snapshot and the house uid are both known (see `triggerHistory`).
     }
 
@@ -192,17 +195,24 @@ public final class BankSummaryModel {
         moreToken = recentToken
         moreShown = shownRecent + Self.recentStep
         isLoadingMoreRecent = true
-        moreListener = startRecentListener(limit: moreShown + 1, gen: gen, token: recentToken)
+        moreRecentError = nil
+        startRecentListener(limit: moreShown + 1, gen: gen, token: recentToken)
     }
 
-    private func startRecentListener(limit: Int, gen: Int, token: Int) -> Listening {
-        reads.recentAllRows(limit: limit) { [weak self] value in
+    /// Starts a recent listener and keeps its handle where its token says it belongs. A listener may answer inside this call,
+    /// before the handle exists; by the time it returns, its token tells whether it is the current one, the one loading, or
+    /// neither (then it is stopped).
+    private func startRecentListener(limit: Int, gen: Int, token: Int) {
+        let handle = reads.recentAllRows(limit: limit) { [weak self] value in
             MainActor.assumeIsolated {
                 guard let self, self.live(gen) else { return }
                 if token == self.activeRecentToken { self.recentChanged(value, gen) }
                 else if token == self.moreToken { self.moreRecentChanged(value, gen) }
             }
         }
+        if token == moreToken { moreListener = handle }
+        else if token == activeRecentToken { recentListener = handle }
+        else { handle.stop() }
     }
 
     /// The larger listener's answers: loaded replaces the old listener; a failure drops it and leaves the rows as they were;
@@ -212,6 +222,7 @@ public final class BankSummaryModel {
         case .loading: return
         case .failed:
             failures.failed(value, action: "recent")
+            if case .failed(let e) = value { moreRecentError = e }
             moreListener?.stop(); moreListener = nil
             moreToken = 0
             isLoadingMoreRecent = false
@@ -221,6 +232,7 @@ public final class BankSummaryModel {
             activeRecentToken = moreToken; moreToken = 0
             shownRecent = moreShown
             isLoadingMoreRecent = false
+            moreRecentError = nil
             recentChanged(value, gen)
         }
     }

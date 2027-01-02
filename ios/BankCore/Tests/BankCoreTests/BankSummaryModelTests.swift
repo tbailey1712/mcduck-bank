@@ -351,6 +351,70 @@ final class BankSummaryModelTests: XCTestCase {
         XCTAssertFalse(m.isLoadingMoreRecent)
     }
 
+    func testAnAnswerInsideTheStartCallLeavesOneActiveListenerAndNoneAfterStop() async {
+        let (m, reads) = await expandable()
+        reads.recentAllRowsListeners.remember(.loaded(customerRows(20)))
+        reads.replayRecentAllRows = true
+        m.showMoreRecent()
+        XCTAssertEqual(shownIds(m).count, 15)
+        XCTAssertFalse(m.isLoadingMoreRecent)
+        XCTAssertEqual(reads.recentAllRowsListeners.activeCount, 1, "the first listener is stopped, the new one kept")
+        reads.replayRecentAllRows = false
+        m.showMoreRecent()
+        reads.recentAllRowsListeners.pushToStarted(2, .loaded(customerRows(30)))
+        XCTAssertEqual(shownIds(m).count, 25)
+        XCTAssertEqual(reads.recentAllRowsListeners.activeCount, 1, "the listener that answered inside start is the one that gets replaced")
+        m.stop()
+        XCTAssertEqual(reads.recentAllRowsListeners.activeCount, 0)
+    }
+
+    func testAFailureInsideTheStartCallLeavesOnlyTheFirstListener() async {
+        let (m, reads) = await expandable()
+        reads.recentAllRowsListeners.remember(.failed(.offline))
+        reads.replayRecentAllRows = true
+        m.showMoreRecent()
+        XCTAssertEqual(shownIds(m).count, 5)
+        XCTAssertFalse(m.isLoadingMoreRecent)
+        XCTAssertEqual(reads.recentAllRowsListeners.activeCount, 1)
+        m.stop()
+        XCTAssertEqual(reads.recentAllRowsListeners.activeCount, 0)
+    }
+
+    func testAFailedShowMoreIsReportedAsRecent() async {
+        let rec = RecordingReporter()
+        let reads = FakeBankReading()
+        clock = midDecember
+        let m = BankSummaryModel(identity: pat, reads: reads, now: { [unowned self] in self.clock }, reporter: rec)
+        reads.accountsListeners.push(.loaded([]))
+        await settle(m, reads, recent: customerRows(6))
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", 1)]))
+        m.showMoreRecent()
+        let fault = BankError.retryable(code: "internal", message: "Something went wrong.")
+        reads.recentAllRowsListeners.pushToStarted(1, .failed(fault))
+        XCTAssertEqual(rec.reports.map { "\($0.context.screen)/\($0.context.action ?? "-")" }, ["bank-summary/recent"])
+    }
+
+    func testAFailedShowMoreSaysSoUntilTheNextTryOrSuccess() async {
+        let (m, reads) = await expandable()
+        XCTAssertNil(m.moreRecentError)
+        m.showMoreRecent()
+        reads.recentAllRowsListeners.pushToStarted(1, .failed(.offline))
+        XCTAssertEqual(m.moreRecentError, .offline)
+        m.showMoreRecent()
+        XCTAssertNil(m.moreRecentError, "a new try clears it")
+        reads.recentAllRowsListeners.pushToStarted(2, .failed(.offline))
+        XCTAssertEqual(m.moreRecentError, .offline)
+        m.showMoreRecent()
+        reads.recentAllRowsListeners.pushToStarted(3, .loaded(customerRows(20)))
+        XCTAssertNil(m.moreRecentError, "success clears it")
+        m.showMoreRecent()
+        reads.recentAllRowsListeners.pushToStarted(4, .failed(.offline))
+        XCTAssertNotNil(m.moreRecentError)
+        m.start()   // no-op while started; retry restarts
+        m.retry()
+        XCTAssertNil(m.moreRecentError, "a restart clears it")
+    }
+
     func testRetryAfterExpandingBeginsAgainAtFive() async {
         let (m, reads) = await expandable()
         m.showMoreRecent()
