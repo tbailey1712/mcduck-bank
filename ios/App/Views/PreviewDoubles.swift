@@ -132,7 +132,10 @@ final class PreviewBank: BankReading, BankCalling, @unchecked Sendable {
             entry("b3", "member-2", .deposit, 2_500, .credit, "Deposit"),
             entry("b2", "member-1", .interest, 146, .credit, "Interest"),
             entry("b1", "member-1", .deposit, 5_000, .credit, "Deposit"),
-        ]
+        ] + (1...12).map { n in   // older made-up rows, so "Show more" has something to add
+            entry("a\(n)", n.isMultiple(of: 2) ? "member-1" : "member-2", n.isMultiple(of: 3) ? .interest : .deposit, 100 * n, .credit,
+                  n.isMultiple(of: 3) ? "Interest" : "Deposit")
+        }
     }
     func recentAllRows(limit: Int, onChange: @escaping (Loadable<[LedgerRow]>) -> Void) -> Listening {
         deliver(Array(bankRows.prefix(limit * 4)), onChange)

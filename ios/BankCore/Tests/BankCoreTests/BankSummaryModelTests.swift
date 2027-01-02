@@ -250,10 +250,119 @@ final class BankSummaryModelTests: XCTestCase {
         XCTAssertEqual(reads.settingsListeners.startedCount, 0)
     }
 
-    func test_recentListenerAsksForFive() {
+    func testFirstListenerAsksForOneMoreThanItShows() {
         let (m, reads) = make()
         m.start()
-        XCTAssertEqual(reads.recentAllRowsListeners.arguments, ["5"])
+        XCTAssertEqual(reads.recentAllRowsListeners.arguments, ["6"])
+    }
+
+    private func customerRows(_ count: Int, newest: Int = 0) -> [LedgerRow] {
+        (0..<count).map { row("c\($0 + newest)", .deposit, 1, .credit) }
+    }
+    private func shownIds(_ m: BankSummaryModel) -> [String] {
+        guard case .loaded(let items) = m.recent else { return [] }
+        return items.map(\.row.id)
+    }
+    /// A model with the first listener delivered: six customer rows, so "Show more" is on offer.
+    private func expandable() async -> (BankSummaryModel, FakeBankReading) {
+        let (m, reads) = make()
+        reads.accountsListeners.push(.loaded([]))
+        await settle(m, reads, recent: customerRows(6))
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", 1)]))
+        return (m, reads)
+    }
+
+    func testShowMoreIsOfferedOnlyWhenThereIsMore() {
+        let (m, reads) = make()
+        m.start()
+        reads.settingsListeners.push(.loaded(settings()))
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", 1)]))
+        reads.recentAllRowsListeners.push(.loaded(customerRows(5) + (0..<3).map { row("h\($0)", .deposit, 1, .credit, uid: "manager-1") }))
+        XCTAssertEqual(m.canShowMoreRecent, false)
+        XCTAssertEqual(shownIds(m).count, 5)
+        reads.recentAllRowsListeners.push(.loaded(customerRows(6)))
+        XCTAssertEqual(m.canShowMoreRecent, true)
+        XCTAssertEqual(shownIds(m).count, 5)
+    }
+
+    func testShowMoreAddsTenAndKeepsTheRowsMeanwhile() async {
+        let (m, reads) = await expandable()
+        m.showMoreRecent()
+        XCTAssertEqual(reads.recentAllRowsListeners.arguments, ["6", "16"])
+        XCTAssertEqual(shownIds(m).count, 5)
+        XCTAssertTrue(m.isLoadingMoreRecent)
+        reads.recentAllRowsListeners.pushToStarted(1, .loading)
+        XCTAssertEqual(shownIds(m).count, 5, "a loading value from the larger listener does not blank the rows")
+        XCTAssertTrue(m.isLoadingMoreRecent)
+        reads.recentAllRowsListeners.pushToStarted(1, .loaded(customerRows(20)))
+        XCTAssertEqual(shownIds(m).count, 15)
+        XCTAssertFalse(m.isLoadingMoreRecent)
+        XCTAssertTrue(m.canShowMoreRecent)
+        XCTAssertEqual(reads.recentAllRowsListeners.activeCount, 1)
+        reads.recentAllRowsListeners.pushToStarted(0, .loaded(customerRows(6, newest: 100)))
+        XCTAssertEqual(shownIds(m).count, 15, "an answer from the replaced listener is ignored")
+    }
+
+    func testSecondTapWhileLoadingDoesNothing() async {
+        let (m, reads) = await expandable()
+        m.showMoreRecent()
+        m.showMoreRecent()
+        XCTAssertEqual(reads.recentAllRowsListeners.arguments, ["6", "16"])
+    }
+
+    func testAFailedShowMoreKeepsTheRows() async {
+        let (m, reads) = await expandable()
+        m.showMoreRecent()
+        reads.recentAllRowsListeners.pushToStarted(1, .failed(.offline))
+        XCTAssertEqual(shownIds(m).count, 5)
+        XCTAssertTrue(m.canShowMoreRecent)
+        XCTAssertFalse(m.isLoadingMoreRecent)
+        XCTAssertEqual(reads.recentAllRowsListeners.activeCount, 1)
+        reads.recentAllRowsListeners.pushToStarted(0, .loaded(customerRows(6, newest: 100)))
+        XCTAssertEqual(shownIds(m).first, "c100", "the first listener still updates the rows")
+        m.showMoreRecent()
+        XCTAssertEqual(reads.recentAllRowsListeners.arguments, ["6", "16", "16"], "it can be tried again")
+    }
+
+    func testANewEntryKeepsTheListExpanded() async {
+        let (m, reads) = await expandable()
+        m.showMoreRecent()
+        reads.recentAllRowsListeners.pushToStarted(1, .loaded(customerRows(20)))
+        reads.recentAllRowsListeners.pushToStarted(1, .loaded(customerRows(20, newest: 50)))
+        XCTAssertEqual(shownIds(m).count, 15)
+        XCTAssertEqual(shownIds(m).first, "c50")
+    }
+
+    func testShowMoreDoesNotReadTheLedgerAgain() async {
+        let (m, reads) = await expandable()
+        let before = reads.allRowsPageCalls.count
+        m.showMoreRecent()
+        reads.recentAllRowsListeners.pushToStarted(1, .loaded(customerRows(20)))
+        await m.waitForHistory()
+        XCTAssertEqual(reads.allRowsPageCalls.count, before)
+    }
+
+    func testStopEndsBothListeners() async {
+        let (m, reads) = await expandable()
+        m.showMoreRecent()
+        m.stop()
+        XCTAssertEqual(reads.recentAllRowsListeners.activeCount, 0)
+        reads.recentAllRowsListeners.pushToStarted(1, .loaded(customerRows(20)))
+        XCTAssertFalse(m.isLoadingMoreRecent)
+    }
+
+    func testRetryAfterExpandingBeginsAgainAtFive() async {
+        let (m, reads) = await expandable()
+        m.showMoreRecent()
+        reads.recentAllRowsListeners.pushToStarted(1, .loaded(customerRows(20)))
+        m.retry()
+        XCTAssertEqual(reads.recentAllRowsListeners.arguments, ["6", "16", "6"])
+        XCTAssertEqual(reads.recentAllRowsListeners.activeCount, 1)
+        XCTAssertFalse(m.canShowMoreRecent)
+        reads.settingsListeners.push(.loaded(settings()))
+        reads.accountsListeners.push(.loaded([account("member-1", "Robin", 1)]))
+        reads.recentAllRowsListeners.pushToStarted(2, .loaded(customerRows(6)))
+        XCTAssertEqual(shownIds(m).count, 5)
     }
 
     func test_stop_stopsEveryListener_andDropsALoadInFlight() async {

@@ -96,6 +96,12 @@ final class FakeChannel<T>: @unchecked Sendable {
         handler?(value)
     }
 
+    /// A delivery from the listener that was started `index`th (from 0), stopped or not.
+    func pushToStarted(_ index: Int, _ value: Loadable<T>) {
+        let handler = lock.withLock { everStarted.indices.contains(index) ? everStarted[index] : nil }
+        handler?(value)
+    }
+
     /// Delivers to every active listener of this kind.
     func push(_ value: Loadable<T>) {
         let handlers: [(Loadable<T>) -> Void] = lock.withLock {

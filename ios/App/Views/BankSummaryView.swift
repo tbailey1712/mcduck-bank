@@ -2,7 +2,7 @@ import SwiftUI
 import BankCore
 
 /// The manager's Home: the bank as a whole, for customers only. Held for customers, this month and all time, what is
-/// waiting on the manager, and the newest customer entries. No Request button and no "See all".
+/// waiting on the manager, and the newest customer entries (five, then ten more each time "Show more" is used). No Request button.
 struct BankSummaryView: View {
     let model: BankSummaryModel
     /// Both "Waiting on you" lines switch to the Requests section.
@@ -230,11 +230,32 @@ struct BankSummaryView: View {
                             .accessibilityLabel("\(item.name), \(item.row.spokenSummary)")
                             .accessibilityHint("Shows the entry")
                     }
+                    if model.canShowMoreRecent || model.isLoadingMoreRecent {
+                        Divider().overlay(Theme.outlineVariant)
+                        showMoreButton
+                    }
                 }
                 .card()
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg))
             }
         }
+    }
+
+    private var showMoreButton: some View {
+        Button { model.showMoreRecent() } label: {
+            Group {
+                if model.isLoadingMoreRecent {
+                    ProgressView().accessibilityLabel("Loading more activity")
+                } else {
+                    Text("Show more").textStyle(Theme.Typography.labelLg).foregroundStyle(Theme.gold)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isLoadingMoreRecent)
+        .accessibilityLabel("Show more activity")
     }
 
     private func recentRow(_ item: BankSummaryModel.RecentItem) -> some View {
