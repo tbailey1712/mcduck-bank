@@ -30,17 +30,22 @@ struct CustomerAccountView: View {
         customers.accounts.first { $0.id == uid }.map { $0.displayName.isEmpty ? $0.email : $0.displayName } ?? "Account"
     }
 
+    /// What an entry's detail needs to offer "Reverse"; the same for Home's recent rows and the history.
+    private var reverseSupport: ReverseSupport {
+        ReverseSupport(
+            makeModel: { row in ReverseModel(row: row, calls: calls, accounts: customers.accounts, houseUid: customers.houseUid, reporter: AppReporting.shared) },
+            onReversed: { Task { await transactions.refresh() } })
+    }
+
     var body: some View {
         HomeView(model: home, photoURL: customers.accounts.first { $0.id == uid }?.photoURL, onSeeAll: { showHistory = true }, onAddTransaction: openAdd,
-                 canAddTransaction: !customers.accounts.isEmpty, accountFooter: AnyView(InterestFlagRow(model: interestFlag)))
+                 canAddTransaction: !customers.accounts.isEmpty, accountFooter: AnyView(InterestFlagRow(model: interestFlag)), reverse: reverseSupport)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .navigationTitle(title)
             .navigationDestination(isPresented: $showHistory) {
-                TransactionsView(model: transactions, reverse: ReverseSupport(
-                    makeModel: { row in ReverseModel(row: row, calls: calls, accounts: customers.accounts, houseUid: customers.houseUid, reporter: AppReporting.shared) },
-                    onReversed: { Task { await transactions.refresh() } }))
+                TransactionsView(model: transactions, reverse: reverseSupport)
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                     #endif

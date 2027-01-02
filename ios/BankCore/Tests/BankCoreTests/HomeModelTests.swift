@@ -446,4 +446,61 @@ final class HomeModelTests: XCTestCase {
         mreads.accountListeners.push(.loaded(account()))
         XCTAssertFalse(mgr.canRequestWithdrawal)                                  // a banker viewing a customer
     }
+
+    // MARK: a recent row's details
+
+    func test_detail_forARecentRow_hasItsTitleAmountAndDescription() {
+        let (m, reads, _) = make()
+        m.start()
+        let sweets = row("w1", .withdrawal, 1_250, .debit)
+        reads.recentRowsListeners.push(.loaded([sweets]))
+        let d = m.detail(for: sweets)
+        XCTAssertEqual(d.title, "Withdrawal")
+        XCTAssertEqual(d.amountText, "-$12.50")
+        XCTAssertEqual(d.descriptionText, "w1")
+    }
+
+    func test_detail_forAReversal_namesTheOriginalWhenItIsAmongTheRecentRows() {
+        let (m, reads, _) = make()
+        m.start()
+        let original = row("w1", .withdrawal, 1_200, .debit, reversedBy: "rev1")
+        let reversal = row("rev1", .reversal, 1_200, .credit, reverses: "w1")
+        reads.recentRowsListeners.push(.loaded([reversal, original]))
+        XCTAssertEqual(m.detail(for: reversal), TransactionsModel.entryDetail(for: reversal, among: [reversal, original]))
+        XCTAssertEqual(m.detail(for: reversal).descriptionText, "Reversal of w1")
+    }
+
+    func test_detail_forAReversal_fallsBackWhenItIsNot() {
+        let (m, reads, _) = make()
+        m.start()
+        let reversal = row("rev1", .reversal, 1_200, .credit, reverses: "older")
+        reads.recentRowsListeners.push(.loaded([reversal]))
+        XCTAssertEqual(m.detail(for: reversal), TransactionsModel.entryDetail(for: reversal, among: [reversal]))
+        XCTAssertEqual(m.detail(for: reversal).descriptionText, "Reversal of an earlier entry")
+    }
+
+    func test_detail_whileRecentIsNotLoaded_stillAnswers() {
+        let (m, _, _) = make()
+        let r = row("d1", .deposit, 500, .credit)
+        XCTAssertEqual(m.detail(for: r), TransactionsModel.entryDetail(for: r, among: []))
+        XCTAssertEqual(m.detail(for: r).descriptionText, "d1")
+    }
+
+    // MARK: "Reverse" in the details
+
+    func test_canReverse_isTrueForAManagerAndAReversibleRow() {
+        let (m, _, _) = make(pat, uid: "member-1")
+        XCTAssertTrue(m.canReverse(row("d1", .deposit, 500, .credit)))
+    }
+
+    func test_canReverse_isFalseForAMember() {
+        let (m, _, _) = make()
+        XCTAssertFalse(m.canReverse(row("d1", .deposit, 500, .credit)))
+    }
+
+    func test_canReverse_isFalseForARowThatCannotBeReversed() {
+        let (m, _, _) = make(pat, uid: "member-1")
+        XCTAssertFalse(m.canReverse(row("rev1", .reversal, 500, .credit, reverses: "d0")), "a reversal")
+        XCTAssertFalse(m.canReverse(row("d1", .deposit, 500, .credit, reversedBy: "rev1")), "a reversed row")
+    }
 }

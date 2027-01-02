@@ -83,6 +83,16 @@ final class CompactIPadUITests: XCTestCase {
         shot("compact-6-back-at-sections")
     }
 
+    // A recent row on a customer's page opens its details.
+    func test_customerPage_recentRowOpensItsDetails() {
+        launch(["-startTab", "customers", "-openCustomer", "member-1"])
+        let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Allowance'")).firstMatch
+        for _ in 0..<4 where !recent.exists { app.swipeUp() }
+        XCTAssertTrue(recent.waitForExistence(timeout: 30), "no recent row on the customer's page")
+        recent.tap()
+        XCTAssertTrue(app.buttons["Close details"].waitForExistence(timeout: 10), "the details did not open")
+    }
+
     // d: a sending sheet open across regular -> compact -> regular (the size is driven through a control file, no wall-clock waits).
     func test_sheetSurvivesRegularCompactRegular() {
         let file = NSTemporaryDirectory() + "compact-control-\(UUID().uuidString).txt"
