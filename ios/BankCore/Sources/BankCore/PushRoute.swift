@@ -12,6 +12,8 @@ public enum PushRoute: Equatable, Sendable {
     case bankRate
     /// A server job (rate check, interest, reconcile) failed or found a problem. Managers only.
     case jobProblem
+    /// A new build is ready in TestFlight. For members and managers alike. The id is only ASCII digits, or nil.
+    case appUpdate(appStoreId: String?)
     case none
 
     /// A type the server only sends to managers gives a member `.none`; an unknown or missing type gives `.none`.
@@ -36,6 +38,10 @@ public enum PushRoute: Equatable, Sendable {
             return .bankRate
         case "rate_check_failed", "interest_failed", "reconcile_mismatch", "reconcile_failed":
             return manager ? .jobProblem : .none
+        case "app_update":
+            // The data is not trusted: only an id of 1 to 20 ASCII digits is kept, and no address from it is ever opened.
+            let id = value("app_store_id").flatMap { $0.count <= 20 && $0.utf8.allSatisfy { (48...57).contains($0) } ? $0 : nil }
+            return .appUpdate(appStoreId: id)
         default:
             return .none
         }
@@ -49,6 +55,8 @@ public enum PushDestination: Equatable {
     case customer(uid: String)
     /// The entry could not be read: open `fallback` and say why. Never "not found".
     case entryUnavailable(fallback: AppSection, error: BankError)
+    /// The TestFlight app, at this app's page when the id is known. The address is built here, never taken from the data.
+    case testFlight(URL)
 
     /// Where an entry of the signed-in person's own account is shown: a member's Transactions tab; a manager has none, and
     /// their own (house) account's entries are under Customers.
@@ -62,6 +70,9 @@ public enum PushDestination: Equatable {
             return nil
         case .requests, .request, .rateChange:
             return .tab(manager ? .requests : .home)
+        case .appUpdate(let appStoreId):
+            // Reads nothing from the bank.
+            return .testFlight(URL(string: "itms-beta://" + (appStoreId.map { "beta.itunes.apple.com/v1/app/\($0)" } ?? ""))!)
         case .bankRate:
             return .tab(manager ? .settings : .profile)
         case .jobProblem:

@@ -137,3 +137,18 @@ If the fix needs a code change, a re-run cannot help: it builds the old tagged c
 
 ## Fallback: build from the Mac
 Nothing about the Mac path changed. `ios/scripts/archive.sh stage archive`, then `MCDUCK_CONFIRM_UPLOAD=yes ios/scripts/archive.sh stage upload` (production also needs `MCDUCK_CONFIRM_PRODUCTION=yes`) use Xcode automatic signing and your signed-in account. See `ios/README.md`.
+
+## Tell people about an update
+After the build shows in TestFlight (job `stage`, or `production` once you approved it), tell people there is an update. Run from the repository root, with Application Default Credentials for that project. Pick the project that matches the build: `mcduck-bank-2027-stage` for the Stage app, `mcduck-bank-2027` for the Production app.
+1. Dry run. It prints the message and how many devices would get it, and sends nothing:
+   ```
+   node ios/scripts/notify-update.js --project mcduck-bank-2027-stage
+   ```
+2. The owner approves each send. Then send:
+   ```
+   MCDUCK_CONFIRM_NOTIFY=yes node ios/scripts/notify-update.js --project mcduck-bank-2027-stage --send
+   ```
+   For `mcduck-bank-2027` also set `MCDUCK_CONFIRM_PRODUCTION=yes`. Add `--app-store-id <digits>` only if the app's page id is known; without it the tap opens the TestFlight app.
+3. The console shows counts only. Exit code 1 means a send failed, no device was found, or it refused.
+
+Phones need 1.6.0 or later for the tap to open TestFlight. On an older version the tap only opens the app.

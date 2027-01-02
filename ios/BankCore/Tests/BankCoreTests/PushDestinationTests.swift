@@ -121,4 +121,12 @@ final class PushDestinationTests: XCTestCase {
         let d = await resolve(.customer(uid: "member-2"), robin)
         XCTAssertNil(d)
     }
+
+    func test_appUpdate_opensTestFlight_withoutReadingTheBank() async {
+        let reads = FakeBankReading()
+        let withId = await resolve(.appUpdate(appStoreId: "123456"), robin, reads)
+        XCTAssertEqual(withId, .testFlight(URL(string: "itms-beta://beta.itunes.apple.com/v1/app/123456")!))
+        let without = await resolve(.appUpdate(appStoreId: nil), pat, reads)
+        XCTAssertEqual(without, .testFlight(URL(string: "itms-beta://")!))
+    }
 }

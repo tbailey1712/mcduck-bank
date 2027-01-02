@@ -102,4 +102,20 @@ final class PushRouteTests: XCTestCase {
             XCTAssertEqual(p, .tab(.requests), type)
         }
     }
+
+    // MARK: app update (the id in the data is not trusted: ASCII digits only, at most 20)
+
+    func test_appUpdate_withAnId_isForMembersAndManagers() {
+        XCTAssertEqual(route(["type": "app_update", "app_store_id": "123456"], .member), .appUpdate(appStoreId: "123456"))
+        XCTAssertEqual(route(["type": "app_update", "app_store_id": "123456"], .manager), .appUpdate(appStoreId: "123456"))
+    }
+    func test_appUpdate_withoutAUsableId_hasNoId() {
+        let bad = ["", "12a", "1/../x", "12 34", "١٢٣", String(repeating: "1", count: 21)]
+        for id in bad {
+            XCTAssertEqual(route(["type": "app_update", "app_store_id": id], .member), .appUpdate(appStoreId: nil), "\(id)")
+        }
+        XCTAssertEqual(route(["type": "app_update"], .manager), .appUpdate(appStoreId: nil))
+        XCTAssertEqual(route(["type": "app_update", "app_store_id": String(repeating: "9", count: 20)], .member),
+                       .appUpdate(appStoreId: String(repeating: "9", count: 20)))
+    }
 }

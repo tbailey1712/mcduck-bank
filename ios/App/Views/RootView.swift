@@ -239,6 +239,8 @@ struct SignedInView: View {
     @State private var pushedEntry: LedgerRow?
     /// A tapped notification whose entry could not be read: said in plain words, never "not found".
     @State private var pushNotice: String?
+    @State private var testFlightFailed = false
+    @Environment(\.openURL) private var openURL
     /// Managers only: the customer a tapped notification names; Customers opens it once its list has it.
     @State private var openCustomer: String?
     private let reads: BankReading
@@ -355,6 +357,9 @@ struct SignedInView: View {
         .alert("Couldn't open that entry", isPresented: Binding(get: { pushNotice != nil }, set: { if !$0 { pushNotice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(pushNotice ?? "") }
+        .alert("Couldn't open TestFlight", isPresented: $testFlightFailed) {
+            Button("OK", role: .cancel) {}
+        } message: { Text("Open the TestFlight app to install the update.") }
     }
 
     private var tabLayout: some View {
@@ -424,6 +429,10 @@ struct SignedInView: View {
         case .entryUnavailable(let fallback, let error)?:
             selection = fallback
             pushNotice = ErrorStateView.message(for: error)
+        case .testFlight(let url)?:
+            // The selected tab does not change. If the system does not take the address, say what to do instead.
+            openURL(url) { accepted in if !accepted { testFlightFailed = true } }
+            return
         }
         if destination != nil { sidebarPick = selection }     // in a collapsed split view this also shows the section the route chose
     }
