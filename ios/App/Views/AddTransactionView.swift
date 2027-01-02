@@ -221,7 +221,7 @@ struct AddTransactionView: View {
                         .buttonStyle(SecondaryButtonStyle())
                         .disabled(sending)
                     Button {
-                        Task { await model.send() }
+                        Task { await model.confirm() }
                     } label: {
                         if sending {
                             HStack(spacing: Theme.Spacing.gutterSm) { ProgressView().tint(Theme.onGold); Text("Adding...") }

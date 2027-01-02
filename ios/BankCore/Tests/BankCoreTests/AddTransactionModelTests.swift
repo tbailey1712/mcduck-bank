@@ -21,6 +21,17 @@ final class AddTransactionModelTests: XCTestCase {
         let m = AddTransactionModel(accounts: [robin, sam, house], uid: uid, houseUid: houseUid, calls: calls, now: { when }, locale: us)
         return (m, calls)
     }
+    /// The bank's clock stands still; the one that times the review page moves only when told.
+    private func makeTimed() -> (AddTransactionModel, FakeBankCalling, FakeTime) {
+        let calls = FakeBankCalling(), time = FakeTime(), when = noon
+        let m = AddTransactionModel(accounts: [robin, sam, house], uid: "member-1", houseUid: "manager-1", calls: calls,
+                                    now: { when }, monotonic: { time.now }, locale: us)
+        return (m, calls, time)
+    }
+    private final class FakeTime {
+        private(set) var now = ContinuousClock.now
+        func pass(_ d: Duration) { now += d }
+    }
     private func fill(_ m: AddTransactionModel, _ amount: String = "25.00", _ text: String = "Weekly allowance") {
         m.amountText = amount
         m.description = text
@@ -108,13 +119,11 @@ final class AddTransactionModelTests: XCTestCase {
         await m.send()
         XCTAssertEqual(posts(calls).count, 1)
         XCTAssertNil(posts(calls).at(0)?.description)
-        XCTAssertNil(m.descriptionLine, "the confirmation says nothing about a description that is not sent")
     }
 
     func test_description_isTrimmed() async {
         let (m, calls) = make()
         review(m, "25.00", "  Weekly allowance \n")
-        XCTAssertEqual(m.descriptionLine, "Description: Weekly allowance")
         await m.send()
         XCTAssertEqual(posts(calls).at(0)?.description, "Weekly allowance")
     }
@@ -172,32 +181,72 @@ final class AddTransactionModelTests: XCTestCase {
 
     // MARK: confirmation
 
-    func test_confirmationSentence() {
+    func test_confirmation_locksTheFields() {
         let (m, _) = make()
         review(m)
-        m.businessDate = "2026-12-20"   // ignored: fields are locked on the confirmation
+        m.businessDate = "2026-11-20"   // ignored
         XCTAssertEqual(m.step, .confirm)
-        XCTAssertEqual(m.confirmationSentence, "Deposit $25.00 into Robin's account, dated Dec 20, 2026?")
-        XCTAssertEqual(m.descriptionLine, "Description: Weekly allowance")
+        XCTAssertEqual(m.businessDate, "2026-12-20")
     }
 
-    func test_confirmationSentence_perType_andBackDate() {
-        let (m, _) = make()
-        fill(m, "15.00")
-        m.businessDate = "2026-11-20"
-        m.type = .withdrawal
-        m.review()
-        XCTAssertEqual(m.confirmationSentence, "Withdraw $15.00 from Robin's account, dated Nov 20, 2026?")
+    /// "Add entry" sits where "Review" was: the second click of a double-click must not post what nobody has read.
+    func test_confirm_doesNothingUntilTheReviewPageHasBeenUpForAMoment() async {
+        let (m, calls, time) = makeTimed()
+        review(m)
+        await m.confirm()
+        time.pass(.milliseconds(590))
+        await m.confirm()
+        XCTAssertEqual(m.step, .confirm)
+        XCTAssertTrue(posts(calls).isEmpty)
+        time.pass(.milliseconds(10))
+        await m.confirm()
+        XCTAssertEqual(m.step, .sent)
+        XCTAssertEqual(posts(calls).count, 1)
+    }
+
+    func test_confirm_waitsAgain_afterBackAndReview() async {
+        let (m, calls, time) = makeTimed()
+        review(m)
+        time.pass(.seconds(5))
         m.back()
-        m.type = .serviceCharge
-        m.amountText = "2.00"
         m.review()
-        XCTAssertEqual(m.confirmationSentence, "Charge a $2.00 service fee to Robin's account, dated Nov 20, 2026?")
-        m.back()
-        m.type = .interest
-        m.amountText = "1.46"
+        time.pass(.milliseconds(590))
+        await m.confirm()
+        XCTAssertEqual(m.step, .confirm)
+        XCTAssertTrue(posts(calls).isEmpty)
+        time.pass(.milliseconds(10))
+        await m.confirm()
+        XCTAssertEqual(posts(calls).count, 1)
+    }
+
+    func test_twoConfirms_sendOnce() async {
+        let (m, calls, time) = makeTimed()
+        review(m)
+        time.pass(.seconds(1))
+        let pending = calls.enqueuePending(.adminCreateTransaction)
+        let first = Task { await m.confirm() }
+        while m.step != .sending { await Task.yield() }
+        await assertReturnsAtOnce("a second confirm") { await m.confirm() }
+        pending.succeed(Cents(value: 102_500))
+        await first.value
+        await m.confirm()
+        XCTAssertEqual(m.step, .sent)
+        XCTAssertEqual(posts(calls).count, 1)
+    }
+
+    func test_confirm_isForTheReviewPageOnly() async {
+        let (m, calls, time) = makeTimed()
+        fill(m)
+        time.pass(.seconds(1))
+        await m.confirm()
+        XCTAssertEqual(m.step, .form)
         m.review()
-        XCTAssertEqual(m.confirmationSentence, "Pay $1.46 interest into Robin's account, dated Nov 20, 2026?")
+        time.pass(.seconds(1))
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        await m.confirm()
+        await m.confirm()
+        XCTAssertEqual(m.step, .failed(timeout), "only Try again sends from here")
+        XCTAssertEqual(posts(calls).count, 1)
     }
 
     func test_withdrawalConfirmation_saysTheHouseAccountGainsToo_exceptForTheHouseItself() {
@@ -597,7 +646,8 @@ final class AddTransactionModelTests: XCTestCase {
         m.type = .withdrawal
         m.businessDate = "2026-11-20"
         review(m, "15.50", "Books")
-        XCTAssertEqual(m.confirmationSentence, "Withdraw $15.50 from Sam's account, dated Nov 20, 2026?")
+        XCTAssertEqual(m.reviewReceipt?.amount, Cents(value: 1_550))
+        XCTAssertEqual(m.reviewReceipt?.lines.prefix(4).map(\.value), ["Sam", "Withdrawal", "Books", "Nov 20, 2026"])
         await m.send()
         let p = posts(calls)
         XCTAssertEqual(p.count, 1)

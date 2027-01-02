@@ -24,10 +24,19 @@ final class CompactIPadUITests: XCTestCase {
 
     private var back: XCUIElement { app.buttons["BackButton"] }
 
-    /// The list of sections is on screen when its Customers row is.
+    /// Goes Back until the list of sections is on screen: its rows are there and no Back control is. Back can be out of
+    /// reach for a moment while a screen moves, so each try waits for it.
     private func showSectionList() {
-        for _ in 0..<3 where back.exists && back.isHittable { back.tap(); sleepBriefly() }
+        for _ in 0..<3 where !sectionListIsUp {
+            guard waitForHittableBack() else { break }
+            back.tap(); sleepBriefly()
+        }
         XCTAssertTrue(row("Customers").waitForExistence(timeout: 10), "the section list is not reachable")
+    }
+    private var sectionListIsUp: Bool { !back.exists && ["Customers", "Activity", "Settings"].allSatisfy { row($0).exists } }
+    private func waitForHittableBack() -> Bool {
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: back)
+        return XCTWaiter().wait(for: [hittable], timeout: 5) == .completed
     }
 
     private func row(_ title: String) -> XCUIElement { app.staticTexts[title].firstMatch }

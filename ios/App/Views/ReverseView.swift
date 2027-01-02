@@ -17,8 +17,8 @@ struct ReverseView: View {
                     .padding(.horizontal, Theme.Spacing.pageMargin)
                     .frame(maxWidth: 640)
                     .frame(maxWidth: .infinity)
-                ReceiptView(receipt: receipt, mark: .success) {
-                    if let note = model.earlierAttemptNote { banner(note, error: false) }
+                ReceiptView(receipt: receipt, mark: .success, warnings: model.negativeNotes) {
+                    if let note = model.earlierAttemptNote { NoticeBanner(text: note, error: false) }
                 } buttons: {
                     Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
                 }
@@ -54,7 +54,7 @@ struct ReverseView: View {
             }
         }
         #if os(macOS)
-        .frame(width: 460, height: 480)
+        .frame(width: 460, height: model.state == .sent ? 680 : 480)     // the whole receipt, with a warning and a note
         #endif
     }
 
@@ -122,12 +122,12 @@ struct ReverseView: View {
                     .foregroundStyle(Theme.onSurfaceVariant)
                     .padding(.horizontal, Theme.Spacing.gutterXs)
             }
-            if let message = model.validationMessage { banner(message, error: true) }
-            if let unavailable = model.unavailableReason { banner(unavailable, error: true) }
+            if let message = model.validationMessage { NoticeBanner(text: message, error: true) }
+            if let unavailable = model.unavailableReason { NoticeBanner(text: unavailable, error: true) }
             if let failure = model.failureMessage {
-                banner(model.failureHint.map { failure + " " + $0 } ?? failure, error: true)
+                NoticeBanner(text: model.failureHint.map { failure + " " + $0 } ?? failure, error: true)
             }
-            if let note = model.earlierAttemptNote { banner(note, error: false) }
+            if let note = model.earlierAttemptNote { NoticeBanner(text: note, error: false) }
             Button(role: .destructive) {
                 reasonFocused = false
                 Task { await model.send() }
@@ -142,17 +142,6 @@ struct ReverseView: View {
             .disabled(!model.canSend)
             .accessibilityHint(model.sendDisabledReason ?? "")
         }
-    }
-
-    private func banner(_ text: String, error: Bool) -> some View {
-        HStack(alignment: .top, spacing: Theme.Spacing.gutterMd) {
-            Image(systemName: error ? "exclamationmark.circle" : "info.circle").accessibilityHidden(true)
-            Text(text).textStyle(Theme.Typography.bodyMd).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .foregroundStyle(error ? Theme.onSoftRedContainer : Theme.onGoldContainer)
-        .padding(Theme.Spacing.gutterLg)
-        .background(error ? Theme.softRedContainer : Theme.goldContainer, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
-        .accessibilityElement(children: .combine)
     }
 
     private func close() {

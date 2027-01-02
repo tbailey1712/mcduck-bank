@@ -130,22 +130,97 @@ final class ReceiptTests: XCTestCase {
         XCTAssertNil(m.sentReceipt)
     }
 
+    /// No sign and no money colour: the page must not look like money moved.
     func test_failed_saysWhatWasTried_andIsNilOtherwise() async {
         let (m, calls) = makeAdd(.withdrawal)
-        calls.enqueueError(.adminCreateTransaction, timeout)
+        calls.enqueueError(.adminCreateTransaction, BankError.managersOnly)
         XCTAssertNil(m.failedReceipt)
         m.review()
         XCTAssertNil(m.failedReceipt)
         await m.send()
         XCTAssertEqual(m.failedReceipt, Receipt(
-            title: "Couldn't add transaction", amount: cents(2_500), direction: .debit, tone: .moneyOut,
+            title: "Couldn't add transaction", amount: cents(2_500), direction: nil, tone: .plain,
             lines: [line("Account", "Robin"), line("Type", "Withdrawal"), line("Description", "Weekly allowance"),
                     line("Date", "Dec 20, 2026"), line("Available now", "$980.00")],
-            notes: []), "no note: nothing is known to have been added to the house account")
+            notes: []), "no note: nothing was added to the house account")
         XCTAssertNil(m.sentReceipt)
+        m.editEntry()
+        XCTAssertNil(m.failedReceipt)
+        m.review()
         await m.send()
         XCTAssertNil(m.failedReceipt)
         XCTAssertNotNil(m.sentReceipt)
+    }
+
+    // MARK: the accounts are as they were when the sheet opened
+
+    func test_availableNow_isLeftOut_onceTheSheetHasSentAnEntry() async {
+        let (m, calls) = makeAdd()
+        m.review()
+        XCTAssertEqual(labels(m.reviewReceipt).last, "Available now", "the first review")
+        await m.send()
+        m.addAnother()
+        m.uid = "member-2"
+        m.amountText = "5.00"
+        m.review()
+        XCTAssertEqual(labels(m.reviewReceipt), ["Account", "Type", "Date"])
+        calls.enqueueError(.adminCreateTransaction, BankError.managersOnly)
+        await m.send()
+        XCTAssertEqual(labels(m.failedReceipt), ["Account", "Type", "Date"])
+    }
+
+    func test_availableNow_isLeftOut_whileAnAttemptMayHaveGoneThrough() async {
+        let (m, calls) = makeAdd()
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        m.review()
+        await m.send()
+        XCTAssertEqual(labels(m.failedReceipt), ["Account", "Type", "Description", "Date"])
+        m.editEntry()
+        m.review()
+        XCTAssertEqual(labels(m.reviewReceipt), ["Account", "Type", "Description", "Date"], "the same entry again")
+        m.back()
+        m.amountText = "26.00"
+        m.review()
+        XCTAssertEqual(labels(m.reviewReceipt), ["Account", "Type", "Description", "Date"], "another entry")
+    }
+
+    // MARK: a second entry from the same sheet
+
+    private var samsInterest: Receipt {
+        Receipt(title: "Transaction added", amount: cents(146), direction: .credit, tone: .interest,
+                lines: [line("Account", "Sam"), line("Type", "Interest"), line("Description", "Late interest"),
+                        line("Date", "Dec 1, 2026"), line("Balance after", "$51.46")],
+                notes: [])
+    }
+    private func fillSamsInterest(_ m: AddTransactionModel) {
+        m.uid = "member-2"; m.type = .interest; m.amountText = "1.46"; m.description = "Late interest"; m.businessDate = "2026-12-01"
+    }
+
+    func test_sent_afterAnUnknownOutcomeAndAnEdit_isTheSecondEntry() async {
+        let (m, calls) = makeAdd()
+        calls.enqueueError(.adminCreateTransaction, timeout)
+        calls.enqueue(.adminCreateTransaction, cents(5_146))
+        m.review()
+        await m.send()
+        m.editEntry()
+        fillSamsInterest(m)
+        m.review()
+        await m.send()
+        XCTAssertEqual(m.sentReceipt, samsInterest)
+        XCTAssertNotNil(m.earlierAttemptNote)
+    }
+
+    func test_sent_afterAddAnother_isTheSecondEntry() async {
+        let (m, calls) = makeAdd()
+        calls.enqueue(.adminCreateTransaction, cents(102_500))
+        calls.enqueue(.adminCreateTransaction, cents(5_146))
+        m.review()
+        await m.send()
+        m.addAnother()
+        fillSamsInterest(m)
+        m.review()
+        await m.send()
+        XCTAssertEqual(m.sentReceipt, samsInterest)
     }
 
     func test_add_sentReceipt_isNilBeforeSuccess() async {
@@ -213,7 +288,8 @@ final class ReceiptTests: XCTestCase {
         await m.send()
         XCTAssertEqual(m.sentReceipt?.direction, .debit)
         XCTAssertEqual(m.sentReceipt?.tone, .correction)
-        XCTAssertEqual(m.sentReceipt?.notes, ["Robin's balance is now below zero."])
+        XCTAssertEqual(m.sentReceipt?.notes, [], "the warning is a banner of its own, not a note")
+        XCTAssertEqual(m.negativeNotes, ["Robin's balance is now below zero."])
     }
 
     func test_reversed_unknownAccount_leavesItsLineOut() async {

@@ -151,7 +151,8 @@ public final class ReverseModel {
         }
     }
 
-    /// What was reversed and why, as it was sent; nil unless the entry was reversed.
+    /// What was reversed and why, as it was sent; nil unless the entry was reversed. `negativeNotes` are warnings and stay
+    /// out of its notes.
     public var sentReceipt: Receipt? {
         guard state == .sent, let sentReason else { return nil }
         return Receipt(title: "Entry reversed", amount: row.amount, direction: row.direction == .credit ? .debit : .credit,
@@ -160,7 +161,7 @@ public final class ReverseModel {
                            ("Original entry", row.displayTitle),
                            ("Original date", dateText),
                            ("Reason", sentReason),
-                       ]), notes: [matchingEntrySentence].compactMap { $0 } + negativeNotes)
+                       ]), notes: [matchingEntrySentence].compactMap { $0 })
     }
 
     // MARK: validation

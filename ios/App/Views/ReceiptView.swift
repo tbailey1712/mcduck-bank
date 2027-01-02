@@ -13,6 +13,8 @@ struct ReceiptView<Content: View, Buttons: View>: View {
     /// Why it failed, and what to know before trying again; above the lines, so they are read first.
     var message: String?
     var hint: String?
+    /// What needs attention now, as red banners; above the lines, so they are seen without scrolling.
+    var warnings: [String] = []
     @ViewBuilder let content: Content
     @ViewBuilder let buttons: Buttons
 
@@ -25,6 +27,7 @@ struct ReceiptView<Content: View, Buttons: View>: View {
                         heading
                         if message != nil { reason }
                     }
+                    ForEach(warnings, id: \.self) { NoticeBanner(text: $0, error: true) }
                     lines
                     if !receipt.notes.isEmpty { notes }
                     content
@@ -107,5 +110,22 @@ struct ReceiptView<Content: View, Buttons: View>: View {
             }
         }
         .padding(.horizontal, Theme.Spacing.gutterXs)
+    }
+}
+
+/// A filled notice: red for an error or a warning, gold for something to know.
+struct NoticeBanner: View {
+    let text: String
+    let error: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Theme.Spacing.gutterMd) {
+            Image(systemName: error ? "exclamationmark.circle" : "info.circle").accessibilityHidden(true)
+            Text(text).textStyle(Theme.Typography.bodyMd).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .foregroundStyle(error ? Theme.onSoftRedContainer : Theme.onGoldContainer)
+        .padding(Theme.Spacing.gutterLg)
+        .background(error ? Theme.softRedContainer : Theme.goldContainer, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
+        .accessibilityElement(children: .combine)
     }
 }
