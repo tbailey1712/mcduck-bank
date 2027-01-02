@@ -40,6 +40,8 @@ public final class ReverseModel {
     public private(set) var earlierAttemptMayExist = false
     /// The accounts the server reports below zero after the reversal.
     public private(set) var negativeUids: [String] = []
+    /// The reason as it was sent; nil until the entry was reversed.
+    private var sentReason: String?
 
     private var text = ""
     public var reason: String {
@@ -131,10 +133,14 @@ public final class ReverseModel {
 
     public var successSentence: String {
         let base = "Reversed the \(row.displayTitle.lowercased()) of \(Money.format(row.amount)) on \(accountName == "This account" ? "this account" : accountName + "'s account")."
+        return base + (matchingEntrySentence.map { " " + $0 } ?? "")
+    }
+
+    private var matchingEntrySentence: String? {
         switch scope {
-        case .memberSideOfTwoLegs: return base + " It also reversed the matching deposit in the house account."
-        case .houseSideOfTwoLegs: return base + " It also reversed the matching withdrawal on a customer's account."
-        case .single, .maybeTwoLegs: return base
+        case .memberSideOfTwoLegs: return "It also reversed the matching deposit in the house account."
+        case .houseSideOfTwoLegs: return "It also reversed the matching withdrawal on a customer's account."
+        case .single, .maybeTwoLegs: return nil
         }
     }
 
@@ -143,6 +149,18 @@ public final class ReverseModel {
         negativeUids.map { uid in
             (name(of: uid).map { "\($0)'s" } ?? "Another account's") + " balance is now below zero."
         }
+    }
+
+    /// What was reversed and why, as it was sent; nil unless the entry was reversed.
+    public var sentReceipt: Receipt? {
+        guard state == .sent, let sentReason else { return nil }
+        return Receipt(title: "Entry reversed", amount: row.amount, direction: row.direction == .credit ? .debit : .credit,
+                       tone: .correction, lines: Receipt.lines([
+                           ("Account", name(of: row.userId)),
+                           ("Original entry", row.displayTitle),
+                           ("Original date", dateText),
+                           ("Reason", sentReason),
+                       ]), notes: [matchingEntrySentence].compactMap { $0 } + negativeNotes)
     }
 
     // MARK: validation
@@ -219,6 +237,7 @@ public final class ReverseModel {
             operation = nil
             mayHaveBeenSent = false
             negativeUids = negative
+            sentReason = reason
             state = .sent
             return negative
         } catch {

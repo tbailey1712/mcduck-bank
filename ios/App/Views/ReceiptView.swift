@@ -1,0 +1,111 @@
+import SwiftUI
+import BankCore
+
+/// A confirmation page that fills its sheet, like a payment or trade confirmation: the mark, the title and the amount,
+/// then what the receipt says as label-and-value lines. `content` (the sheet's own notices) follows the lines. The
+/// buttons stay at the bottom, outside the scrolling part, so they are always in reach.
+struct ReceiptView<Content: View, Buttons: View>: View {
+    enum Mark { case success, failure }
+
+    let receipt: Receipt
+    /// Nil before anything was sent.
+    let mark: Mark?
+    /// Why it failed, and what to know before trying again; above the lines, so they are read first.
+    var message: String?
+    var hint: String?
+    @ViewBuilder let content: Content
+    @ViewBuilder let buttons: Buttons
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: Theme.Spacing.gutterXl) {
+                    VStack(spacing: Theme.Spacing.gutterLg) {
+                        if let mark { icon(mark) }
+                        heading
+                        if message != nil { reason }
+                    }
+                    lines
+                    if !receipt.notes.isEmpty { notes }
+                    content
+                }
+                .padding(.horizontal, Theme.Spacing.pageMargin)
+                .padding(.vertical, Theme.Spacing.gutterLg)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            VStack(spacing: Theme.Spacing.gutterSm) { buttons }
+                .padding(.horizontal, Theme.Spacing.pageMargin)
+                .padding(.vertical, Theme.Spacing.gutterLg)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func icon(_ mark: Mark) -> some View {
+        let ok = mark == .success
+        return Image(systemName: ok ? "checkmark" : "exclamationmark")
+            .font(.system(size: 32, weight: .semibold))
+            .foregroundStyle(ok ? Theme.green : Theme.softRed)
+            .frame(width: 72, height: 72)
+            .background(ok ? Theme.greenContainer : Theme.softRedContainer, in: Circle())
+            .accessibilityHidden(true)
+    }
+
+    private var heading: some View {
+        VStack(spacing: Theme.Spacing.gutterXs) {
+            Text(receipt.title)
+                .textStyle(Theme.Typography.headlineMd)
+                .foregroundStyle(Theme.onSurface)
+                .multilineTextAlignment(.center)
+            Text(receipt.direction.map { Money.formatSigned(receipt.amount, direction: $0) } ?? Money.format(receipt.amount))
+                .textStyle(Theme.Typography.displayLg)
+                .foregroundStyle(receipt.tone.color)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.3)
+                .accessibilityLabel(spokenAmount)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var spokenAmount: String {
+        let sign = receipt.direction.map { $0 == .credit ? "plus " : "minus " } ?? ""
+        return sign + DisplayText.spoken(receipt.amount)
+    }
+
+    private var reason: some View {
+        VStack(spacing: Theme.Spacing.gutterXs) {
+            if let message { Text(message).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.softRed) }
+            if let hint { Text(hint).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant) }
+        }
+        .multilineTextAlignment(.center)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var lines: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(receipt.lines.enumerated()), id: \.offset) { index, line in
+                if index > 0 { Divider().overlay(Theme.outlineVariant) }
+                LabelValueLine(label: line.label, value: line.value)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(Theme.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg))
+    }
+
+    private var notes: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) {
+            ForEach(receipt.notes, id: \.self) { note in
+                Text(note)
+                    .textStyle(Theme.Typography.bodyMd)
+                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, Theme.Spacing.gutterXs)
+    }
+}

@@ -1,8 +1,8 @@
 import SwiftUI
 import BankCore
 
-/// The "Add transaction" sheet (design: add_transaction_mobile, _confirm_, _success_ and _error_). Steps: form,
-/// confirmation (the sentence says exactly what will be posted), sending, then added or failed. The account can be
+/// The "Add transaction" sheet (design: add_transaction_mobile). Steps: form, confirmation (the receipt says exactly
+/// what will be posted), sending, then added or failed, each of these a full page (`ReceiptView`). The account can be
 /// changed only on the form; every field locks once the form is left.
 struct AddTransactionView: View {
     let model: AddTransactionModel
@@ -20,22 +20,26 @@ struct AddTransactionView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Theme.Spacing.gutterLg) {
-                header
-                switch model.step {
-                case .form: form
-                case .confirm, .sending: confirmation
-                case .sent: sent
-                case .failed: failed
+        VStack(spacing: 0) {
+            if model.step != .form { receiptHeader }
+            switch model.step {
+            case .form:
+                ScrollView {
+                    VStack(spacing: Theme.Spacing.gutterLg) {
+                        header
+                        form
+                    }
+                    .padding(.horizontal, Theme.Spacing.pageMargin)
+                    .padding(.bottom, Theme.Spacing.gutterXl)
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity)
                 }
+                .scrollDismissesKeyboard(.interactively)
+            case .confirm, .sending: confirmation
+            case .sent: sent
+            case .failed: failed
             }
-            .padding(.horizontal, Theme.Spacing.pageMargin)
-            .padding(.bottom, Theme.Spacing.gutterXl)
-            .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity)
         }
-        .scrollDismissesKeyboard(.interactively)
         .background(Theme.surfaceContainer)
         .presentationBackground(Theme.surfaceContainer)
         .presentationCornerRadius(Theme.Radius.xl)
@@ -68,17 +72,9 @@ struct AddTransactionView: View {
 
     // MARK: header
 
-    private var title: String {
-        switch model.step {
-        case .form: return "Add transaction"
-        case .confirm, .sending: return "Confirm transaction"
-        case .sent, .failed: return ""
-        }
-    }
-
     private var header: some View {
         HStack {
-            Text(title)
+            Text(model.step == .form ? "Add transaction" : "")     // after the form the receipt has its own title
                 .textStyle(Theme.Typography.titleMd)
                 .foregroundStyle(Theme.onSurface)
                 .accessibilityAddTraits(.isHeader)
@@ -96,6 +92,14 @@ struct AddTransactionView: View {
             .accessibilityLabel("Close")
         }
         .padding(.top, Theme.Spacing.gutterMd)
+    }
+
+    /// Above the receipt and outside its scrolling part, so that Close stays in reach.
+    private var receiptHeader: some View {
+        header
+            .padding(.horizontal, Theme.Spacing.pageMargin)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
     }
 
     // MARK: form
@@ -205,87 +209,52 @@ struct AddTransactionView: View {
 
     // MARK: confirmation
 
-    private var confirmation: some View {
-        VStack(spacing: Theme.Spacing.gutterLg) {
-            VStack(alignment: .leading, spacing: Theme.Spacing.gutterSm) {
-                Text(model.confirmationSentence)
-                    .textStyle(Theme.Typography.headlineMd)
-                    .foregroundStyle(Theme.onSurface)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let line = model.descriptionLine {
-                    Text(line).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant)
-                }
-                ForEach(model.confirmationNotes, id: \.self) { note in
-                    Text(note).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant)
-                }
-            }
-            .padding(Theme.Spacing.gutterXl)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: Theme.Radius.lg))
-            .accessibilityElement(children: .combine)     // one sentence, read as one
-            advisory
-            earlierNote
+    @ViewBuilder private var confirmation: some View {
+        if let receipt = model.reviewReceipt {
             let sending = model.step == .sending
-            HStack(spacing: Theme.Spacing.gutterMd) {
-                Button("Back") { model.back() }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .disabled(sending)
-                Button {
-                    Task { await model.send() }
-                } label: {
-                    if sending {
-                        HStack(spacing: Theme.Spacing.gutterSm) { ProgressView().tint(Theme.onGold); Text("Adding...") }
-                    } else {
-                        Text("Add entry")
+            ReceiptView(receipt: receipt, mark: nil) {
+                advisory
+                earlierNote
+            } buttons: {
+                HStack(spacing: Theme.Spacing.gutterMd) {
+                    Button("Back") { model.back() }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(sending)
+                    Button {
+                        Task { await model.send() }
+                    } label: {
+                        if sending {
+                            HStack(spacing: Theme.Spacing.gutterSm) { ProgressView().tint(Theme.onGold); Text("Adding...") }
+                        } else {
+                            Text("Add entry")
+                        }
                     }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(sending)
+                    .accessibilityLabel(sending ? "Adding the entry" : "Add entry")
                 }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(sending)
-                .accessibilityLabel(sending ? "Adding the entry" : "Add entry")
             }
         }
     }
 
     // MARK: result
 
-    private var sent: some View {
-        VStack(spacing: Theme.Spacing.gutterLg) {
-            resultIcon("checkmark.circle", tint: Theme.green, fill: Theme.greenContainer)
-            VStack(spacing: Theme.Spacing.gutterXs) {
-                Text("Transaction added").textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
-                Text(model.successSentence).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant)
-                    .multilineTextAlignment(.center)
-                if let after = model.sentBalanceAfter {
-                    Text("\(model.accountName)'s balance after this entry was \(Money.format(after)).")
-                        .textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant).monospacedDigit()
-                        .multilineTextAlignment(.center)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            earlierNote
-            VStack(spacing: Theme.Spacing.gutterSm) {
+    @ViewBuilder private var sent: some View {
+        if let receipt = model.sentReceipt {
+            ReceiptView(receipt: receipt, mark: .success) {
+                earlierNote
+            } buttons: {
                 Button("Done") { dismiss() }.buttonStyle(PrimaryButtonStyle())
                 Button("Add another") { model.addAnother() }.buttonStyle(SecondaryButtonStyle())
             }
         }
-        .padding(.top, Theme.Spacing.gutterLg)
     }
 
-    private var failed: some View {
-        VStack(spacing: Theme.Spacing.gutterLg) {
-            resultIcon("exclamationmark.circle", tint: Theme.softRed, fill: Theme.softRedContainer)
-            VStack(spacing: Theme.Spacing.gutterXs) {
-                Text("Couldn't add transaction").textStyle(Theme.Typography.titleMd).foregroundStyle(Theme.onSurface)
-                if let message = model.failureMessage {
-                    Text(message).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.softRed).multilineTextAlignment(.center)
-                }
-                if let hint = model.failureHint {
-                    Text(hint).textStyle(Theme.Typography.bodyMd).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            earlierNote
-            VStack(spacing: Theme.Spacing.gutterSm) {
+    @ViewBuilder private var failed: some View {
+        if let receipt = model.failedReceipt {
+            ReceiptView(receipt: receipt, mark: .failure, message: model.failureMessage, hint: model.failureHint) {
+                earlierNote
+            } buttons: {
                 if model.mayHaveBeenSent {
                     Button("Try again") { Task { await model.send() } }.buttonStyle(PrimaryButtonStyle())
                     Button("Edit entry") { model.editEntry() }.buttonStyle(SecondaryButtonStyle())
@@ -294,16 +263,6 @@ struct AddTransactionView: View {
                 }
             }
         }
-        .padding(.top, Theme.Spacing.gutterLg)
-    }
-
-    private func resultIcon(_ symbol: String, tint: Color, fill: Color) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 22, weight: .medium))
-            .foregroundStyle(tint)
-            .frame(width: 48, height: 48)
-            .background(fill, in: Circle())
-            .accessibilityHidden(true)
     }
 
     // MARK: notes

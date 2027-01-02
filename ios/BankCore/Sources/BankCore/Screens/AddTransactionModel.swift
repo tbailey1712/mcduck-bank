@@ -4,7 +4,7 @@ import Observation
 /// The manager's "Add transaction" sheet (contract 2.8): a deposit, withdrawal, service charge or interest entry posted
 /// by hand on any account. It posts money, so a duplicate, a wrong account and a wrong date are the risks, and it follows
 /// the send-sheet rules of `RequestWithdrawalModel`:
-/// - steps: form, confirmation (`confirmationSentence`), sending, sent or failed; only the confirmation sends;
+/// - steps: form, confirmation (`reviewReceipt`), sending, sent or failed; only the confirmation sends;
 /// - one `BankOperation` (one key) exists for one account + type + amount + description + date; a retry after an unknown
 ///   outcome (timeout, offline, unavailable) reuses it, so the server answers a replay and never posts twice;
 /// - any edit drops the operation, so changed input goes out under a new key; after a definite refusal it is dropped too
@@ -26,6 +26,8 @@ public final class AddTransactionModel {
         let type: EntryType
         let amount: Cents
         let date: String
+        /// Trimmed; nil when none is sent.
+        let description: String?
     }
 
     /// The only types a manager may post by hand (`bankfee` and `reversal` are refused by the server).
@@ -118,11 +120,12 @@ public final class AddTransactionModel {
         return nil
     }
 
-    private func name(of uid: String) -> String {
-        guard let a = accounts.first(where: { $0.id == uid }) else { return "Account" }
+    private func knownName(of uid: String) -> String? {
+        guard let a = accounts.first(where: { $0.id == uid }) else { return nil }
         let n = a.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         return n.isEmpty ? a.email : n
     }
+    private func name(of uid: String) -> String { knownName(of: uid) ?? "Account" }
     /// The chosen account's name.
     public var accountName: String { name(of: chosenUid) }
     private var chosenAccount: Account? { accounts.first { $0.id == chosenUid } }
@@ -254,6 +257,50 @@ public final class AddTransactionModel {
         }
     }
 
+    // MARK: receipts
+
+    /// What "Add entry" will post; nil while the amount is not one.
+    public var reviewReceipt: Receipt? { formReceipt(title: "Review transaction", notes: confirmationNotes) }
+
+    /// What was posted, as it was sent; nil unless the entry was added.
+    public var sentReceipt: Receipt? {
+        guard step == .sent, let a = sentAttempt else { return nil }
+        return receipt(for: a, balanceAfter: sentBalanceAfter)
+    }
+
+    /// What was tried (the fields stay locked after a failure); nil unless it failed.
+    public var failedReceipt: Receipt? {
+        guard case .failed = step else { return nil }
+        return formReceipt(title: "Couldn't add transaction", notes: [])
+    }
+
+    private func formReceipt(title: String, notes: [String]) -> Receipt? {
+        guard let cents = parsedAmount else { return nil }
+        let typed = Attempt(uid: chosenUid, type: chosenType, amount: cents, date: date, description: trimmedDescription)
+        return receipt(title, typed, last: ("Available now", chosenAccount.map { Money.format($0.available) }), notes: notes)
+    }
+
+    func receipt(for sent: Attempt, balanceAfter: Cents?) -> Receipt {
+        receipt("Transaction added", sent, last: ("Balance after", balanceAfter.map(Money.format)), notes: [])
+    }
+
+    private func receipt(_ title: String, _ a: Attempt, last: (label: String, value: String?), notes: [String]) -> Receipt {
+        let direction: Direction?, tone: EntryTone
+        switch a.type {
+        case .deposit: (direction, tone) = (.credit, .moneyIn)
+        case .interest: (direction, tone) = (.credit, .interest)
+        case .withdrawal, .serviceCharge, .bankfee: (direction, tone) = (.debit, .moneyOut)
+        case .reversal: (direction, tone) = (nil, .correction)     // never posted by hand
+        }
+        return Receipt(title: title, amount: a.amount, direction: direction, tone: tone, lines: Receipt.lines([
+            ("Account", knownName(of: a.uid)),
+            ("Type", Self.title(a.type)),
+            ("Description", a.description),
+            ("Date", DisplayText.longDate(businessDate: a.date) ?? a.date),
+            last,
+        ]), notes: notes)
+    }
+
     // MARK: steps
 
     private func inputChanged() {
@@ -305,8 +352,8 @@ public final class AddTransactionModel {
         default: return                          // also ignores a second send while `.sending`, and any after `.sent`
         }
         guard validation == .ok, let cents = parsedAmount else { return }
-        let attempt = Attempt(uid: chosenUid, type: chosenType, amount: cents, date: date)
         let description = trimmedDescription.isEmpty ? nil : trimmedDescription
+        let attempt = Attempt(uid: chosenUid, type: chosenType, amount: cents, date: date, description: description)
         let op: BankOperation<Cents>
         if let existing = operation {
             op = existing                        // retry of an unknown outcome, input unchanged

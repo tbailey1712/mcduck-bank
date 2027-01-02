@@ -33,6 +33,8 @@ public final class RequestWithdrawalModel {
     public private(set) var abandonedAmounts: [Cents] = []
     /// The id the server returned for the request that was made.
     public private(set) var sentRequestId: String?
+    /// What was asked for, as it was sent; nil until the request was made.
+    public private(set) var sentReceipt: Receipt?
 
     @ObservationIgnored private var operationAmount: Cents?
     private var amount = ""
@@ -200,6 +202,10 @@ public final class RequestWithdrawalModel {
             operation = nil
             operationAmount = nil
             mayHaveBeenSent = false              // this same operation answered
+            sentReceipt = Receipt(title: "Request sent", amount: cents, direction: nil, tone: .asked, lines: Receipt.lines([
+                ("For", description),
+                ("Status", "Waiting for your banker"),
+            ]), notes: [])
             state = .sent
         } catch {
             failures.failed(error, action: "send")

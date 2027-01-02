@@ -13,7 +13,6 @@ struct EntryDetailView: View {
     @State private var reversing: ReverseModel?
     /// The model of the Reverse sheet that was last opened, to see after it closes whether the entry was reversed.
     @State private var lastReversal: ReverseModel?
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScrollView {
@@ -74,7 +73,6 @@ struct EntryDetailView: View {
             if reversed { reverse?.onReversed(); onReversed() }
         }) { model in
             ReverseView(model: model)
-                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Theme.surfaceContainer)
                 .presentationCornerRadius(Theme.Radius.xl)
@@ -96,7 +94,16 @@ struct EntryDetailView: View {
 
     private var divider: some View { Divider().overlay(Theme.outlineVariant) }
 
-    private func line(_ label: String, _ value: String) -> some View {
+    private func line(_ label: String, _ value: String) -> some View { LabelValueLine(label: label, value: value) }
+}
+
+/// One line of a details card: the label at the left and the value at the right, stacked at accessibility sizes.
+struct LabelValueLine: View {
+    let label: String
+    let value: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.gutterXs))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Spacing.gutterMd))
